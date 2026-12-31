@@ -11,7 +11,10 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <random>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,6 +39,7 @@
 #include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
 #include "dynarmic/ir/opt_passes.h"
+#include "dynarmic/ir/opcodes.h"
 #include "dynarmic/tests/A64/testenv.h"
 
 using namespace Dynarmic;
@@ -62,63 +66,90 @@ void CheckLLVM(LLVMErrorRef error) {
     throw std::runtime_error{detail};
 }
 
-bool SupportedOperations(const IR::Block& block) {
-    for (const auto& inst : block.instructions) {
-        switch (inst.GetOpcode()) {
-        case IR::Opcode::A64GetX:
-        case IR::Opcode::A64SetX:
-        case IR::Opcode::A64GetW:
-        case IR::Opcode::A64SetW:
-            if (static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()) >= 31) {
-                return false;
-            }
-            break;
-        case IR::Opcode::Add64:
-        case IR::Opcode::Sub64:
-        case IR::Opcode::Add32:
-        case IR::Opcode::Sub32:
-            if (!inst.GetArg(2).IsImmediate()) {
-                return false;
-            }
-            break;
-        case IR::Opcode::And64:
-        case IR::Opcode::Eor64:
-        case IR::Opcode::Or64:
-        case IR::Opcode::Mul64:
-        case IR::Opcode::And32:
-        case IR::Opcode::Eor32:
-        case IR::Opcode::Or32:
-        case IR::Opcode::Mul32:
-            break;
-        case IR::Opcode::BitRotateRight64:
-            if (!inst.GetArg(1).IsImmediate()) {
-                return false;
-            }
-            break;
-        case IR::Opcode::ExtractRegister64:
-            if (!inst.GetArg(2).IsImmediate() || inst.GetArg(2).GetImmediateAsU64() >= 64) {
-                return false;
-            }
-            break;
-        case IR::Opcode::IsZero64:
-        case IR::Opcode::IsZero32:
-        case IR::Opcode::A64SetCheckBit:
-            break;
-        case IR::Opcode::GetNZCVFromOp: {
-            const auto* source = inst.GetArg(0).GetInstRecursive();
-            if ((source->GetOpcode() != IR::Opcode::Sub64 && source->GetOpcode() != IR::Opcode::Sub32) ||
-                !source->GetArg(2).IsImmediate() || !source->GetArg(2).GetImmediateAsU64()) {
-                return false;
-            }
-            break;
-        }
-        case IR::Opcode::A64SetNZCV:
-            break;
-        default:
+bool SupportedOperation(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::A64GetX:
+    case IR::Opcode::A64SetX:
+    case IR::Opcode::A64GetW:
+    case IR::Opcode::A64SetW:
+        if (static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()) >= 31) {
             return false;
         }
+        break;
+    case IR::Opcode::Add64:
+    case IR::Opcode::Sub64:
+    case IR::Opcode::Add32:
+    case IR::Opcode::Sub32:
+        if (!inst.GetArg(2).IsImmediate()) {
+            return false;
+        }
+        break;
+    case IR::Opcode::And64:
+    case IR::Opcode::Eor64:
+    case IR::Opcode::Or64:
+    case IR::Opcode::Mul64:
+    case IR::Opcode::And32:
+    case IR::Opcode::Eor32:
+    case IR::Opcode::Or32:
+    case IR::Opcode::Mul32:
+        break;
+    case IR::Opcode::BitRotateRight64:
+        if (!inst.GetArg(1).IsImmediate()) {
+            return false;
+        }
+        break;
+    case IR::Opcode::ExtractRegister64:
+        if (!inst.GetArg(2).IsImmediate() || inst.GetArg(2).GetImmediateAsU64() >= 64) {
+            return false;
+        }
+        break;
+    case IR::Opcode::IsZero64:
+    case IR::Opcode::IsZero32:
+    case IR::Opcode::A64SetCheckBit:
+        break;
+    case IR::Opcode::GetNZCVFromOp: {
+        const auto* source = inst.GetArg(0).GetInstRecursive();
+        if ((source->GetOpcode() != IR::Opcode::Sub64 && source->GetOpcode() != IR::Opcode::Sub32) || !source->GetArg(2).IsImmediate() || !source->GetArg(2).GetImmediateAsU64()) {
+            return false;
+        }
+        break;
+    }
+    case IR::Opcode::A64SetNZCV:
+        break;
+    default:
+        return false;
     }
     return true;
+}
+
+bool SupportedOperations(const IR::Block& block) {
+    return std::all_of(block.instructions.begin(), block.instructions.end(), SupportedOperation);
+}
+
+bool SupportedTerminal(const IR::Block& block) {
+    const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
+    const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
+    const auto* exit = check ? std::get_if<IR::Term::LinkBlock>(&check->then_) : nullptr;
+    const auto* loop = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
+    const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
+    const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
+    return (exit && loop && A64::LocationDescriptor{loop->next}.PC() == A64::LocationDescriptor{block.Location()}.PC()) || (conditional && then_exit && else_exit);
+}
+
+bool TextSpanFits(std::uint64_t pc, std::uint64_t load_base, std::uint32_t text_offset,
+                  std::uint32_t text_size, std::uint32_t cycles) {
+    if (pc < load_base || cycles == 0) return false;
+    const auto relative = pc - load_base;
+    const auto end = std::uint64_t{text_offset} + text_size;
+    return relative >= text_offset && relative <= end && cycles <= (end - relative) / 4;
+}
+
+std::uint64_t ManifestChecksum(std::string_view bytes) {
+    std::uint64_t hash = 0xcbf29ce484222325ULL;
+    for (unsigned char byte : bytes) {
+        hash = (hash ^ byte) * 0x100000001b3ULL;
+    }
+    return hash;
 }
 
 IR::Block MakeLoop(A64TestEnv& env, A64::UserConfig& config, std::vector<std::uint32_t> code) {
@@ -139,17 +170,14 @@ public:
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
         }
+        if (!SupportedTerminal(block)) {
+            throw std::runtime_error{"unsupported terminal"};
+        }
         const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
         const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
         const auto* exit = check ? std::get_if<IR::Term::LinkBlock>(&check->then_) : nullptr;
-        const auto* loop = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
         const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
         const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
-        if ((!exit || !loop || A64::LocationDescriptor{loop->next}.PC() !=
-                                  A64::LocationDescriptor{block.Location()}.PC()) &&
-            (!conditional || !then_exit || !else_exit)) {
-            throw std::runtime_error{"unsupported terminal"};
-        }
 
         const auto preparation_start = std::chrono::steady_clock::now();
         if (LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
@@ -436,6 +464,17 @@ private:
 };
 
 } // namespace
+
+TEST_CASE("A64: LLVM census rejects invalid text spans", "[a64][llvm-probe]") {
+    REQUIRE(TextSpanFits(0x1040, 0x1000, 0x40, 0x10, 4));
+    REQUIRE_FALSE(TextSpanFits(0x103c, 0x1000, 0x40, 0x10, 1));
+    REQUIRE_FALSE(TextSpanFits(0x1044, 0x1000, 0x40, 0x10, 4));
+    REQUIRE_FALSE(TextSpanFits(0x1040, 0x1000, 0x40, 0x10, 0));
+    REQUIRE_FALSE(TextSpanFits(std::numeric_limits<std::uint64_t>::max(), 0x1000, 0x40, 0x10, 4));
+    REQUIRE_FALSE(TextSpanFits(0x1040, std::numeric_limits<std::uint64_t>::max(), 0x40, 0x10, 1));
+    REQUIRE(ManifestChecksum("abc") == 0xe71fa2190541574bULL);
+    REQUIRE(ManifestChecksum("abd") != ManifestChecksum("abc"));
+}
 
 TEST_CASE("A64: LLVM integer loop differential", "[a64][llvm-probe]") {
     struct Program {
@@ -941,4 +980,181 @@ TEST_CASE("A64: LLVM integer loop benchmark", "[a64][llvm-probe][.benchmark]") {
     BENCHMARK("Dynarmic warmed linked x64") {
         return run_baseline();
     };
+}
+
+TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberlith]") {
+    const char* nro_path = std::getenv("EDEN_AMBERLITH_NRO");
+    const char* manifest_path = std::getenv("EDEN_AMBERLITH_IR_CANDIDATES");
+    if (!nro_path || !manifest_path) {
+        SKIP("Set EDEN_AMBERLITH_NRO and EDEN_AMBERLITH_IR_CANDIDATES to matching local inputs");
+    }
+    std::ifstream image_file{nro_path, std::ios::binary};
+    std::ifstream manifest_file{manifest_path, std::ios::binary};
+    REQUIRE(image_file.good());
+    REQUIRE(manifest_file.good());
+    const std::string manifest_bytes{std::istreambuf_iterator<char>{manifest_file},
+                                     std::istreambuf_iterator<char>{}};
+    REQUIRE(ManifestChecksum(manifest_bytes) == 0x121d239c1e9eede1ULL);
+    std::istringstream manifest{manifest_bytes};
+    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>{image_file},
+                                          std::istreambuf_iterator<char>{}};
+    REQUIRE(image.size() >= 0x28);
+    REQUIRE(std::string_view{reinterpret_cast<const char*>(image.data() + 0x10), 4} == "NRO0");
+    auto word = [&](std::size_t offset) -> std::uint32_t {
+        return std::uint32_t{image[offset]} | std::uint32_t{image[offset + 1]} << 8 |
+               std::uint32_t{image[offset + 2]} << 16 | std::uint32_t{image[offset + 3]} << 24;
+    };
+    const auto text_offset = word(0x20);
+    const auto text_size = word(0x24);
+    REQUIRE(text_size > 0);
+    REQUIRE(std::uint64_t{text_offset} + text_size <= image.size());
+    std::string magic;
+    std::string base_text;
+    std::uint32_t version = 0;
+    std::uint64_t full_work = 0;
+    std::uint32_t manifest_text_offset = 0;
+    std::uint32_t manifest_text_size = 0;
+    std::size_t count = 0;
+    std::string profile_sha256;
+    REQUIRE(static_cast<bool>(manifest >> magic >> version >> base_text >> full_work >>
+                              manifest_text_offset >> manifest_text_size >> count >> profile_sha256));
+    REQUIRE(magic == "EDEN_A64_IR_CANDIDATES");
+    REQUIRE(version == 3);
+    REQUIRE(profile_sha256 == "2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5");
+    REQUIRE(full_work == 418216379757ULL); // Recorded profile, not a user-supplied denominator.
+    REQUIRE(manifest_text_offset == text_offset);
+    REQUIRE(manifest_text_size == text_size);
+    REQUIRE(count == 1000);
+    const auto load_base = std::stoull(base_text, nullptr, 0);
+    REQUIRE(load_base == 0x80171000);
+    struct Candidate {
+        std::uint64_t pc;
+        std::uint32_t cycles;
+        std::uint64_t weight;
+    };
+    std::vector<Candidate> candidates;
+    std::set<std::uint64_t> seen_pcs;
+    std::uint64_t previous_weight = std::numeric_limits<std::uint64_t>::max();
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string pc_text;
+        std::string descriptor;
+        std::uint32_t cycles = 0;
+        std::uint64_t executions = 0;
+        REQUIRE(static_cast<bool>(manifest >> pc_text >> descriptor >> cycles >> executions));
+        REQUIRE(descriptor == pc_text); // Only default A64 descriptors match this probe state.
+        const auto pc = std::stoull(pc_text, nullptr, 0);
+        REQUIRE(TextSpanFits(pc, load_base, text_offset, text_size, cycles));
+        const auto relative = pc - load_base;
+        REQUIRE(executions <= std::numeric_limits<std::uint64_t>::max() / cycles);
+        const auto weight = executions * cycles;
+        REQUIRE(weight <= previous_weight);
+        REQUIRE(seen_pcs.insert(pc).second);
+        previous_weight = weight;
+        const auto offset = static_cast<std::size_t>(relative);
+        for (std::uint32_t j = 0; j < cycles; ++j) {
+            std::string expected_text;
+            REQUIRE(static_cast<bool>(manifest >> expected_text));
+            REQUIRE(std::stoull(expected_text, nullptr, 0) == word(offset + j * 4));
+        }
+        candidates.push_back({pc, cycles, weight});
+    }
+    std::string trailing;
+    REQUIRE_FALSE(static_cast<bool>(manifest >> trailing));
+    REQUIRE(full_work > 0);
+
+    std::uint64_t selected_work = 0;
+    std::uint64_t eligible_work = 0;
+    std::size_t eligible_count = 0;
+    std::size_t span_mismatches = 0;
+    std::map<std::string, std::uint64_t> blockers;
+    std::vector<std::uint64_t> eligible_pcs;
+    std::mt19937_64 random{0xa4b113};
+    for (std::size_t index = 0; index < 1000; ++index) {
+        const auto& candidate = candidates[index];
+        selected_work += candidate.weight;
+        A64TestEnv env;
+        env.code_mem_start_address = candidate.pc;
+        const auto offset = static_cast<std::size_t>(candidate.pc - load_base);
+        for (std::size_t i = 0; i < candidate.cycles; ++i) {
+            env.code_mem.push_back(word(offset + i * 4));
+        }
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        const A64::LocationDescriptor location{candidate.pc, {}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        if (block.CycleCount() != candidate.cycles) {
+            ++span_mismatches;
+            continue;
+        }
+        std::set<std::string> missing;
+        for (const auto& inst : block.instructions) {
+            if (!SupportedOperation(inst))
+                missing.emplace(IR::GetNameOf(inst.GetOpcode()));
+        }
+        if (!SupportedTerminal(block)) {
+            const auto& terminal = block.terminal;
+            const char* kind = "Other";
+            if (std::holds_alternative<IR::Term::CheckBit>(terminal)) kind = "CheckBit";
+            if (std::holds_alternative<IR::Term::If>(terminal)) kind = "If";
+            if (std::holds_alternative<IR::Term::CheckHalt>(terminal)) kind = "CheckHalt";
+            missing.emplace(std::string{"terminal/"} + kind);
+        }
+        if (missing.empty()) {
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (int trial = 0; trial < 24; ++trial) {
+                ProbeState state{};
+                for (auto& reg : state.reg) reg = random();
+                state.reg[trial % state.reg.size()] = trial % 3 == 0 ? 0 :
+                    trial % 3 == 1 ? std::numeric_limits<std::uint64_t>::max() : 1;
+                state.pc = candidate.pc;
+                state.ticks = block.CycleCount();
+                state.nzcv = random() & 0xf0000000;
+                const auto initial = state;
+                probe.entry(&state);
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                    baseline.SetRegister(reg, initial.reg[reg]);
+                }
+                baseline.SetPC(initial.pc);
+                baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                env.ticks_left = initial.ticks;
+                baseline.Run();
+                INFO("pc=" << candidate.pc << " rank=" << index << " trial=" << trial);
+                for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                    INFO("register=" << reg);
+                    REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+                }
+                REQUIRE(state.pc == baseline.GetPC());
+                REQUIRE(state.ticks == env.ticks_left);
+                REQUIRE(state.nzcv == baseline.GetPstate());
+            }
+            ++eligible_count;
+            eligible_work += candidate.weight;
+            eligible_pcs.push_back(candidate.pc);
+        } else {
+            for (const auto& name : missing)
+                blockers[name] += candidate.weight;
+        }
+    }
+    std::vector<std::pair<std::string, std::uint64_t>> ordered{blockers.begin(), blockers.end()};
+    std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second > b.second : a.first < b.first;
+    });
+    auto percent = [&](std::uint64_t weight) { return 100.0 * static_cast<double>(weight) / full_work; };
+    std::cout << "Amberlith optimized IR census: selected=" << selected_work << " ("
+              << percent(selected_work) << "%), eligible=" << eligible_count << "/1000, work="
+              << eligible_work << " (" << percent(eligible_work) << "%), span mismatches="
+              << span_mismatches << "\n";
+    for (std::size_t i = 0; i < std::min<std::size_t>(20, ordered.size()); ++i) {
+        std::cout << "  blocker " << ordered[i].first << ": " << percent(ordered[i].second)
+                  << "% of full guest-work proxy\n";
+    }
+    std::cout << "  first eligible PCs:";
+    for (std::size_t i = 0; i < std::min<std::size_t>(12, eligible_pcs.size()); ++i)
+        std::cout << " 0x" << std::hex << eligible_pcs[i] << std::dec;
+    std::cout << "\n";
+    REQUIRE(span_mismatches == 0);
+    REQUIRE(selected_work == 415522334812ULL); // Exact top-1,000 weight in the pinned profile.
 }
