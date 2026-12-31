@@ -56,22 +56,6 @@ using VideoCommon::ImageViewType;
 
 namespace {
 
-[[nodiscard]] VkImageAspectFlags AspectMaskFromFormat(VideoCore::Surface::PixelFormat format) {
-    using VideoCore::Surface::SurfaceType;
-    switch (VideoCore::Surface::GetFormatType(format)) {
-    case SurfaceType::ColorTexture:
-        return VK_IMAGE_ASPECT_COLOR_BIT;
-    case SurfaceType::Depth:
-        return VK_IMAGE_ASPECT_DEPTH_BIT;
-    case SurfaceType::Stencil:
-        return VK_IMAGE_ASPECT_STENCIL_BIT;
-    case SurfaceType::DepthStencil:
-        return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-    default:
-        return VK_IMAGE_ASPECT_COLOR_BIT;
-    }
-}
-
 [[nodiscard]] VkImageSubresourceRange SubresourceRangeFromView(const ImageView& image_view) {
     auto range = image_view.range;
     if ((image_view.flags & VideoCommon::ImageViewFlagBits::Slice) != VideoCommon::ImageViewFlagBits{}) {
@@ -79,7 +63,7 @@ namespace {
         range.extent.layers = 1;
     }
     return VkImageSubresourceRange{
-        .aspectMask = AspectMaskFromFormat(image_view.format),
+        .aspectMask = image_view.BarrierAspectMask(),
         .baseMipLevel = static_cast<u32>(range.base.level),
         .levelCount = static_cast<u32>(range.extent.levels),
         .baseArrayLayer = static_cast<u32>(range.base.layer),

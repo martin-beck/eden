@@ -312,6 +312,18 @@ u32 GetLinearTileHeight(const Device& device, const ImageInfo& info) {
     }
 }
 
+[[nodiscard]] VkImageAspectFlags HostBarrierAspectMask(VkFormat format,
+                                                       VkImageAspectFlags aspect_mask) {
+    switch (format) {
+    case VK_FORMAT_D16_UNORM_S8_UINT:
+    case VK_FORMAT_D24_UNORM_S8_UINT:
+    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+        return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    default:
+        return aspect_mask;
+    }
+}
+
 [[nodiscard]] bool IsLdrAstcFormat(VkFormat format) {
     return format >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK && format <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
 }
@@ -553,7 +565,7 @@ TransformBufferCopies(std::span<const VideoCommon::BufferCopy> copies, size_t bu
         range.base.layer = 0;
         range.extent.layers = 1;
     }
-    return MakeSubresourceRange(ImageAspectMask(image_view->format), range);
+    return MakeSubresourceRange(image_view->BarrierAspectMask(), range);
 }
 
 [[nodiscard]] VkImageSubresourceLayers MakeSubresourceLayers(const ImageView* image_view) {
@@ -678,7 +690,7 @@ boost::container::small_vector<VkBufferImageCopy, 16> TileLinearCopies(
 }
 
 void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage image,
-                       VkImageAspectFlags aspect_mask, bool is_initialized,
+                       VkImageAspectFlags barrier_aspect_mask, bool is_initialized,
                        std::span<const VkBufferImageCopy> copies) {
     static constexpr VkAccessFlags WRITE_ACCESS_FLAGS =
                                            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -692,7 +704,7 @@ void CopyBufferToImage(vk::CommandBuffer cmdbuf, VkBuffer src_buffer, VkImage im
     for (const auto& region : copies) {
         range.AddLayers(region.imageSubresource);
     }
-    const VkImageSubresourceRange subresource_range = range.SubresourceRange(aspect_mask);
+    const VkImageSubresourceRange subresource_range = range.SubresourceRange(barrier_aspect_mask);
 
     const VkImageMemoryBarrier read_barrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -872,7 +884,8 @@ void TryTransformSwizzleIfNeeded(PixelFormat format, std::array<SwizzleSource, 4
 }
 
 void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const ImageInfo& info,
-               VkImageAspectFlags aspect_mask, const Settings::ResolutionScalingInfo& resolution,
+               VkImageAspectFlags aspect_mask, VkImageAspectFlags barrier_aspect_mask,
+               const Settings::ResolutionScalingInfo& resolution,
                bool up_scaling = true) {
     const bool is_2d = info.type == ImageType::e2D;
     const auto resources = info.resources;
@@ -886,8 +899,9 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
     const VkFilter vk_filter = is_bilinear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([dst_image, src_image, extent, resources, aspect_mask, resolution, is_2d,
-                      vk_filter, up_scaling](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([dst_image, src_image, extent, resources, aspect_mask,
+                      barrier_aspect_mask, resolution, is_2d, vk_filter,
+                      up_scaling](vk::CommandBuffer cmdbuf) {
         const u32 scaled_width = resolution.ScaleUp(extent.width);
         const u32 scaled_height = is_2d ? resolution.ScaleUp(extent.height) : extent.height;
         const VkOffset2D src_size{
@@ -941,7 +955,7 @@ void BlitScale(Scheduler& scheduler, VkImage src_image, VkImage dst_image, const
             });
         }
         const VkImageSubresourceRange subresource_range{
-            .aspectMask = aspect_mask,
+            .aspectMask = barrier_aspect_mask,
             .baseMipLevel = 0,
             .levelCount = VK_REMAINING_MIP_LEVELS,
             .baseArrayLayer = 0,
@@ -1269,6 +1283,8 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
     boost::container::small_vector<VkBufferImageCopy, 16> vk_out_copies(copies.size());
     const VkImageAspectFlags src_aspect_mask = src.AspectMask();
     const VkImageAspectFlags dst_aspect_mask = dst.AspectMask();
+    const VkImageAspectFlags src_barrier_aspect_mask = src.BarrierAspectMask();
+    const VkImageAspectFlags dst_barrier_aspect_mask = dst.BarrierAspectMask();
 
     const auto bpp_in = BytesPerBlock(src.info.format) / DefaultBlockWidth(src.info.format);
     const auto bpp_out = BytesPerBlock(dst.info.format) / DefaultBlockWidth(dst.info.format);
@@ -1291,7 +1307,8 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
     const VkImage dst_image = dst.Handle();
     const VkImage src_image = src.Handle();
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([dst_image, src_image, copy_buffer, src_aspect_mask, dst_aspect_mask,
+    scheduler.Record([dst_image, src_image, copy_buffer, src_barrier_aspect_mask,
+                      dst_barrier_aspect_mask,
                       vk_in_copies, vk_out_copies](vk::CommandBuffer cmdbuf) {
         RangedBarrierRange dst_range;
         RangedBarrierRange src_range;
@@ -1326,7 +1343,7 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = src_image,
-                .subresourceRange = src_range.SubresourceRange(src_aspect_mask),
+                .subresourceRange = src_range.SubresourceRange(src_barrier_aspect_mask),
             },
         };
         const std::array middle_in_barrier{
@@ -1340,7 +1357,7 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = src_image,
-                .subresourceRange = src_range.SubresourceRange(src_aspect_mask),
+                .subresourceRange = src_range.SubresourceRange(src_barrier_aspect_mask),
             },
         };
         const std::array middle_out_barrier{
@@ -1356,7 +1373,7 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
-                .subresourceRange = dst_range.SubresourceRange(dst_aspect_mask),
+                .subresourceRange = dst_range.SubresourceRange(dst_barrier_aspect_mask),
             },
         };
         const std::array post_barriers{
@@ -1375,7 +1392,7 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
-                .subresourceRange = dst_range.SubresourceRange(dst_aspect_mask),
+                .subresourceRange = dst_range.SubresourceRange(dst_barrier_aspect_mask),
             },
         };
         cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1466,9 +1483,12 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
     const VkImage src_image = src.ImageHandle();
     const VkImageSubresourceLayers dst_layers = MakeSubresourceLayers(&dst);
     const VkImageSubresourceLayers src_layers = MakeSubresourceLayers(&src);
+    const VkImageAspectFlags src_barrier_aspect_mask = src.BarrierAspectMask();
+    const VkImageAspectFlags dst_barrier_aspect_mask = dst.BarrierAspectMask();
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([filter, dst_region, src_region, dst_image, src_image, dst_layers, src_layers,
-                      aspect_mask, is_resolve](vk::CommandBuffer cmdbuf) {
+                      src_barrier_aspect_mask, dst_barrier_aspect_mask,
+                      is_resolve](vk::CommandBuffer cmdbuf) {
         const std::array read_barriers{
             VkImageMemoryBarrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1483,7 +1503,7 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = src_image,
                 .subresourceRange{
-                    .aspectMask = aspect_mask,
+                    .aspectMask = src_barrier_aspect_mask,
                     .baseMipLevel = 0,
                     .levelCount = VK_REMAINING_MIP_LEVELS,
                     .baseArrayLayer = 0,
@@ -1503,7 +1523,7 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
                 .subresourceRange{
-                    .aspectMask = aspect_mask,
+                    .aspectMask = dst_barrier_aspect_mask,
                     .baseMipLevel = 0,
                     .levelCount = VK_REMAINING_MIP_LEVELS,
                     .baseArrayLayer = 0,
@@ -1525,7 +1545,7 @@ void TextureCacheRuntime::BlitImage(Framebuffer* dst_framebuffer, ImageView& dst
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = dst_image,
             .subresourceRange{
-                .aspectMask = aspect_mask,
+                .aspectMask = dst_barrier_aspect_mask,
                 .baseMipLevel = 0,
                 .levelCount = VK_REMAINING_MIP_LEVELS,
                 .baseArrayLayer = 0,
@@ -1699,6 +1719,8 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
     boost::container::small_vector<VkImageCopy, 16> vk_copies(copies.size());
     const VkImageAspectFlags aspect_mask = dst.AspectMask();
     ASSERT(aspect_mask == src.AspectMask());
+    const VkImageAspectFlags src_barrier_aspect_mask = src.BarrierAspectMask();
+    const VkImageAspectFlags dst_barrier_aspect_mask = dst.BarrierAspectMask();
 
     std::ranges::transform(copies, vk_copies.begin(), [aspect_mask](const auto& copy) {
         return MakeImageCopy(copy, aspect_mask);
@@ -1706,7 +1728,8 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
     const VkImage dst_image = dst.Handle();
     const VkImage src_image = src.Handle();
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([dst_image, src_image, aspect_mask, vk_copies](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([dst_image, src_image, src_barrier_aspect_mask, dst_barrier_aspect_mask,
+                      vk_copies](vk::CommandBuffer cmdbuf) {
         RangedBarrierRange dst_range;
         RangedBarrierRange src_range;
         for (const VkImageCopy& copy : vk_copies) {
@@ -1726,7 +1749,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = src_image,
-                .subresourceRange = src_range.SubresourceRange(aspect_mask),
+                .subresourceRange = src_range.SubresourceRange(src_barrier_aspect_mask),
             },
             VkImageMemoryBarrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1740,7 +1763,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
-                .subresourceRange = dst_range.SubresourceRange(aspect_mask),
+                .subresourceRange = dst_range.SubresourceRange(dst_barrier_aspect_mask),
             },
         };
         const std::array post_barriers{
@@ -1754,7 +1777,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = src_image,
-                .subresourceRange = src_range.SubresourceRange(aspect_mask),
+                .subresourceRange = src_range.SubresourceRange(src_barrier_aspect_mask),
             },
             VkImageMemoryBarrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -1771,7 +1794,7 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = dst_image,
-                .subresourceRange = dst_range.SubresourceRange(aspect_mask),
+                .subresourceRange = dst_range.SubresourceRange(dst_barrier_aspect_mask),
             },
         };
         cmdbuf.PipelineBarrier(
@@ -1818,6 +1841,9 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
             }
             const VkImage shadow_image = *shadow->image;
             const VkImage dst_image = dst.Handle();
+            const VkImageAspectFlags shadow_barrier_aspect_mask =
+                HostBarrierAspectMask(shadow->format, aspect_mask);
+            const VkImageAspectFlags dst_barrier_aspect_mask = dst.BarrierAspectMask();
             const VkImageCopy region{
                 .srcSubresource{
                     .aspectMask = aspect_mask,
@@ -1836,7 +1862,8 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                 .extent = {copy.extent.width, copy.extent.height, 1},
             };
             scheduler.RequestOutsideRenderPassOperationContext();
-            scheduler.Record([shadow_image, dst_image, region, aspect_mask, attachment_stage,
+            scheduler.Record([shadow_image, dst_image, region, shadow_barrier_aspect_mask,
+                              dst_barrier_aspect_mask, attachment_stage,
                               attachment_write,
                               attachment_read_write](vk::CommandBuffer cmdbuf) {
                 const std::array pre_barriers{
@@ -1850,7 +1877,7 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .image = shadow_image,
-                        .subresourceRange{aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
+                        .subresourceRange{shadow_barrier_aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
                                           VK_REMAINING_ARRAY_LAYERS},
                     },
                     VkImageMemoryBarrier{
@@ -1864,7 +1891,7 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .image = dst_image,
-                        .subresourceRange{aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
+                        .subresourceRange{dst_barrier_aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
                                           VK_REMAINING_ARRAY_LAYERS},
                     },
                 };
@@ -1879,7 +1906,7 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .image = shadow_image,
-                        .subresourceRange{aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
+                        .subresourceRange{shadow_barrier_aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
                                           VK_REMAINING_ARRAY_LAYERS},
                     },
                     VkImageMemoryBarrier{
@@ -1893,7 +1920,7 @@ void TextureCacheRuntime::CopyImageMSAA(Image& dst, Image& src,
                         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                         .image = dst_image,
-                        .subresourceRange{aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
+                        .subresourceRange{dst_barrier_aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0,
                                           VK_REMAINING_ARRAY_LAYERS},
                     },
                 };
@@ -2017,7 +2044,9 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
       linear_tile_height{GetLinearTileHeight(runtime_.device, info)},
       original_image(MakeImage(runtime_.device, runtime_.memory_allocator, info,
                                runtime->ViewFormats(info.format))),
-      aspect_mask(ImageAspectMask(info.format)) {
+      aspect_mask(ImageAspectMask(info.format)),
+      barrier_aspect_mask(HostBarrierAspectMask(MakeImageCreateInfo(runtime_.device, info).format,
+                                               aspect_mask)) {
     if (IsPixelFormatASTC(info.format) && !runtime->device.IsOptimalAstcSupported()) {
         switch (Settings::values.accelerate_astc.GetValue()) {
         case Settings::AstcDecodeMode::Gpu:
@@ -2141,11 +2170,13 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
         scheduler->RequestOutsideRenderPassOperationContext();
         auto vk_copies = TransformBufferImageCopies(copies, offset, upload_aspect_mask);
         const VkBuffer src_buffer = buffer;
-        const VkImageAspectFlags vk_aspect_mask = upload_aspect_mask;
+        const VkImageAspectFlags vk_barrier_aspect_mask =
+            HostBarrierAspectMask(image_ci.format, upload_aspect_mask);
 
-        scheduler->Record([src_buffer, temp_vk_image, vk_aspect_mask,
+        scheduler->Record([src_buffer, temp_vk_image, vk_barrier_aspect_mask,
                            vk_copies](vk::CommandBuffer cmdbuf) {
-            CopyBufferToImage(cmdbuf, src_buffer, temp_vk_image, vk_aspect_mask, false, vk_copies);
+            CopyBufferToImage(cmdbuf, src_buffer, temp_vk_image, vk_barrier_aspect_mask, false,
+                              vk_copies);
         });
 
         const auto [samples_x, samples_y] = VideoCommon::SamplesLog2(info.num_samples);
@@ -2198,12 +2229,13 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
     }
     const VkBuffer src_buffer = buffer;
     const VkImage vk_image = *original_image;
-    const VkImageAspectFlags vk_aspect_mask = aspect_mask;
+    const VkImageAspectFlags vk_barrier_aspect_mask = barrier_aspect_mask;
     const bool was_initialized = std::exchange(initialized, true);
 
-    scheduler->Record([src_buffer, vk_image, vk_aspect_mask, was_initialized,
+    scheduler->Record([src_buffer, vk_image, vk_barrier_aspect_mask, was_initialized,
                        vk_copies](vk::CommandBuffer cmdbuf) {
-        CopyBufferToImage(cmdbuf, src_buffer, vk_image, vk_aspect_mask, was_initialized, vk_copies);
+        CopyBufferToImage(cmdbuf, src_buffer, vk_image, vk_barrier_aspect_mask, was_initialized,
+                          vk_copies);
     });
 
     if (is_rescaled) {
@@ -2223,11 +2255,12 @@ bool Image::UploadSwizzledFromBuffer(VkBuffer buffer, VkDeviceSize offset) {
     auto [linear_buffer, swizzle_copies] =
         runtime->bl2d_buffer_unswizzle_pass->Unswizzle(*this, buffer, offset);
     const VkImage vk_image = *original_image;
-    const VkImageAspectFlags vk_aspect_mask = aspect_mask;
+    const VkImageAspectFlags vk_barrier_aspect_mask = barrier_aspect_mask;
     const bool was_initialized = std::exchange(initialized, true);
-    scheduler->Record([linear_buffer, vk_image, vk_aspect_mask, was_initialized,
+    scheduler->Record([linear_buffer, vk_image, vk_barrier_aspect_mask, was_initialized,
                        copies = std::move(swizzle_copies)](vk::CommandBuffer cmdbuf) {
-        CopyBufferToImage(cmdbuf, linear_buffer, vk_image, vk_aspect_mask, was_initialized, copies);
+        CopyBufferToImage(cmdbuf, linear_buffer, vk_image, vk_barrier_aspect_mask, was_initialized,
+                          copies);
     });
     return true;
 }
@@ -2271,7 +2304,8 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                 MakeMsaaScratchImageCreateInfo(runtime->device, info, scratch_usage);
             const VkImage temp_vk_image = runtime->AcquireMsaaScratchImage(image_ci);
 
-            const VkImageAspectFlags temp_aspect_mask = aspect_mask;
+            const VkImageAspectFlags temp_barrier_aspect_mask =
+                HostBarrierAspectMask(image_ci.format, aspect_mask);
             const VkAccessFlags attachment_access =
                 msaa_download_is_depth ? (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                                           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)
@@ -2283,7 +2317,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                                        : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 
             scheduler->RequestOutsideRenderPassOperationContext();
-            scheduler->Record([temp_vk_image, temp_aspect_mask, attachment_access,
+            scheduler->Record([temp_vk_image, temp_barrier_aspect_mask, attachment_access,
                                attachment_stage](vk::CommandBuffer cmdbuf) {
                 const VkImageMemoryBarrier init_barrier{
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -2296,7 +2330,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .image = temp_vk_image,
                     .subresourceRange{
-                        .aspectMask = temp_aspect_mask,
+                        .aspectMask = temp_barrier_aspect_mask,
                         .baseMipLevel = 0,
                         .levelCount = VK_REMAINING_MIP_LEVELS,
                         .baseArrayLayer = 0,
@@ -2343,7 +2377,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
 
             scheduler->RequestOutsideRenderPassOperationContext();
             scheduler->Record([buffers = std::move(buffers_vector), image = temp_vk_image,
-                               aspect_mask_ = aspect_mask, vk_copies](vk::CommandBuffer cmdbuf) {
+                               temp_barrier_aspect_mask, vk_copies](vk::CommandBuffer cmdbuf) {
                 const VkImageMemoryBarrier read_barrier{
                     .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                     .pNext = nullptr,
@@ -2355,7 +2389,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .image = image,
                     .subresourceRange{
-                        .aspectMask = aspect_mask_,
+                        .aspectMask = temp_barrier_aspect_mask,
                         .baseMipLevel = 0,
                         .levelCount = VK_REMAINING_MIP_LEVELS,
                         .baseArrayLayer = 0,
@@ -2387,7 +2421,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .image = image,
                     .subresourceRange{
-                        .aspectMask = aspect_mask_,
+                        .aspectMask = temp_barrier_aspect_mask,
                         .baseMipLevel = 0,
                         .levelCount = VK_REMAINING_MIP_LEVELS,
                         .baseArrayLayer = 0,
@@ -2419,7 +2453,8 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
         }
         scheduler->RequestOutsideRenderPassOperationContext();
         scheduler->Record([buffers = std::move(buffers_vector), image = *original_image,
-                           aspect_mask_ = aspect_mask, vk_copies](vk::CommandBuffer cmdbuf) {
+                           barrier_aspect_mask_ = barrier_aspect_mask,
+                           vk_copies](vk::CommandBuffer cmdbuf) {
             const VkImageMemoryBarrier read_barrier{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                 .pNext = nullptr,
@@ -2431,7 +2466,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = image,
                 .subresourceRange{
-                    .aspectMask = aspect_mask_,
+                    .aspectMask = barrier_aspect_mask_,
                     .baseMipLevel = 0,
                     .levelCount = VK_REMAINING_MIP_LEVELS,
                     .baseArrayLayer = 0,
@@ -2463,7 +2498,7 @@ void Image::DownloadMemory(std::span<VkBuffer> buffers_span, std::span<size_t> o
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = image,
                 .subresourceRange{
-                    .aspectMask = aspect_mask_,
+                    .aspectMask = barrier_aspect_mask_,
                     .baseMipLevel = 0,
                     .levelCount = VK_REMAINING_MIP_LEVELS,
                     .baseArrayLayer = 0,
@@ -2543,7 +2578,8 @@ bool Image::ScaleUp(bool ignore) {
             return false;
         }
     } else {
-        BlitScale(*scheduler, *original_image, *scaled_image, info, aspect_mask, resolution);
+        BlitScale(*scheduler, *original_image, *scaled_image, info, aspect_mask,
+                  barrier_aspect_mask, resolution);
     }
     return true;
 }
@@ -2572,7 +2608,8 @@ bool Image::ScaleDown(bool ignore) {
             return false;
         }
     } else {
-        BlitScale(*scheduler, *scaled_image, *original_image, info, aspect_mask, resolution, false);
+        BlitScale(*scheduler, *scaled_image, *original_image, info, aspect_mask,
+                  barrier_aspect_mask, resolution, false);
     }
     return true;
 }
@@ -2667,6 +2704,7 @@ ImageView::ImageView(TextureCacheRuntime& runtime, const VideoCommon::ImageViewI
                      ImageId image_id_, Image& image)
     : VideoCommon::ImageViewBase{info, image.info, image_id_, image.gpu_addr},
       device{&runtime.device}, image_handle{image.Handle()},
+      barrier_aspect_mask{image.BarrierAspectMask()},
       samples(ConvertSampleCount(image.info.num_samples)) {
     using Shader::TextureType;
     tiled_linear = image.LinearTileHeight() != 0;
@@ -3216,10 +3254,11 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
         image_ranges[num_images] = subresource_range;
         samples = depth_buffer->Samples();
         ++num_images;
-        has_depth = (subresource_range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
-        has_stencil = (subresource_range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+        const VkImageAspectFlags attachment_aspect_mask = ImageAspectMask(depth_buffer->format);
+        has_depth = (attachment_aspect_mask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+        has_stencil = (attachment_aspect_mask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
         depth_image = depth_buffer->ImageHandle();
-        depth_aspect_mask = subresource_range.aspectMask;
+        depth_aspect_mask = attachment_aspect_mask;
     } else {
         renderpass_key.depth_format = PixelFormat::Invalid;
     }
@@ -3414,7 +3453,7 @@ void TextureCacheRuntime::TransitionImageLayout(Image& image) {
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image.Handle(),
             .subresourceRange{
-                .aspectMask = image.AspectMask(),
+                .aspectMask = image.BarrierAspectMask(),
                 .baseMipLevel = 0,
                 .levelCount = VK_REMAINING_MIP_LEVELS,
                 .baseArrayLayer = 0,

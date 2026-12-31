@@ -378,6 +378,10 @@ public:
         return aspect_mask;
     }
 
+    [[nodiscard]] VkImageAspectFlags BarrierAspectMask() const noexcept {
+        return barrier_aspect_mask;
+    }
+
     [[nodiscard]] VkImageUsageFlags UsageFlags() const noexcept {
         return (this->*current_image).UsageFlags();
     }
@@ -427,6 +431,7 @@ private:
 
     std::vector<vk::ImageView> storage_image_views;
     VkImageAspectFlags aspect_mask = 0;
+    VkImageAspectFlags barrier_aspect_mask = 0;
     bool initialized = false;
 
     std::optional<Framebuffer> scale_framebuffer;
@@ -473,6 +478,10 @@ public:
 
     [[nodiscard]] VkImage ImageHandle() const noexcept {
         return image_handle;
+    }
+
+    [[nodiscard]] VkImageAspectFlags BarrierAspectMask() const noexcept {
+        return barrier_aspect_mask;
     }
 
     [[nodiscard]] VkImageView RenderTarget() const noexcept {
@@ -531,6 +540,7 @@ private:
     vk::ImageView color_view;
     vk::Image null_image;
     VkImage image_handle = VK_NULL_HANDLE;
+    VkImageAspectFlags barrier_aspect_mask = 0;
     VkImageView render_target = VK_NULL_HANDLE;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     u32 buffer_size = 0;
