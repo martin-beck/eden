@@ -45,3 +45,12 @@ test('rejects truncated NRO text and decoder output mismatch', () => {
     assert.throws(() => analyzeHotBlocks(profile, image.subarray(0, 0x48), 0x1000n, 2, decode), /truncated/);
     assert.throws(() => analyzeHotBlocks(profile, image, 0x1000n, 2, () => []), /Decoder output/);
 });
+
+test('detail limit exposes selected candidates without changing coverage', () => {
+    const { image, profile, decode } = fixture();
+    const result = analyzeHotBlocks(profile, image, 0x1000n, 2, decode, 1);
+    assert.equal(result.top_blocks.length, 1);
+    assert.equal(result.selected_blocks, 2);
+    assert.equal(result.selected_profile_work_pct, 2);
+    assert.throws(() => analyzeHotBlocks(profile, image, 0x1000n, 2, decode, 0), /DETAIL_LIMIT/);
+});

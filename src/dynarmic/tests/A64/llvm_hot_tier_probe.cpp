@@ -33,6 +33,7 @@
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/ir/basic_block.h"
+#include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
 #include "dynarmic/ir/opt_passes.h"
 #include "dynarmic/tests/A64/testenv.h"
@@ -146,7 +147,7 @@ public:
         const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
         if ((!exit || !loop || A64::LocationDescriptor{loop->next}.PC() !=
                                   A64::LocationDescriptor{block.Location()}.PC()) &&
-            (!conditional || conditional->if_ != IR::Cond::NE || !then_exit || !else_exit)) {
+            (!conditional || !then_exit || !else_exit)) {
             throw std::runtime_error{"unsupported terminal"};
         }
 
@@ -340,10 +341,37 @@ public:
             LLVMBuildStore(builder, after, tick_slot);
             if (conditional) {
                 auto* flags = LLVMBuildLoad2(builder, i64, nzcv_slot, "flags");
-                auto* nonzero = LLVMBuildICmp(builder, LLVMIntEQ,
-                    LLVMBuildAnd(builder, flags, LLVMConstInt(i64, 0x40000000, 0), "zero_flag"),
-                    LLVMConstInt(i64, 0, 0), "not_equal");
-                auto* next = LLVMBuildSelect(builder, nonzero,
+                auto bit = [&](unsigned shift) {
+                    return LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, flags, LLVMConstInt(i64, std::uint64_t{1} << shift, 0), "flag"),
+                        LLVMConstInt(i64, 0, 0), "flag_set");
+                };
+                auto* n = bit(31);
+                auto* z = bit(30);
+                auto* c = bit(29);
+                auto* v = bit(28);
+                auto* not_z = LLVMBuildNot(builder, z, "not_z");
+                auto* same_sign = LLVMBuildICmp(builder, LLVMIntEQ, n, v, "same_sign");
+                LLVMValueRef condition = nullptr;
+                switch (conditional->if_) {
+                case IR::Cond::EQ: condition = z; break;
+                case IR::Cond::NE: condition = not_z; break;
+                case IR::Cond::CS: condition = c; break;
+                case IR::Cond::CC: condition = LLVMBuildNot(builder, c, "not_c"); break;
+                case IR::Cond::MI: condition = n; break;
+                case IR::Cond::PL: condition = LLVMBuildNot(builder, n, "not_n"); break;
+                case IR::Cond::VS: condition = v; break;
+                case IR::Cond::VC: condition = LLVMBuildNot(builder, v, "not_v"); break;
+                case IR::Cond::HI: condition = LLVMBuildAnd(builder, c, not_z, "hi"); break;
+                case IR::Cond::LS: condition = LLVMBuildOr(builder, LLVMBuildNot(builder, c, "not_c"), z, "ls"); break;
+                case IR::Cond::GE: condition = same_sign; break;
+                case IR::Cond::LT: condition = LLVMBuildNot(builder, same_sign, "lt"); break;
+                case IR::Cond::GT: condition = LLVMBuildAnd(builder, not_z, same_sign, "gt"); break;
+                case IR::Cond::LE: condition = LLVMBuildOr(builder, z, LLVMBuildNot(builder, same_sign, "lt"), "le"); break;
+                case IR::Cond::AL:
+                case IR::Cond::NV: condition = LLVMConstInt(i1, 1, 0); break;
+                }
+                auto* next = LLVMBuildSelect(builder, condition,
                     LLVMConstInt(i64, A64::LocationDescriptor{then_exit->next}.PC(), 0),
                     LLVMConstInt(i64, A64::LocationDescriptor{else_exit->next}.PC(), 0), "next_pc");
                 LLVMBuildStore(builder, next, pc_slot);
@@ -649,6 +677,154 @@ TEST_CASE("A64: LLVM 32-bit NZCV differential", "[a64][llvm-probe]") {
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM condition flags differential", "[a64][llvm-probe]") {
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{3},
+        std::uint64_t{0x7fffffffffffffff}, std::uint64_t{0x8000000000000000},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xc0ad17};
+    for (unsigned condition = 0; condition < 16; ++condition) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        auto block = MakeLoop(env, config, {0xeb01001f, 0x54000040 | condition}); // cmp x0, x1; b.cond +8
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(std::holds_alternative<IR::Term::If>(block.terminal));
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        std::size_t taken = 0;
+        std::size_t not_taken = 0;
+        for (int i = 0; i < 80; ++i) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            state.reg[0] = i < 36 ? boundaries[i / 6] : random();
+            state.reg[1] = i < 36 ? boundaries[i % 6] : random();
+            state.nzcv = random() & 0xf0000000;
+            state.ticks = block.CycleCount();
+            const auto initial = state;
+            probe.entry(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                baseline.SetRegister(reg, initial.reg[reg]);
+            }
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("condition=" << condition << " case=" << i);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            REQUIRE(state.pc == baseline.GetPC());
+            if (state.pc == 12) ++taken;
+            else if (state.pc == 8) ++not_taken;
+            else FAIL("Unexpected conditional branch target");
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+        }
+        if (condition < 14) {
+            REQUIRE(taken > 0);
+            REQUIRE(not_taken > 0);
+        } else {
+            REQUIRE(taken == 80);
+            REQUIRE(not_taken == 0);
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM Amberlith integer branch blocks", "[a64][llvm-probe][.amberlith]") {
+    const char* path = std::getenv("EDEN_AMBERLITH_NRO");
+    if (!path) {
+        SKIP("Set EDEN_AMBERLITH_NRO to the locally supplied Amberlith 1.32.0 NRO");
+    }
+    std::ifstream file{path, std::ios::binary};
+    REQUIRE(file.good());
+    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    REQUIRE(image.size() > 0x28);
+    REQUIRE(std::string_view{reinterpret_cast<const char*>(image.data() + 0x10), 4} == "NRO0");
+    auto word = [&](std::size_t address) -> std::uint32_t {
+        return std::uint32_t{image[address]} | std::uint32_t{image[address + 1]} << 8 |
+               std::uint32_t{image[address + 2]} << 16 | std::uint32_t{image[address + 3]} << 24;
+    };
+    REQUIRE(word(0x20) == 0);
+    struct Case {
+        std::uint64_t pc;
+        std::vector<std::uint32_t> code;
+    };
+    const std::array cases{
+        Case{0x801f1a88, {0x910043de, 0xeb1e027f, 0x54ffff21}},
+        Case{0x801f3158, {0x110004c6, 0x910040a5, 0x6b06023f, 0x54fff721}},
+        Case{0x801f93c0, {0x7100103f, 0x54000508}},
+        Case{0x801f8708, {0x11000739, 0x91004318, 0x6b19005f, 0x54ffef28}},
+        Case{0x801f0f88, {0xf1000d5f, 0x540000a0}},
+        Case{0x801f7550, {0xeb1902bf, 0x5400006b}},
+        Case{0x801f1e80, {0x11000673, 0x91004129, 0x6b16027f, 0x54fffb61}},
+    };
+    std::mt19937_64 random{0xa4b112};
+    for (const auto& candidate : cases) {
+        const auto offset = static_cast<std::size_t>(candidate.pc - 0x80171000);
+        REQUIRE(offset + candidate.code.size() * 4 <= word(0x24));
+        REQUIRE(offset + candidate.code.size() * 4 <= image.size());
+        A64TestEnv env;
+        env.code_mem_start_address = candidate.pc;
+        for (std::size_t i = 0; i < candidate.code.size(); ++i) env.code_mem.push_back(word(offset + i * 4));
+        REQUIRE(env.code_mem == candidate.code);
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        const A64::LocationDescriptor location{candidate.pc, {}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        REQUIRE(block.CycleCount() == candidate.code.size());
+        REQUIRE(SupportedOperations(block));
+        const auto* branch = std::get_if<IR::Term::If>(&block.terminal);
+        REQUIRE(branch);
+        const auto* taken = std::get_if<IR::Term::LinkBlock>(&branch->then_);
+        const auto* not_taken = std::get_if<IR::Term::LinkBlock>(&branch->else_);
+        REQUIRE(taken);
+        REQUIRE(not_taken);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int i = 0; i < 120; ++i) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            const bool take = i % 2 == 0;
+            switch (candidate.pc) {
+            case 0x801f1a88: state.reg[19] = state.reg[30] + 16 + take; break;
+            case 0x801f3158: state.reg[17] = static_cast<std::uint32_t>(state.reg[6] + 1 + take); break;
+            case 0x801f93c0: state.reg[1] = take ? 5 : 4; break;
+            case 0x801f8708: state.reg[2] = static_cast<std::uint32_t>(state.reg[25] + 1 + take); break;
+            case 0x801f0f88: state.reg[10] = take ? 3 : 4; break;
+            case 0x801f7550: state.reg[21] = take ? 0x8000000000000000 : 0x7fffffffffffffff;
+                                 state.reg[25] = 0; break;
+            case 0x801f1e80: state.reg[22] = static_cast<std::uint32_t>(state.reg[19] + 1 + take); break;
+            }
+            state.pc = candidate.pc;
+            state.nzcv = random() & 0xf0000000;
+            state.ticks = block.CycleCount();
+            const auto initial = state;
+            probe.entry(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                baseline.SetRegister(reg, initial.reg[reg]);
+            }
+            baseline.SetPC(candidate.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("pc=" << candidate.pc << " case=" << i);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            const auto expected = A64::LocationDescriptor{take ? taken->next : not_taken->next}.PC();
+            REQUIRE(state.pc == expected);
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+        }
     }
 }
 

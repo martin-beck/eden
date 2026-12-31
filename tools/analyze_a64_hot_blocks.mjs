@@ -9,7 +9,7 @@ const supported = new Set(['add', 'sub', 'eor', 'and', 'orr', 'lsl', 'lsr', 'ror
 const integerRegisters = /\b(?:[xw](?:[12]?\d|30|zr|sp))\b/g;
 const nonIntegerRegisters = /\b(?:[vbhsdqz]\d+)(?:\.[\dbhsdq]+)?\b/i;
 
-export function analyzeHotBlocks(profile, image, loadBase, limit, disassemble) {
+export function analyzeHotBlocks(profile, image, loadBase, limit, disassemble, detailLimit = 25) {
 if (image.length < 0x28 || image.toString('ascii', 0x10, 0x14) !== 'NRO0') {
     throw new Error('Expected an NRO image with a complete text header');
 }
@@ -20,6 +20,9 @@ if (textSize === 0 || textOffset + textSize > image.length) {
 }
 if (!Number.isSafeInteger(limit) || limit < 1) {
     throw new Error('LIMIT must be a positive integer');
+}
+if (!Number.isSafeInteger(detailLimit) || detailLimit < 1) {
+    throw new Error('DETAIL_LIMIT must be a positive integer');
 }
 
 const fullWork = profile.blocks.reduce((sum, block) =>
@@ -97,13 +100,13 @@ return { load_base: '0x' + loadBase.toString(16), text_offset: textOffset, text_
     selected_matched_work_pct: pct(total, matchedWork),
     provisional_supported_profile_work_pct: pct(eligible, fullWork),
     caveat: 'Guest cycles approximate instruction count. Operand-aware mnemonic support is only a candidate, not IR-level eligibility; profile blocks may aggregate recompiled code at the same descriptor.',
-    families: rank(families), instructions: rank(weighted), top_blocks: topBlocks.slice(0, 25) };
+    families: rank(families), instructions: rank(weighted), top_blocks: topBlocks.slice(0, detailLimit) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const [profilePath, nroPath, loadBaseText, llvmMc, limitText = '1000'] = process.argv.slice(2);
+    const [profilePath, nroPath, loadBaseText, llvmMc, limitText = '1000', detailText = '25'] = process.argv.slice(2);
     if (!profilePath || !nroPath || !loadBaseText || !llvmMc) {
-        console.error('Usage: node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC [LIMIT]');
+        console.error('Usage: node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC [LIMIT] [DETAIL_LIMIT]');
         process.exit(2);
     }
     const input = words => words.map(word => '[' + Array.from({ length: 4 }, (_, i) =>
@@ -112,6 +115,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         input: input(words), encoding: 'utf8', maxBuffer: 128 * 1024 * 1024,
     }).trim().split(/\r?\n/);
     const result = analyzeHotBlocks(JSON.parse(readFileSync(profilePath, 'utf8')),
-        readFileSync(nroPath), BigInt(loadBaseText), Number(limitText), disassemble);
+        readFileSync(nroPath), BigInt(loadBaseText), Number(limitText), disassemble, Number(detailText));
     console.log(JSON.stringify(result, null, 2));
 }
