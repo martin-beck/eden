@@ -162,7 +162,17 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     case IR::Opcode::GetNZCVFromOp: {
         const auto* source = inst.GetArg(0).GetInstRecursive();
-        if ((source->GetOpcode() != IR::Opcode::Sub64 && source->GetOpcode() != IR::Opcode::Sub32) || !source->GetArg(2).IsImmediate() || !source->GetArg(2).GetImmediateAsU64()) {
+        switch (source->GetOpcode()) {
+        case IR::Opcode::And32:
+        case IR::Opcode::And64:
+            break;
+        case IR::Opcode::Add32:
+        case IR::Opcode::Add64:
+            return source->GetArg(2).IsImmediate() && !source->GetArg(2).GetImmediateAsU64();
+        case IR::Opcode::Sub32:
+        case IR::Opcode::Sub64:
+            return source->GetArg(2).IsImmediate() && source->GetArg(2).GetImmediateAsU64() == 1;
+        default:
             return false;
         }
         break;
@@ -556,9 +566,9 @@ public:
                 }
                 case IR::Opcode::GetNZCVFromOp: {
                     const auto* source = inst.GetArg(0).GetInstRecursive();
-                    const auto type = source->GetOpcode() == IR::Opcode::Sub32 ? i32 : i64;
-                    auto* lhs = resolve(source->GetArg(0), type);
-                    auto* rhs = resolve(source->GetArg(1), type);
+                    const auto opcode = source->GetOpcode();
+                    const bool word = opcode == IR::Opcode::Add32 || opcode == IR::Opcode::Sub32 || opcode == IR::Opcode::And32;
+                    const auto type = word ? i32 : i64;
                     auto* result = resolve(inst.GetArg(0), type);
                     auto* zero = LLVMConstInt(type, 0, 0);
                     auto flag = [&](LLVMValueRef bit, unsigned shift) {
@@ -567,10 +577,36 @@ public:
                     };
                     auto* n = flag(LLVMBuildICmp(builder, LLVMIntSLT, result, zero, "negative"), 31);
                     auto* z = flag(LLVMBuildICmp(builder, LLVMIntEQ, result, zero, "zero"), 30);
-                    auto* c = flag(LLVMBuildICmp(builder, LLVMIntUGE, lhs, rhs, "carry"), 29);
-                    auto* overflow = LLVMBuildAnd(builder, LLVMBuildXor(builder, lhs, rhs, "lhs_rhs"),
-                                                  LLVMBuildXor(builder, lhs, result, "lhs_result"), "overflow_bits");
-                    auto* v = flag(LLVMBuildICmp(builder, LLVMIntSLT, overflow, zero, "overflow"), 28);
+                    LLVMValueRef carry = LLVMConstInt(i1, 0, 0);
+                    LLVMValueRef overflow = LLVMConstInt(i1, 0, 0);
+                    if (opcode != IR::Opcode::And32 && opcode != IR::Opcode::And64) {
+                        auto* lhs = resolve(source->GetArg(0), type);
+                        auto* rhs = resolve(source->GetArg(1), type);
+                        const unsigned width = word ? 32 : 64;
+                        const auto wide = LLVMIntTypeInContext(ctx, width + 1);
+                        auto* lhs_wide = LLVMBuildZExt(builder, lhs, wide, "lhs_wide");
+                        auto* rhs_wide = LLVMBuildZExt(builder, rhs, wide, "rhs_wide");
+                        const bool add = opcode == IR::Opcode::Add32 || opcode == IR::Opcode::Add64;
+                        auto* carry_in = resolve(source->GetArg(2), i1);
+                        if (add) {
+                            auto* sum = LLVMBuildAdd(builder, LLVMBuildAdd(builder, lhs_wide, rhs_wide, "sum_wide"),
+                                                     LLVMBuildZExt(builder, carry_in, wide, "carry_in"), "sum_carry_wide");
+                            carry = LLVMBuildTrunc(builder, LLVMBuildLShr(builder, sum,
+                                LLVMConstInt(wide, width, 0), "carry_out"), i1, "carry");
+                        } else {
+                            auto* rhs_borrow = LLVMBuildAdd(builder, rhs_wide,
+                                LLVMBuildZExt(builder, LLVMBuildNot(builder, carry_in, "borrow_in"), wide, "borrow_wide"),
+                                "rhs_borrow");
+                            carry = LLVMBuildICmp(builder, LLVMIntUGE, lhs_wide, rhs_borrow, "no_borrow");
+                        }
+                        auto* sign_bits = LLVMBuildAnd(builder,
+                            add ? LLVMBuildNot(builder, LLVMBuildXor(builder, lhs, rhs, "lhs_rhs"), "same_sign") :
+                                  LLVMBuildXor(builder, lhs, rhs, "different_sign"),
+                            LLVMBuildXor(builder, lhs, result, "lhs_result"), "overflow_bits");
+                        overflow = LLVMBuildICmp(builder, LLVMIntSLT, sign_bits, zero, "overflow");
+                    }
+                    auto* c = flag(carry, 29);
+                    auto* v = flag(overflow, 28);
                     value = LLVMBuildOr(builder, LLVMBuildOr(builder, n, z, "nz"),
                                         LLVMBuildOr(builder, c, v, "cv"), "nzcv");
                     break;
@@ -837,6 +873,73 @@ TEST_CASE("A64: LLVM conditional comparison differential", "[a64][llvm-probe]") 
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM arithmetic and logical NZCV differential", "[a64][llvm-probe]") {
+    struct Program {
+        const char* name;
+        std::uint32_t instruction;
+        unsigned lhs;
+        unsigned rhs;
+    };
+    constexpr std::array programs{
+        Program{"adds x", 0xab020020, 1, 2},
+        Program{"adds w", 0x2b050083, 4, 5},
+        Program{"subs x", 0xeb0800e6, 7, 8},
+        Program{"subs w", 0x6b0800e6, 7, 8},
+        Program{"ands x", 0xea0b0149, 10, 11},
+        Program{"ands w", 0x6a0e01ac, 13, 14},
+    };
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7fffffff},
+        std::uint64_t{0x80000000}, std::uint64_t{0x7fffffffffffffff},
+        std::uint64_t{0x8000000000000000}, std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xf1a65};
+    for (const auto& program : programs) {
+        for (std::uint32_t cond = 0; cond < 16; ++cond) {
+            A64TestEnv env;
+            A64::UserConfig config{};
+            auto block = MakeLoop(env, config, {
+                program.instruction,
+                0x9a9602b4 | cond << 12, // csel x20, x21, x22, cond
+                0x54000040 | cond, // b.cond +8
+            });
+            INFO(program.name << " condition=" << cond);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            REQUIRE(block.CycleCount() == 3);
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (int trial = 0; trial < 112; ++trial) {
+                ProbeState state{};
+                for (auto& reg : state.reg) reg = random();
+                if (trial < 49) {
+                    state.reg[program.lhs] = boundaries[trial / 7];
+                    state.reg[program.rhs] = boundaries[trial % 7];
+                }
+                state.nzcv = std::uint64_t{static_cast<unsigned>(trial) & 15} << 28;
+                state.ticks = block.CycleCount();
+                const auto initial = state;
+                probe.entry(&state);
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                    baseline.SetRegister(reg, initial.reg[reg]);
+                }
+                baseline.SetPC(0);
+                baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                env.ticks_left = initial.ticks;
+                baseline.Run();
+                INFO("trial=" << trial);
+                for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                    INFO("register=" << reg);
+                    REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+                }
+                REQUIRE(state.pc == baseline.GetPC());
+                REQUIRE(state.ticks == env.ticks_left);
+                REQUIRE(state.nzcv == baseline.GetPstate());
+            }
+        }
     }
 }
 
