@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/scope_exit.h"
+#include "common/performance_profile.h"
 #include "core/core.h"
 #include "core/debugger/debugger.h"
 #include "core/hle/kernel/k_process.h"
@@ -153,6 +154,7 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
         // Handle system calls.
         if (supervisor_call) {
             // Perform call.
+            Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::KernelSvc};
             Svc::Call(system, interface->GetSvcNumber());
             return;
         }

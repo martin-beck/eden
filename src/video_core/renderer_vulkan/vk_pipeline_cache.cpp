@@ -18,6 +18,7 @@
 #include <numeric>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "common/performance_profile.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
@@ -951,15 +952,17 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
 
         const u32 cfg_offset{static_cast<u32>(env.StartAddress() + sizeof(Shader::ProgramHeader))};
         Shader::Maxwell::Flow::CFG cfg(env, pools.flow_block, cfg_offset, index == 0);
+        const auto translate = [&] {
+            Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::ShaderTranslate};
+            return TranslateProgram(pools.inst, pools.block, env, cfg, graphics_host_info);
+        };
         if (!uses_vertex_a || index != 1) {
             // Normal path
-            programs[index] =
-                TranslateProgram(pools.inst, pools.block, env, cfg, graphics_host_info);
+            programs[index] = translate();
         } else {
             // VertexB path when VertexA is present.
             auto& program_va{programs[0]};
-            auto program_vb{
-                TranslateProgram(pools.inst, pools.block, env, cfg, graphics_host_info)};
+            auto program_vb{translate()};
             programs[index] = MergeDualVertexPrograms(program_va, program_vb, env);
         }
 
@@ -1000,8 +1003,10 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             depth_range_scale = (*runtime_info.depth_range)[0];
         }
         ConvertLegacyToGeneric(program, runtime_info);
-        const std::vector<u32> code{EmitSPIRV(large_storage ? large_profile : profile, runtime_info,
-                                              program, binding)};
+        const std::vector<u32> code{[&] {
+            Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::ShaderSpirv};
+            return EmitSPIRV(large_storage ? large_profile : profile, runtime_info, program, binding);
+        }()};
         device.SaveShader(code);
         modules[stage_index] = BuildShader(device, code);
 
@@ -1117,7 +1122,10 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
         env.Dump(hash, key.unique_hash);
     }
 
-    auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    auto program{[&] {
+        Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::ShaderTranslate};
+        return TranslateProgram(pools.inst, pools.block, env, cfg, host_info);
+    }()};
     const VkDriverIdKHR driver_id = device.GetDriverID();
     const bool needs_shared_mem_clamp =
         driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ||
@@ -1131,7 +1139,10 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                     max_shared_memory / 1024);
         program.shared_memory_size = max_shared_memory;
     }
-    const std::vector<u32> code{EmitSPIRV(large_storage ? large_profile : profile, program)};
+    const std::vector<u32> code{[&] {
+        Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::ShaderSpirv};
+        return EmitSPIRV(large_storage ? large_profile : profile, program);
+    }()};
     device.SaveShader(code);
     vk::ShaderModule spv_module{BuildShader(device, code)};
 

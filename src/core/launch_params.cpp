@@ -7,6 +7,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/performance_profile.h"
 #include "core/core.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/launch_params.h"
@@ -30,6 +31,7 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
         // clang-format off
         {"debug", no_argument, 0, 'd'},
         {"keep-open", no_argument, 0, 'k'},
+        {"profile-output", required_argument, 0, 'P'},
         {"config", required_argument, 0, 'c'},
         {"fullscreen", no_argument, 0, 'f'},
         {"help", no_argument, 0, 'h'},
@@ -47,13 +49,16 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
     };
 
     while (optind < argc) {
-        if (int arg = getopt_long(argc, argv, "dkc:fhg:m:p:u:vinsx", long_options, &option_index); arg != -1) {
+        if (int arg = getopt_long(argc, argv, "dkc:fhg:m:p:u:vinsxP:", long_options, &option_index); arg != -1) {
             switch (char(arg)) {
             case 'd':
                 p.override_gdb_port = uint16_t(atoi(optarg));
                 break;
             case 'k':
                 p.keep_open = true;
+                break;
+            case 'P':
+                p.profile_output = optarg;
                 break;
             case 'c':
                 p.config_path = optarg;
@@ -159,6 +164,10 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
 }
 
 void ApplyLaunchParams(LaunchParams const& lp) noexcept {
+    if (!lp.print_help && !lp.print_version && lp.profile_output &&
+        !Common::PerformanceProfile::Start(*lp.profile_output)) {
+        LOG_ERROR(Frontend, "Unable to write performance profile to {}", *lp.profile_output);
+    }
     // apply the log_filter setting
     // the logger was initialized before and doesn't pick up the filter on its own
     Common::Log::Filter filter{};
@@ -196,6 +205,7 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             " [options] <filename>\n"
             "-c, --config          Load the specified configuration file\n"
             "-k, --keep-open       Keep the GUI open after a command-line game stops\n"
+            "-P, --profile-output  Write opt-in CPU and graphics profile JSON on exit\n"
             "-f, --fullscreen      Start in fullscreen mode\n"
             "-g, --game            File path of the game to load\n"
             "-h, --help            Display this help and exit\n"

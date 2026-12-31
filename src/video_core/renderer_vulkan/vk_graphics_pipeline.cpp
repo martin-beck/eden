@@ -14,6 +14,7 @@
 #include <format>
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
+#include "common/performance_profile.h"
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -1275,7 +1276,9 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
 
-    pipeline = device.GetLogical().CreateGraphicsPipeline({
+    pipeline = [&] {
+        Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::PipelineDriver};
+        return device.GetLogical().CreateGraphicsPipeline({
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = nullptr,
         .flags = flags,
@@ -1295,7 +1298,8 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         .subpass = 0,
         .basePipelineHandle = nullptr,
         .basePipelineIndex = 0,
-    }, *pipeline_cache);
+        }, *pipeline_cache);
+    }();
 
     // Log graphics pipeline creation
     if (GPU::Logging::IsActive()) {

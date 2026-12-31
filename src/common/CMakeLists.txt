@@ -54,6 +54,8 @@ add_library(common STATIC
     memory/sparse_large_vector.cpp
     overlay_panels.cpp
     param_package.cpp
+    performance_profile.cpp
+    performance_profile.h
     range/range_sets.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/scm_rev.cpp
     scope_exit.h

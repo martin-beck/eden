@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
+#include "common/performance_profile.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -78,6 +79,7 @@ void MasterSemaphore::Refresh() {
 }
 
 void MasterSemaphore::Wait(u64 tick) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::GpuWait};
     if (!semaphore) {
         // Fast check: already reached the requested tick?
         if (gpu_tick.load(std::memory_order_acquire) >= tick) {
@@ -114,6 +116,7 @@ void MasterSemaphore::Wait(u64 tick) {
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::QueueSubmit};
     if (semaphore) {
         return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
                                    host_tick);

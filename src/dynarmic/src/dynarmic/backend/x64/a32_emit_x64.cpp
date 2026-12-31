@@ -14,6 +14,7 @@
 
 #include <format>
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "dynarmic/mcl/bit.hpp"
 #include <boost/container/static_vector.hpp>
 
@@ -82,7 +83,8 @@ FP::FPCR A32EmitContext::FPCR(bool fpcr_controlled) const {
 }
 
 A32EmitX64::A32EmitX64(BlockOfCode& code, A32::UserConfig conf, A32::Jit* jit_interface)
-        : EmitX64(code), conf(std::move(conf)), jit_interface(jit_interface) {
+        : EmitX64(code), conf(std::move(conf)), jit_interface(jit_interface),
+          profile_session{::Common::PerformanceProfile::NewJitSession()} {
     GenFastmemFallbacks();
     GenTerminalHandlers();
     code.PreludeComplete();
@@ -117,6 +119,13 @@ A32EmitX64::BlockDescriptor A32EmitX64::Emit(IR::Block& block) {
     // Start emitting.
     code.align();
     const u8* const entrypoint = code.getCurr();
+    if (auto* counter = ::Common::PerformanceProfile::BlockCounter(profile_session,
+            A32::LocationDescriptor{block.Location()}.PC())) {
+        code.push(rax);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(counter));
+        code.inc(code.qword[rax]);
+        code.pop(rax);
+    }
     code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 

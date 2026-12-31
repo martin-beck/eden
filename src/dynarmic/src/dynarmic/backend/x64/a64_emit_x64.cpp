@@ -7,6 +7,7 @@
  */
 
 #include "dynarmic/backend/x64/a64_emit_x64.h"
+#include "common/performance_profile.h"
 
 #include <format>
 #include "common/assert.h"
@@ -56,7 +57,8 @@ FP::FPCR A64EmitContext::FPCR(bool fpcr_controlled) const {
 }
 
 A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_interface)
-        : EmitX64(code), conf(conf), jit_interface{jit_interface} {
+        : EmitX64(code), conf(conf), jit_interface{jit_interface},
+          profile_session{::Common::PerformanceProfile::NewJitSession()} {
     GenMemory128Accessors();
     GenFastmemFallbacks();
     GenTerminalHandlers();
@@ -92,6 +94,13 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     // Start emitting.
     code.align();
     const auto* const entrypoint = code.getCurr();
+    if (auto* counter = ::Common::PerformanceProfile::BlockCounter(profile_session,
+            A64::LocationDescriptor{block.Location()}.PC())) {
+        code.push(rax);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(counter));
+        code.inc(code.qword[rax]);
+        code.pop(rax);
+    }
     code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 

@@ -1,0 +1,63 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace Common::PerformanceProfile {
+
+enum class Metric {
+    JitRun,
+    JitCode,
+    JitCompile,
+    JitTranslate,
+    JitOptimize,
+    JitEmit,
+    MemoryFallback,
+    CodeFetch,
+    KernelSvc,
+    HleIpc,
+    ShaderTranslate,
+    ShaderSpirv,
+    ShaderModuleDriver,
+    PipelineDriver,
+    QueueSubmit,
+    GpuWait,
+    Count,
+};
+
+bool Start(const std::string& output_path) noexcept;
+bool Enabled() noexcept;
+void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept;
+std::uint64_t NewJitSession() noexcept;
+void RecordBlockCompilation(std::uint64_t session, std::uint64_t guest_pc,
+                            std::chrono::nanoseconds elapsed) noexcept;
+std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t guest_pc) noexcept;
+// Only call after emulation worker threads have stopped. Normal exits call this automatically.
+void WriteReport();
+
+class ScopedTimer {
+public:
+    explicit ScopedTimer(Metric metric) noexcept
+        : metric{metric}, active{Enabled()}, start{active ? Clock::now() : Clock::time_point{}} {}
+    ~ScopedTimer() {
+        if (active) {
+            Record(metric, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start));
+        }
+    }
+    ScopedTimer(const ScopedTimer&) = delete;
+    ScopedTimer& operator=(const ScopedTimer&) = delete;
+
+private:
+    using Clock = std::chrono::steady_clock;
+    Metric metric;
+    bool active;
+    Clock::time_point start;
+};
+
+} // namespace Common::PerformanceProfile

@@ -6,6 +6,7 @@
 
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_32.h"
+#include "common/performance_profile.h"
 #include "core/arm/dynarmic/dynarmic_cp15.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/core_timing.h"
@@ -25,6 +26,7 @@ DynarmicCallbacks32::DynarmicCallbacks32(ArmDynarmic32& parent, Kernel::KProcess
 {}
 
 u64 DynarmicCallbacks32::MemoryRead(u32 vaddr, size_t size) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     CheckMemoryAccess(vaddr, size, Kernel::DebugWatchpointType::Read);
     switch (size) {
     case sizeof(u64): return m_memory.Read64(vaddr);
@@ -36,6 +38,7 @@ u64 DynarmicCallbacks32::MemoryRead(u32 vaddr, size_t size) {
 }
 
 std::optional<u32> DynarmicCallbacks32::MemoryReadCode(u32 vaddr) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::CodeFetch};
     if (!m_memory.IsValidVirtualAddressRange(vaddr, sizeof(u32)))
         return std::nullopt;
     auto const aligned_vaddr = vaddr & ~Core::Memory::YUZU_PAGEMASK;
@@ -47,6 +50,7 @@ std::optional<u32> DynarmicCallbacks32::MemoryReadCode(u32 vaddr) {
 }
 
 void DynarmicCallbacks32::MemoryWrite(Dynarmic::A32::VAddr vaddr, u64 value, size_t size) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     if (CheckMemoryAccess(vaddr, size, Kernel::DebugWatchpointType::Write)) {
         switch (size) {
         case sizeof(u64): return m_memory.Write64(vaddr, value);
@@ -58,18 +62,22 @@ void DynarmicCallbacks32::MemoryWrite(Dynarmic::A32::VAddr vaddr, u64 value, siz
     }
 }
 bool DynarmicCallbacks32::MemoryWriteExclusive8(u32 vaddr, u8 value, u8 expected) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     return CheckMemoryAccess(vaddr, 1, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive8(vaddr, value, expected);
 }
 bool DynarmicCallbacks32::MemoryWriteExclusive16(u32 vaddr, u16 value, u16 expected) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     return CheckMemoryAccess(vaddr, 2, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive16(vaddr, value, expected);
 }
 bool DynarmicCallbacks32::MemoryWriteExclusive32(u32 vaddr, u32 value, u32 expected) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     return CheckMemoryAccess(vaddr, 4, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive32(vaddr, value, expected);
 }
 bool DynarmicCallbacks32::MemoryWriteExclusive64(u32 vaddr, u64 value, u64 expected) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     return CheckMemoryAccess(vaddr, 8, Kernel::DebugWatchpointType::Write) &&
             m_memory.WriteExclusive64(vaddr, value, expected);
 }
