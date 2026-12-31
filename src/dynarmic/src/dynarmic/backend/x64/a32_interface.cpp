@@ -222,6 +222,8 @@ private:
             ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitOptimize};
             Optimization::Optimize(ir_block, conf, polyfill_options);
         }
+        const auto ir_ops = profiling ? ir_block.instructions.size() : 0;
+        const auto guest_cycles = profiling ? ir_block.CycleCount() : 0;
         const auto emitted = [this] {
             ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitEmit};
             return emitter.Emit(ir_block);
@@ -231,7 +233,7 @@ private:
                 std::chrono::steady_clock::now() - compile_start);
             ::Common::PerformanceProfile::Record(::Common::PerformanceProfile::Metric::JitCompile, elapsed);
             ::Common::PerformanceProfile::RecordBlockCompilation(emitter.ProfileSession(),
-                arch_descriptor.PC(), elapsed);
+                descriptor.Value(), arch_descriptor.PC(), elapsed, guest_cycles, ir_ops, emitted.size);
         }
         return emitted;
     }

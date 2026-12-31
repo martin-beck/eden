@@ -1,0 +1,148 @@
+# Amberlith hot-tier feasibility (proposal)
+
+This is an experimental design, not an implemented LLVM backend. The existing Dynarmic
+x64 emitter remains the default. Do not enable a second tier for users until the
+correctness and performance gates below pass on unprofiled builds.
+
+## Evidence and limits
+
+On a Windows x86-64 host (Core i7-1360P), Eden ran Amberlith 1.32.0 in
+`quick cpu unban machine=eden` mode. The normal-exit profile from the opt-in
+`--profile-output` collector reported:
+
+| Measure | Result |
+| --- | ---: |
+| Amberlith result | 948 passed, 6 failed, 1 skipped, 0 crashed |
+| Dynarmic generated-code wall time (`jit_code`) | 342.23 s |
+| Dynarmic compilation wall time (`jit_compile`) | 1.66 s across 41,126 compiles |
+| Translation / IR optimization / x64 emission | 0.53 / 0.12 / 0.98 s |
+| Compiled guest PCs / block entries | 41,120 / 56,879,247,808 |
+| Fraction of entries in the top 100 / 1,000 PCs | 56.43% / 98.94% |
+
+The recorded categories overlap: `jit_code` includes code reached from generated
+blocks, including callbacks and compilation, and parallel thread wall times can sum
+past process elapsed time. The block counter itself is expensive in a short-loop
+workload. This run took about 348 s; a prior unprofiled run of the same Amberlith
+mode took about 209 s, but these were not controlled paired trials and other build
+work overlapped the profiled run. Do not infer a 66% production regression or a
+per-block time from this comparison. The `memory_fallback` count was zero because
+direct fastmem accesses are outside that metric. CPU-only mode does not exercise
+graphics pipelines. Windows CPU stack sampling was unavailable in this session
+because WPR could not enable the system profiling privilege.
+
+Compilation is less than 0.5% of the measured `jit_code` wall time. An LLVM tier
+cannot be justified as a way to make first-tier compilation faster. It is only
+worth a prototype if its *steady-state* generated code beats the current x64 code
+enough to repay an additional, likely more expensive compilation. Entry counts
+identify candidates but do not establish where host CPU cycles are spent.
+
+The profiler now keys blocks by the full Dynarmic location descriptor, rather than
+PC alone, and reports nominal guest ticks, optimized IR operations and emitted
+x64 bytes. Compare these with entries to reject tiny spin loops and identify
+larger candidates. A future host-PC sampler or low-duty sampled block timer is
+needed before claiming a particular block is expensive. A32 conditional-failed
+ticks are not represented in `guest_cycles`.
+
+A second profiled run with that metadata recorded 41,126 distinct descriptors
+and 56,879,237,834 entries. The top 100 / 1,000 descriptors accounted for
+69.66% / 99.36% of `entries * nominal_guest_ticks` (418.2 billion in total).
+This is a *guest-work proxy*, not measured host time. The top 100 by entries
+range from 1 to 49 nominal ticks and 2 to 260 optimized IR operations. One
+support filesystem case failed in this second run
+(947/7/1/0 instead of 948/6/1/0) with a 51-character portable runner path;
+the earlier passing runner path was 48 characters. The same case passed under
+a 28-character runner path, consistent with path-length sensitivity. The binary
+was also rebuilt between runs, so this is not an isolated path-length test. Guest PCs
+also changed between runs due to load placement, so compare descriptors within
+a run, not raw PC addresses across runs.
+
+## First experiments
+
+1. Reproduce the CPU run three times with profiling disabled, the same portable
+   config, power state, host load and warmed caches. Record Amberlith case timing,
+   elapsed time and host CPU usage. Repeat with the profiler only to select
+   candidates, not to compare throughput. Run the graphics family separately.
+2. Measure the x64 host instruction mix and branch misses for representative hot
+   descriptors if system sampling is available. The first experiment should target
+   existing linked-block transitions, cycle checks and register spills; Dynarmic
+   already has block linking, a fast dispatch table, an RSB and IR optimizations.
+   Avoid duplicating an existing optimization before isolating its cost. Run the
+   hidden `A64: linked arithmetic loop benchmark` with profiling disabled as a
+   controlled dispatch comparison; it is not an Amberlith throughput claim.
+   On this host, five samples of a two-instruction, one-million-iteration loop
+   averaged 0.915 ms with linking and 8.40 ms without it. The benchmark checks
+   its register result, but its short pure-compute loop is not a game workload.
+3. Use a standalone microbenchmark of the *same translated IR* to compare current
+   Xbyak emission with a candidate LLVM tier. Include the LLVM compile time and
+   resulting code size. Reject an unsupported or slower subset before connecting
+   it to the emulator's dispatcher.
+
+## Proposed hybrid execution
+
+The guest A64 decoder and Dynarmic translator remain authoritative. After normal
+translation and IR optimization, retain an immutable snapshot of eligible hot
+blocks. The baseline x64 block starts immediately. A bounded background queue
+may lower a hot trace of linked blocks from Dynarmic IR to LLVM IR, optimize it,
+and compile x86-64 machine code through LLVM ORC. This is *not* recompilation of
+the whole NRO or a replacement for the GPU shader recompiler. A32 and unsupported
+A64 blocks stay on the baseline tier.
+
+Start with arithmetic, comparisons, flag production, register moves, and
+`LinkBlock` / conditional exits. Reject memory, atomics, FP/SIMD, SVC, callbacks,
+exceptions and unknown IR opcodes until each has a tested lowering and matching
+fault, rounding and side-effect behavior. Measure the share of dynamic work that
+this whitelist actually covers; a tiny eligible share is a no-go result. Never
+silently replace an unsupported operation with a default value.
+
+The optimized entry uses an explicit ABI for `A64JitState`, a per-JIT context,
+cycle budget and exit reason. LLVM values may keep guest registers and NZCV live
+within a trace, but every side exit materializes state exactly as the baseline
+would. Preserve `LinkBlock` cycle/halt checks, single-step behavior, FPCR-sensitive
+location descriptors, PC updates, and callback order. Direct fastmem loads and
+stores require the same access checks, fault recovery and invalidation semantics;
+the initial pure-compute whitelist avoids that risk. A call back to the baseline
+dispatcher must always be possible.
+
+Promotion happens only at a JIT safe point, not by rewriting an executing linked
+branch. With tiering enabled, every baseline block gets a stable entry stub keyed
+by its full location descriptor; the dispatcher, all inbound linked patches, RSB
+entries and fast-dispatch entries must target that stub rather than the baseline
+body. Its atomic target selects baseline or optimized code. A test must prove that
+a linked loop actually enters the optimized target, not merely that the new code
+exists. Cache clear, code writes and range invalidation first revoke the optimized
+target and clear affected linked/RSB/fast-dispatch references. Generation checks
+and quiescence protect in-flight callers and stub lifetime; freeing an ORC resource
+tracker is deferred until no thread can execute its code. Measure the stub's cost
+even before promotion. Bound the queue, code cache and per-title compile budget.
+Disabled tiering must have no per-block hot-path work or new LLVM runtime dependency.
+
+Promotion should use a break-even estimate, not a fixed raw hit threshold:
+
+`remaining_entries * measured_net_saved_ns_per_entry > compile_ns + fixed_install_ns`
+
+Measure `measured_net_saved_ns_per_entry` by comparing the tiered run against the
+baseline with tiering off; it already includes any entry-stub overhead. A zero
+or negative net saving forbids promotion.
+
+Measure the left side in unprofiled A/B experiments, then update the estimate
+conservatively. The existing counter's 56.9 billion entries and 1.66 s total
+baseline compilation show why even a nanosecond per frequent entry could matter,
+but provide no evidence that LLVM can save it. A single-block LLVM lowering may
+lose to Xbyak; cross-block state retention is the hypothesis to test.
+
+## Validation gates
+
+| Gate | Required tests and evidence |
+| --- | --- |
+| IR semantics | Differential baseline/LLVM state after every exit for randomized integer, carry/overflow, shifts, branches, PC and NZCV cases; compare cycle accounting. |
+| State boundaries | Single-step, FPCR descriptor changes, halt and interrupt requests, callback ordering, SVC and exception side exits match baseline. |
+| Memory expansion | Before admitting memory ops, test fastmem and fallback reads/writes, alignment and page faults, exclusives, watchpoints and code writes against baseline. |
+| Promotion / invalidation | Prove dispatcher, direct linked branch, RSB and fast-dispatch each enter the promoted target. Revoke a promoted loop, invalidate its range and recompile; clear/evict cache; stress concurrent invalidation and teardown without jumping to freed code. |
+| Unsupported IR | Every rejected opcode and A32 guest reliably remains on baseline; no LLVM result is installed after cancellation or compilation failure. |
+| Integration | Amberlith CPU result stays 948/6/1/0 with identical case outcomes; run graphics separately and investigate existing failures, rather than counting them as tier regressions. |
+| Performance | Three or more unprofiled paired cold/warm runs on the same host/settings, report per-case medians, dispersion, host CPU and frame pacing. Include LLVM compile latency, queue depth, peak code memory and eligible dynamic share. |
+
+Only proceed to an opt-in emulator integration if the isolated tier has correct
+exits, covers a meaningful portion of actual work, and improves the relevant
+Amberlith CPU cases without material regressions. Keep the existing backend as
+the fallback and retain a hard off switch for bisecting issues.

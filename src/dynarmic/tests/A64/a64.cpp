@@ -1080,10 +1080,12 @@ TEST_CASE("A64: Profiled block entries", "[a64]") {
     A64::UserConfig config{};
     config.callbacks = &env;
     A64::Jit jit{config};
-    env.code_mem.emplace_back(0x14000000);  // B .
+    env.code_mem = {0x91000400, 0xb5ffffe1};  // add x0, x0, #1; cbnz x1, back to add
     jit.SetPC(0);
-    env.ticks_left = 4;
+    jit.SetRegister(1, 1);
+    env.ticks_left = 8;
     CheckedRun([&] { jit.Run(); });
+    REQUIRE(jit.GetRegister(0) == 4);
 
     ArmTestEnv arm_env;
     A32::UserConfig arm_config{};
@@ -1110,6 +1112,14 @@ TEST_CASE("A64: Profiled block entries", "[a64]") {
     REQUIRE(arm_compilations != std::string::npos);
     REQUIRE(arm_compilations < next_entries);
     REQUIRE(std::stoull(report.substr(next_entries + sizeof("\"executions\":") - 1)) == 4);
+    const auto a64_cycles = report.find("\"guest_cycles\":2", next_entries);
+    REQUIRE(a64_cycles != std::string::npos);
+    const auto a64_ir_ops = report.find("\"ir_ops\":", a64_cycles);
+    REQUIRE(a64_ir_ops != std::string::npos);
+    REQUIRE(std::stoull(report.substr(a64_ir_ops + sizeof("\"ir_ops\":") - 1)) > 0);
+    const auto a64_host_bytes = report.find("\"host_bytes\":", a64_ir_ops);
+    REQUIRE(a64_host_bytes != std::string::npos);
+    REQUIRE(std::stoull(report.substr(a64_host_bytes + sizeof("\"host_bytes\":") - 1)) > 0);
     input.close();
     std::filesystem::remove(path);
 }

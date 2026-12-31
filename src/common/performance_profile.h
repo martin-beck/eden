@@ -35,9 +35,11 @@ bool Start(const std::string& output_path) noexcept;
 bool Enabled() noexcept;
 void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept;
 std::uint64_t NewJitSession() noexcept;
-void RecordBlockCompilation(std::uint64_t session, std::uint64_t guest_pc,
-                            std::chrono::nanoseconds elapsed) noexcept;
-std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t guest_pc) noexcept;
+void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std::uint64_t guest_pc,
+                            std::chrono::nanoseconds elapsed, std::size_t guest_cycles,
+                            std::size_t ir_ops, std::size_t host_bytes) noexcept;
+std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
+                            std::uint64_t guest_pc) noexcept;
 // Only call after emulation worker threads have stopped. Normal exits call this automatically.
 void WriteReport();
 
