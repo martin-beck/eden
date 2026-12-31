@@ -152,6 +152,8 @@ bool SupportedOperation(const IR::Inst& inst) {
             return false;
         }
         break;
+    case IR::Opcode::TestBit:
+        return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() < 64;
     case IR::Opcode::IsZero64:
     case IR::Opcode::IsZero32:
     case IR::Opcode::ConditionalSelect32:
@@ -202,7 +204,8 @@ bool SupportedTerminal(const IR::Block& block) {
     const auto* loop = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
     const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
     const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
-    return (exit && loop && A64::LocationDescriptor{loop->next}.PC() == A64::LocationDescriptor{block.Location()}.PC()) || (conditional && then_exit && else_exit);
+    return (exit && loop && A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC()) ||
+           (conditional && then_exit && else_exit);
 }
 
 bool TextSpanFits(std::uint64_t pc, std::uint64_t load_base, std::uint32_t text_offset,
@@ -245,8 +248,10 @@ public:
         const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
         const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
         const auto* exit = check ? std::get_if<IR::Term::LinkBlock>(&check->then_) : nullptr;
+        const auto* loop_exit = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
         const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
         const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
+        const bool self_loop = loop_exit && A64::LocationDescriptor{loop_exit->next}.PC() == A64::LocationDescriptor{block.Location()}.PC();
 
         const auto preparation_start = std::chrono::steady_clock::now();
         if (LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
@@ -272,10 +277,10 @@ public:
             auto* function = LLVMAddFunction(module, "a64_integer_loop", signature);
             auto* state = LLVMGetParam(function, 0);
             auto* entry = LLVMAppendBasicBlockInContext(ctx, function, "entry");
-            auto* header = check ? LLVMAppendBasicBlockInContext(ctx, function, "header") : nullptr;
+            auto* header = self_loop ? LLVMAppendBasicBlockInContext(ctx, function, "header") : nullptr;
             auto* body = LLVMAppendBasicBlockInContext(ctx, function, "body");
-            auto* exhausted = check ? LLVMAppendBasicBlockInContext(ctx, function, "exhausted") : nullptr;
-            auto* completed = check ? LLVMAppendBasicBlockInContext(ctx, function, "completed") : nullptr;
+            auto* exhausted = self_loop ? LLVMAppendBasicBlockInContext(ctx, function, "exhausted") : nullptr;
+            auto* completed = self_loop ? LLVMAppendBasicBlockInContext(ctx, function, "completed") : nullptr;
 
             auto slot = [&](std::uint64_t index) {
                 auto* offset = LLVMConstInt(i64, index, 0);
@@ -518,6 +523,12 @@ public:
                                           LLVMConstInt(type, 0, 0), "is_zero");
                     break;
                 }
+                case IR::Opcode::TestBit: {
+                    auto* masked = LLVMBuildAnd(builder, resolve(inst.GetArg(0), i64),
+                        LLVMConstInt(i64, std::uint64_t{1} << inst.GetArg(1).GetImmediateAsU64(), 0), "test_bit");
+                    value = LLVMBuildICmp(builder, LLVMIntNE, masked, LLVMConstInt(i64, 0, 0), "bit_set");
+                    break;
+                }
                 case IR::Opcode::ConditionalSelect32:
                 case IR::Opcode::ConditionalSelect64: {
                     const auto type = inst.GetOpcode() == IR::Opcode::ConditionalSelect32 ? i32 : i64;
@@ -574,7 +585,7 @@ public:
                     LLVMConstInt(i64, A64::LocationDescriptor{else_exit->next}.PC(), 0), "next_pc");
                 LLVMBuildStore(builder, next, pc_slot);
                 LLVMBuildRetVoid(builder);
-            } else {
+            } else if (self_loop) {
                 LLVMBuildCondBr(builder, check_bit, completed, header);
                 LLVMPositionBuilderAtEnd(builder, header);
                 auto* can_continue = LLVMBuildICmp(builder, LLVMIntSGT, after, LLVMConstInt(i64, 0, 0), "can_continue");
@@ -584,6 +595,12 @@ public:
                 LLVMBuildRetVoid(builder);
                 LLVMPositionBuilderAtEnd(builder, completed);
                 LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{exit->next}.PC(), 0), pc_slot);
+                LLVMBuildRetVoid(builder);
+            } else {
+                auto* next = LLVMBuildSelect(builder, check_bit,
+                    LLVMConstInt(i64, A64::LocationDescriptor{exit->next}.PC(), 0),
+                    LLVMConstInt(i64, A64::LocationDescriptor{loop_exit->next}.PC(), 0), "next_pc");
+                LLVMBuildStore(builder, next, pc_slot);
                 LLVMBuildRetVoid(builder);
             }
 
@@ -860,6 +877,74 @@ TEST_CASE("A64: LLVM conditional select differential", "[a64][llvm-probe]") {
                 REQUIRE(state.ticks == env.ticks_left);
                 REQUIRE(state.nzcv == baseline.GetPstate());
             }
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM non-looping check-bit exits", "[a64][llvm-probe]") {
+    std::mt19937_64 random{0xb17b4a};
+    constexpr std::array bits{-1, 0, 1, 31, 32, 63};
+    for (int variant = 0; variant < 24; ++variant) {
+        const bool nonzero = variant & 1;
+        const bool backward = variant & 2;
+        const int bit = bits[variant / 4];
+        const std::uint32_t displacement = backward ?
+            (bit < 0 ? 0x00ffffe0 : 0x0007ffe0) : 0x40; // -4 / +8 bytes
+        const std::uint32_t branch = bit < 0 ?
+            ((nonzero ? 0xb5000001 : 0xb4000001) | displacement) :
+            ((nonzero ? 0x37000001 : 0x36000001) |
+             (static_cast<std::uint32_t>(bit >> 5) << 31) |
+             (static_cast<std::uint32_t>(bit & 31) << 19) | displacement);
+        A64TestEnv env;
+        A64::UserConfig config{};
+        auto block = MakeLoop(env, config, {
+            0x91000400, // add x0, x0, #1
+            0x4a030042, // eor w2, w2, w3
+            branch, // cbz/cbnz/tbz/tbnz x1, +8 or -4
+        });
+        INFO("nonzero=" << nonzero << " bit=" << bit << " backward=" << backward);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == 3);
+        if (bit >= 0) {
+            REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+                return inst.GetOpcode() == IR::Opcode::TestBit;
+            }));
+        }
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 120; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            const auto mask = bit < 0 ? std::uint64_t{1} : std::uint64_t{1} << bit;
+            switch (trial % 6) {
+            case 0: state.reg[1] = 0; break;
+            case 1: state.reg[1] = mask; break;
+            case 2: state.reg[1] = ~mask; break;
+            case 3: state.reg[1] = std::numeric_limits<std::uint64_t>::max(); break;
+            case 4: state.reg[1] = bit < 32 ? 0x100000000 : 0x80000000; break;
+            default:
+                break;
+            }
+            state.nzcv = random() & 0xf0000000;
+            state.ticks = 1 + trial % 3;
+            const auto initial = state;
+            probe.entry(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                baseline.SetRegister(reg, initial.reg[reg]);
+            }
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
         }
     }
 }
