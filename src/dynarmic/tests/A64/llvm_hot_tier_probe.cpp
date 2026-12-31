@@ -267,6 +267,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::LeastSignificantByte:
     case IR::Opcode::LeastSignificantHalf:
     case IR::Opcode::LogicalShiftLeft64:
+    case IR::Opcode::LogicalShiftLeft32:
     case IR::Opcode::LogicalShiftRight32:
     case IR::Opcode::LogicalShiftRightMasked32:
     case IR::Opcode::LogicalShiftLeftMasked64:
@@ -878,6 +879,9 @@ public:
                     break;
                 case IR::Opcode::LogicalShiftLeft64:
                     value = shift(resolve(inst.GetArg(0), i64), resolve(inst.GetArg(1), i8), i64, 64, false, false);
+                    break;
+                case IR::Opcode::LogicalShiftLeft32:
+                    value = shift(resolve(inst.GetArg(0), i32), resolve(inst.GetArg(1), i8), i32, 32, false, false);
                     break;
                 case IR::Opcode::LogicalShiftRight32:
                     value = shift(resolve(inst.GetArg(0), i32), resolve(inst.GetArg(1), i8), i32, 32, true, false);
@@ -2928,20 +2932,25 @@ TEST_CASE("A64: LLVM unmasked shift overshoot", "[a64][llvm-probe]") {
     const std::vector<std::uint32_t> code{
         0x8b021c20, // add x0, x1, x2, lsl #7
         0x0b450c83, // add w3, w4, w5, lsr #3
-        0xb5ffffc6, // cbnz x6, start
+        0x0b091d07, // add w7, w8, w9, lsl #7
+        0xb5ffffa6, // cbnz x6, start
     };
     auto block = MakeLoop(env, config, code);
     REQUIRE(SupportedOperations(block));
     REQUIRE(SupportedTerminal(block));
-    REQUIRE(block.CycleCount() == 3);
+    REQUIRE(block.CycleCount() == 4);
     auto left = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
         return inst.GetOpcode() == IR::Opcode::LogicalShiftLeft64;
     });
     auto right = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
         return inst.GetOpcode() == IR::Opcode::LogicalShiftRight32;
     });
+    auto left32 = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::LogicalShiftLeft32;
+    });
     REQUIRE(left != block.instructions.end());
     REQUIRE(right != block.instructions.end());
+    REQUIRE(left32 != block.instructions.end());
     LLVMIntegerLoop original{block};
     A64::Jit baseline{config};
     std::mt19937_64 random{0xa4b118};
@@ -2977,10 +2986,15 @@ TEST_CASE("A64: LLVM unmasked shift overshoot", "[a64][llvm-probe]") {
         auto right_inst = std::find_if(modified.instructions.begin(), modified.instructions.end(), [](const auto& inst) {
             return inst.GetOpcode() == IR::Opcode::LogicalShiftRight32;
         });
+        auto left32_inst = std::find_if(modified.instructions.begin(), modified.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::LogicalShiftLeft32;
+        });
         REQUIRE(left_inst != modified.instructions.end());
         REQUIRE(right_inst != modified.instructions.end());
+        REQUIRE(left32_inst != modified.instructions.end());
         left_inst->SetArg(1, IR::Value{amount});
         right_inst->SetArg(1, IR::Value{amount});
+        left32_inst->SetArg(1, IR::Value{amount});
         LLVMIntegerLoop probe{modified};
         for (int trial = 0; trial < 20; ++trial) {
             ProbeState state{};
@@ -2992,10 +3006,12 @@ TEST_CASE("A64: LLVM unmasked shift overshoot", "[a64][llvm-probe]") {
             probe.entry(&state);
             const auto left_value = amount < 64 ? initial.reg[2] << amount : 0;
             const auto right_value = amount < 32 ? static_cast<std::uint32_t>(initial.reg[5]) >> amount : 0;
+            const auto left32_value = amount < 32 ? static_cast<std::uint32_t>(initial.reg[9]) << amount : 0;
             INFO("IR-only shift amount=" << static_cast<unsigned>(amount) << " trial=" << trial);
             REQUIRE(state.reg[0] == initial.reg[1] + left_value);
             REQUIRE(state.reg[3] == static_cast<std::uint32_t>(initial.reg[4] + right_value));
-            REQUIRE(state.pc == (initial.reg[6] ? 0 : 12));
+            REQUIRE(state.reg[7] == static_cast<std::uint32_t>(initial.reg[8] + left32_value));
+            REQUIRE(state.pc == (initial.reg[6] ? 0 : 16));
             REQUIRE(state.ticks == 0);
             REQUIRE(state.nzcv == initial.nzcv);
         }
