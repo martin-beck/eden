@@ -1406,7 +1406,7 @@ void QueryCacheRuntime::ResumeHostConditionalRendering() {
     impl->is_hcr_running = true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
+bool QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::LookupData object,
                                                                  bool is_equal) {
     {
         std::scoped_lock lk(impl->buffer_cache.mutex);
@@ -1417,10 +1417,14 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
         impl->hcr_buffer = buffer->Handle();
         impl->hcr_offset = offset;
     }
+    if (impl->hcr_offset % sizeof(u32) != 0) {
+        EndHostConditionalRendering();
+        return false;
+    }
     if (impl->hcr_is_set) {
         if (impl->hcr_setup.buffer == impl->hcr_buffer &&
             impl->hcr_setup.offset == impl->hcr_offset) {
-            return;
+            return true;
         }
     }
     bool was_running = impl->is_hcr_running;
@@ -1435,9 +1439,10 @@ void QueryCacheRuntime::HostConditionalRenderingCompareValueImpl(VideoCommon::Lo
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
-void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
+bool QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, bool is_equal,
                                                               bool compare_to_zero) {
     VkBuffer to_resolve;
     u32 to_resolve_offset;
@@ -1450,6 +1455,10 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
             impl->buffer_cache.ObtainCPUBuffer(address, resolve_size, sync_info, post_op);
         to_resolve = buffer->Handle();
         to_resolve_offset = static_cast<u32>(offset);
+    }
+    if (to_resolve_offset % sizeof(u32) != 0) {
+        EndHostConditionalRendering();
+        return false;
     }
     bool was_running = impl->is_hcr_running;
     if (was_running) {
@@ -1465,6 +1474,7 @@ void QueryCacheRuntime::HostConditionalRenderingCompareBCImpl(DAddr address, boo
     if (was_running) {
         ResumeHostConditionalRendering();
     }
+    return true;
 }
 
 bool QueryCacheRuntime::HostConditionalRenderingCompareValue(VideoCommon::LookupData object_1,
@@ -1472,14 +1482,21 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValue(VideoCommon::Lookup
     if (!impl->device.IsExtConditionalRendering()) {
         return false;
     }
-    HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
-    return true;
+    if (object_1.address % sizeof(u32) != 0) {
+        EndHostConditionalRendering();
+        return false;
+    }
+    return HostConditionalRenderingCompareBCImpl(object_1.address, true, true);
 }
 
 bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::LookupData object_1,
                                                               VideoCommon::LookupData object_2,
                                                               bool qc_dirty, bool equal_check) {
     if (!impl->device.IsExtConditionalRendering()) {
+        return false;
+    }
+    if (object_1.address % sizeof(u32) != 0 || object_2.address % sizeof(u32) != 0) {
+        EndHostConditionalRendering();
         return false;
     }
 
@@ -1533,8 +1550,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
     for (size_t i = 0; i < 2; i++) {
         if (is_null[i]) {
             size_t j = (i + 1) % 2;
-            HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
-            return true;
+            return HostConditionalRenderingCompareValueImpl(*objects[j], equal_check);
         }
     }
 
@@ -1547,8 +1563,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
         EndHostConditionalRendering();
         return true;
     }
-    HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
-    return true;
+    return HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
 }
 
 QueryCacheRuntime::~QueryCacheRuntime() = default;
