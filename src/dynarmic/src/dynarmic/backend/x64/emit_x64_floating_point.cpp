@@ -708,7 +708,7 @@ static void EmitFPMulAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, bo
                     // AArch64 preferentially returns the first SNaN over the first QNaN
                     // For x64 vfmadd231ss, x64 returns the first of {op2, op3, op1} that is a NaN, irregardless of signalling state
 
-                    Xbyak::Label has_nan, indeterminate, op1_snan, op1_done, op2_done, op3_done;
+                    Xbyak::Label has_nan, indeterminate, invalid_product, op1_snan, op1_done, op2_done, op3_done;
 
                     code.vmovaps(xmm0, code.Const(xword, FP::FPInfo<FPT>::mantissa_msb));
 
@@ -720,9 +720,28 @@ static void EmitFPMulAdd(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, bo
                     // AArch64 specifically emits a default NaN for the case when the addend is a QNaN and the two other arguments are {inf, zero}
                     code.ptest(operand1, xmm0);
                     code.jz(op1_snan, code.T_NEAR);
-                    FCODE(vmuls)(xmm0, operand2, operand3);  // check if {op2, op3} are {inf, zero}/{zero, inf}
-                    FCODE(ucomis)(xmm0, xmm0);
-                    code.jnp(*end);
+                    // The classification must not perform FP arithmetic: even a discarded
+                    // tiny product can set UFC/IXC while the addend is already a QNaN.
+                    code.vandps(xmm0, operand2, code.Const(xword, fsize == 32 ? f32_non_sign_mask : f64_non_sign_mask));
+                    code.vxorps(xmm0, xmm0, code.Const(xword, FP::FPInfo<FPT>::Infinity(false)));
+                    code.ptest(xmm0, xmm0);
+                    Xbyak::Label op2_inf;
+                    code.jz(op2_inf);
+                    code.vandps(xmm0, operand2, code.Const(xword, fsize == 32 ? f32_non_sign_mask : f64_non_sign_mask));
+                    code.ptest(xmm0, xmm0);
+                    code.jnz(*end);
+                    code.vandps(xmm0, operand3, code.Const(xword, fsize == 32 ? f32_non_sign_mask : f64_non_sign_mask));
+                    code.vxorps(xmm0, xmm0, code.Const(xword, FP::FPInfo<FPT>::Infinity(false)));
+                    code.ptest(xmm0, xmm0);
+                    code.jz(invalid_product);
+                    code.jmp(*end);
+                    code.L(op2_inf);
+                    code.vandps(xmm0, operand3, code.Const(xword, fsize == 32 ? f32_non_sign_mask : f64_non_sign_mask));
+                    code.ptest(xmm0, xmm0);
+                    code.jnz(*end);
+                    code.L(invalid_product);
+                    code.or_(dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_fpsr_exc], 1);
+                    code.jmp(indeterminate);
 
                     code.L(indeterminate);
                     code.vmovaps(result, code.Const(xword, FP::FPInfo<FPT>::DefaultNaN()));
