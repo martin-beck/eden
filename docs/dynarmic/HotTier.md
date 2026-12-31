@@ -56,6 +56,16 @@ was also rebuilt between runs, so this is not an isolated path-length test. Gues
 also changed between runs due to load placement, so compare descriptors within
 a run, not raw PC addresses across runs.
 
+A separate `quick game frames=10 machine=eden` run completed at 961 passed,
+6 failed, 4 skipped and 0 crashed. Its Vulkan host-call metrics were 8 guest
+shader translations (0.39 ms), 8 SPIR-V emissions (0.36 ms), 50 shader module
+driver calls (0.16 ms), 4 pipeline driver calls (20.48 ms), 55 queue submits
+(1.20 ms) and 61 host GPU waits (56.05 ms). This is a short graphics smoke
+test, not a graphics throughput comparison; GPU execution time is not measured.
+A broader `quick graphics` run with geometry and BCn skipped terminated during
+the depth/stencil `zeta` suite with an unhandled C++ exception, so it produced
+no normal-exit profile. Keep that failure separate from the CPU-tier decision.
+
 ## First experiments
 
 1. Reproduce the CPU run three times with profiling disabled, the same portable
