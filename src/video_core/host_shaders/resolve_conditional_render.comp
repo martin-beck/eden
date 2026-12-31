@@ -18,12 +18,14 @@ layout(std430, binding = 1) writeonly buffer Result {
 
 layout(push_constant) uniform PushConstants {
     uint compare_to_zero;
+    uint src_word_offset;
 };
 
 void main() {
     if (compare_to_zero != 0u) {
-        result = (data[0] != 0u && data[1] != 0u) ? 1u : 0u;
+        result = (data[src_word_offset] != 0u && data[src_word_offset + 1u] != 0u) ? 1u : 0u;
     } else {
-        result = (data[0] == data[4] && data[1] == data[5]) ? 1u : 0u;
+        result = (data[src_word_offset] == data[src_word_offset + 4u] &&
+                  data[src_word_offset + 1u] == data[src_word_offset + 5u]) ? 1u : 0u;
     }
 }
