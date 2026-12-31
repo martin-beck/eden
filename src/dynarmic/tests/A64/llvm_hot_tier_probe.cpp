@@ -55,6 +55,7 @@ struct ProbeState {
     void* memory_context{};
     std::uint64_t (*read_memory)(void*, std::uint64_t, std::uint64_t){};
     std::uint64_t sp{};
+    void (*write_memory)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -62,18 +63,45 @@ static_assert(offsetof(ProbeState, nzcv) == 33 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, memory_context) == 34 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, read_memory) == 35 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, sp) == 36 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, write_memory) == 37 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
+    struct Event {
+        char kind;
+        std::uint64_t address;
+        std::uint64_t value;
+        std::size_t size;
+        bool operator==(const Event&) const = default;
+    };
+    std::vector<Event> events;
     std::vector<std::pair<std::uint64_t, std::size_t>> reads;
+    struct Write {
+        std::uint64_t address;
+        std::uint64_t value;
+        std::size_t size;
+        bool operator==(const Write&) const = default;
+    };
+    std::vector<Write> writes;
 
     std::uint64_t MemoryRead(std::uint64_t vaddr, std::size_t size) override {
+        events.push_back({'r', vaddr, 0, size});
         reads.emplace_back(vaddr, size);
         return A64TestEnv::MemoryRead(vaddr, size);
+    }
+
+    void MemoryWrite(std::uint64_t vaddr, std::uint64_t value, std::size_t size) override {
+        events.push_back({'w', vaddr, value, size});
+        writes.push_back({vaddr, value, size});
+        A64TestEnv::MemoryWrite(vaddr, value, size);
     }
 };
 
 std::uint64_t ProbeMemoryRead(void* context, std::uint64_t address, std::uint64_t size) {
     return static_cast<RecordingA64TestEnv*>(context)->MemoryRead(address, static_cast<std::size_t>(size));
+}
+
+void ProbeMemoryWrite(void* context, std::uint64_t address, std::uint64_t value, std::uint64_t size) {
+    static_cast<RecordingA64TestEnv*>(context)->MemoryWrite(address, value, static_cast<std::size_t>(size));
 }
 
 void CheckLLVM(LLVMErrorRef error) {
@@ -139,11 +167,17 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::A64SetSP:
     case IR::Opcode::ZeroExtendByteToWord:
     case IR::Opcode::ZeroExtendWordToLong:
+    case IR::Opcode::LeastSignificantWord:
+    case IR::Opcode::LeastSignificantByte:
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory32:
     case IR::Opcode::A64ReadMemory64:
         return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL;
+    case IR::Opcode::A64WriteMemory8:
+    case IR::Opcode::A64WriteMemory32:
+    case IR::Opcode::A64WriteMemory64:
+        return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL;
     default:
         return false;
     }
@@ -298,6 +332,30 @@ public:
                 case IR::Opcode::ZeroExtendWordToLong:
                     value = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i32), i64, "word_to_long");
                     break;
+                case IR::Opcode::LeastSignificantWord:
+                    value = LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i64), i32, "low_word");
+                    break;
+                case IR::Opcode::LeastSignificantByte:
+                    value = LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i32), i8, "low_byte");
+                    break;
+                case IR::Opcode::A64WriteMemory8:
+                case IR::Opcode::A64WriteMemory32:
+                case IR::Opcode::A64WriteMemory64: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::A64WriteMemory8 ? i8 :
+                                      inst.GetOpcode() == IR::Opcode::A64WriteMemory32 ? i32 : i64;
+                    LLVMTypeRef write_params[] = {pointer, i64, i64, i64};
+                    auto* write_type = LLVMFunctionType(LLVMVoidTypeInContext(ctx), write_params, 4, 0);
+                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(37), "write_callback");
+                    auto* written = resolve(inst.GetArg(2), type);
+                    LLVMValueRef args[] = {
+                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                        resolve(inst.GetArg(1), i64),
+                        type == i64 ? written : LLVMBuildZExt(builder, written, i64, "write_value"),
+                        LLVMConstInt(i64, type == i8 ? 1 : type == i32 ? 4 : 8, 0),
+                    };
+                    LLVMBuildCall2(builder, write_type, callback, args, 4, "");
+                    break;
+                }
                 case IR::Opcode::Add64: {
                     auto* lhs = resolve(inst.GetArg(0), i64);
                     auto* rhs = resolve(inst.GetArg(1), i64);
@@ -631,7 +689,7 @@ TEST_CASE("A64: LLVM integer loop differential", "[a64][llvm-probe]") {
     }
 
     A64TestEnv unsupported_env;
-    unsupported_env.code_mem = {0xf9000020, 0x14000000}; // str x0, [x1]; b .
+    unsupported_env.code_mem = {0x79000020, 0x14000000}; // strh w0, [x1]; b .
     A64::UserConfig unsupported_config{};
     unsupported_config.callbacks = &unsupported_env;
     const A64::LocationDescriptor location{0, {}};
@@ -860,6 +918,103 @@ TEST_CASE("A64: LLVM stack-pointer memory differential", "[a64][llvm-probe]") {
         REQUIRE(state.nzcv == baseline.GetPstate());
         REQUIRE(env.reads == probe_reads);
         env.reads.clear();
+    }
+}
+
+TEST_CASE("A64: LLVM mixed-width memory write differential", "[a64][llvm-probe]") {
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x39000020, // strb w0, [x1]
+        0xb9000062, // str w2, [x3]
+        0xf90000a4, // str x4, [x5]
+        0x39400027, // ldrb w7, [x1]
+        0xb5ffff86, // cbnz x6, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 5);
+    auto first_write = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64WriteMemory8;
+    });
+    REQUIRE(first_write != block.instructions.end());
+    first_write->SetArg(3, IR::Value{IR::AccType::ORDERED});
+    REQUIRE_FALSE(SupportedOperations(block));
+    first_write->SetArg(3, IR::Value{IR::AccType::NORMAL});
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    for (std::uint64_t i = 0; i < 128; ++i) {
+        env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 17 + 3);
+    }
+    const std::array addresses{
+        std::uint64_t{0}, std::uint64_t{4}, std::uint64_t{0x1000},
+        std::uint64_t{0x1001}, std::uint64_t{0x1078},
+        std::numeric_limits<std::uint64_t>::max() - 7,
+    };
+    std::mt19937_64 random{0xa4b116};
+    for (int trial = 0; trial < 120; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.reg[1] = addresses[trial % addresses.size()];
+        state.reg[3] = addresses[(trial / 2) % addresses.size()];
+        state.reg[5] = addresses[(trial / 3) % addresses.size()];
+        state.reg[6] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        env.code_mem_modified_by_guest = false;
+        const auto initial = state;
+        const auto initial_memory = env.modified_memory;
+        const auto initial_code_modified = env.code_mem_modified_by_guest;
+        probe.entry(&state);
+        const auto probe_events = env.events;
+        const auto probe_reads = env.reads;
+        const auto probe_writes = env.writes;
+        const auto probe_memory = env.modified_memory;
+        const auto probe_code_modified = env.code_mem_modified_by_guest;
+        const bool expected_code_write = env.IsInCodeMem(initial.reg[1]) ||
+                                         env.IsInCodeMem(initial.reg[3]) || env.IsInCodeMem(initial.reg[5]);
+        REQUIRE(probe_code_modified == expected_code_write);
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
+        env.modified_memory = initial_memory;
+        env.code_mem_modified_by_guest = initial_code_modified;
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(env.events == probe_events);
+        REQUIRE(env.reads == probe_reads);
+        REQUIRE(env.writes == probe_writes);
+        REQUIRE(env.code_mem_modified_by_guest == probe_code_modified);
+        REQUIRE(env.modified_memory.size() == probe_memory.size());
+        for (const auto& [address, value] : probe_memory) {
+            const auto found = env.modified_memory.find(address);
+            REQUIRE(found != env.modified_memory.end());
+            REQUIRE(found->second == value);
+        }
+        for (std::size_t size : {1, 4, 8}) {
+            REQUIRE(std::any_of(probe_writes.begin(), probe_writes.end(), [size](const auto& write) {
+                return write.size == size;
+            }));
+        }
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
     }
 }
 
@@ -1315,10 +1470,22 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 state.sp = trial % 3 == 0 ? 0x1000 + trial * 8 : random();
                 state.memory_context = &env;
                 state.read_memory = ProbeMemoryRead;
+                state.write_memory = ProbeMemoryWrite;
+                env.code_mem_modified_by_guest = false;
                 const auto initial = state;
+                const auto initial_memory = env.modified_memory;
+                const auto initial_code_modified = env.code_mem_modified_by_guest;
                 probe.entry(&state);
+                const auto probe_events = env.events;
                 const auto probe_reads = env.reads;
+                const auto probe_writes = env.writes;
+                const auto probe_memory = env.modified_memory;
+                const auto probe_code_modified = env.code_mem_modified_by_guest;
+                env.events.clear();
                 env.reads.clear();
+                env.writes.clear();
+                env.modified_memory = initial_memory;
+                env.code_mem_modified_by_guest = initial_code_modified;
                 for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
                     baseline.SetRegister(reg, initial.reg[reg]);
                 }
@@ -1336,8 +1503,19 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 REQUIRE(state.ticks == env.ticks_left);
                 REQUIRE(state.nzcv == baseline.GetPstate());
                 REQUIRE(state.sp == baseline.GetSP());
+                REQUIRE(env.events == probe_events);
                 REQUIRE(env.reads == probe_reads);
+                REQUIRE(env.writes == probe_writes);
+                REQUIRE(env.code_mem_modified_by_guest == probe_code_modified);
+                REQUIRE(env.modified_memory.size() == probe_memory.size());
+                for (const auto& [address, value] : probe_memory) {
+                    const auto found = env.modified_memory.find(address);
+                    REQUIRE(found != env.modified_memory.end());
+                    REQUIRE(found->second == value);
+                }
+                env.events.clear();
                 env.reads.clear();
+                env.writes.clear();
             }
             ++eligible_count;
             eligible_work += candidate.weight;
