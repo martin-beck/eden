@@ -19,6 +19,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(profile::BlockCounter(1, 0x1234, 0x1234) == nullptr);
     REQUIRE(profile::Start(path.string()));
     profile::Record(profile::Metric::JitTranslate, std::chrono::nanoseconds{75});
+    profile::Record(profile::Metric::VulkanWorkerExecute, std::chrono::nanoseconds{125});
     const auto session = profile::NewJitSession();
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
@@ -37,6 +38,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(input.good());
     const std::string report{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
     REQUIRE(report.find("\"jit_translate\":{\"count\":1,\"total_ns\":75}") != std::string::npos);
+    REQUIRE(report.find("\"vulkan_worker_execute\":{\"count\":1,\"total_ns\":125}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
     input.close();

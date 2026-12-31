@@ -22,6 +22,7 @@ constexpr std::array names{
     "jit_run", "jit_code", "jit_compile", "jit_translate", "jit_optimize", "jit_emit",
     "memory_fallback", "code_fetch", "kernel_svc", "hle_ipc", "shader_translate",
     "shader_spirv", "shader_module_driver", "pipeline_driver", "queue_submit", "gpu_wait",
+    "vulkan_worker_execute",
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
 
