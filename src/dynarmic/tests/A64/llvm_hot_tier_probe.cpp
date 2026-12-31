@@ -271,6 +271,8 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::LogicalShiftLeft32:
     case IR::Opcode::LogicalShiftRight32:
     case IR::Opcode::LogicalShiftRightMasked32:
+    case IR::Opcode::ArithmeticShiftRightMasked32:
+    case IR::Opcode::ArithmeticShiftRightMasked64:
     case IR::Opcode::LogicalShiftLeftMasked64:
     case IR::Opcode::VectorZeroUpper:
         break;
@@ -893,6 +895,15 @@ public:
                 case IR::Opcode::LogicalShiftRightMasked32: {
                     auto* amount = LLVMBuildTrunc(builder, resolve(inst.GetArg(1), i32), i8, "masked_amount");
                     value = shift(resolve(inst.GetArg(0), i32), amount, i32, 32, true, true);
+                    break;
+                }
+                case IR::Opcode::ArithmeticShiftRightMasked32:
+                case IR::Opcode::ArithmeticShiftRightMasked64: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::ArithmeticShiftRightMasked32 ? i32 : i64;
+                    const auto width = type == i32 ? 32 : 64;
+                    auto* amount = LLVMBuildAnd(builder, resolve(inst.GetArg(1), type),
+                                                LLVMConstInt(type, width - 1, 0), "asr_amount");
+                    value = LLVMBuildAShr(builder, resolve(inst.GetArg(0), type), amount, "asr_masked");
                     break;
                 }
                 case IR::Opcode::LogicalShiftLeftMasked64: {
@@ -2951,6 +2962,82 @@ TEST_CASE("A64: LLVM logical shift differential", "[a64][llvm-probe]") {
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM masked arithmetic shift differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1ac22820, // asrv w0, w1, w2
+        0x9ac52883, // asrv x3, x4, x5
+        0x9ac22868, // asrv x8, x3, x2
+        0x1ac52809, // asrv w9, w0, w5
+        0xb5ffff86, // cbnz x6, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 5);
+    std::set<IR::Opcode> operations;
+    for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+    REQUIRE(operations.contains(IR::Opcode::ArithmeticShiftRightMasked32));
+    REQUIRE(operations.contains(IR::Opcode::ArithmeticShiftRightMasked64));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{31}, std::uint64_t{32},
+        std::uint64_t{63}, std::uint64_t{64}, std::uint64_t{255},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    constexpr std::array signed_inputs{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7fffffff},
+        std::uint64_t{0x80000000}, std::uint64_t{0xffffffff},
+        std::uint64_t{0x7fffffffffffffff}, std::uint64_t{0x8000000000000000},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xa4b119};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 128) {
+            state.reg[1] = signed_inputs[trial % signed_inputs.size()];
+            state.reg[4] = signed_inputs[(trial / 8) % signed_inputs.size()];
+            state.reg[2] = boundaries[trial % boundaries.size()];
+            state.reg[5] = boundaries[(trial / 8) % boundaries.size()];
+        }
+        state.reg[6] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[6] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = trial % 2 ? 0 : 1ULL << 24;
+        state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
     }
 }
 

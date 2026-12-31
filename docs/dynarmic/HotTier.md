@@ -190,6 +190,10 @@ A separate signed/unsigned 32-bit fixed-to-double test covers four scaling facto
 unsigned value, six FPCR modes, randomized full state and bounded repeated
 exits. The conversion and power-of-two scale are exact in binary64 for valid
 32-bit inputs, so this test-only LLVM lowering does not alter FPSR.
+A dependent 32/64-bit masked arithmetic-right-shift test compares LLVM
+`ashr` with Dynarmic across signed extrema, counts on both sides of each
+width boundary, randomized state and bounded repeated exits. It checks all
+registers, vectors, NZCV, FPCR, FPSR, PC and ticks.
 The test-only terminal probe accepts `PopRSBHint` as a dispatcher fallback
 only when the optimized block contains `A64SetPC`. This admits A64 `RET`
 without modeling a return-stack buffer. The synthetic direct/indirect test
@@ -316,8 +320,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 864 / 1,000 |
-| Share of full-profile guest-work proxy for those 864 blocks | 86.8843% |
+| Eligible and isolated differential-tested at optimized-IR level | 879 / 1,000 |
+| Share of full-profile guest-work proxy for those 879 blocks | 87.6121% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -352,8 +356,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 864 isolated
-differential blocks represent 86.8843%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 879 isolated
+differential blocks represent 87.6121%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -368,7 +372,8 @@ strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four;
 strict fused FP64 multiply-add/subtract unlocked 40 more; S-to-D conversion
 unlocked five; guarded `RET` exits unlocked 35; strict FP64 division unlocked
 19; unsigned 32-bit fixed-to-double conversion unlocked 16; unmasked 32-bit
-left shift unlocked 29; signed 32-bit fixed-to-double unlocked seven. The leading
+left shift unlocked 29; signed 32-bit fixed-to-double unlocked seven; masked
+32/64-bit arithmetic right shift unlocked 15. The leading
 remaining near miss is `FPDoubleToFixedU32` alone (22 blocks, 2.80%). Next
 prioritize integer/float conversion, then memory fault
 semantics. The 49-instruction block at
