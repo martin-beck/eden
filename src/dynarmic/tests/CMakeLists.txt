@@ -64,6 +64,23 @@ if (ARCHITECTURE_x86_64)
     endif()
 endif()
 
+option(DYNARMIC_LLVM_HOT_TIER_PROBE "Build the experimental LLVM A64 integer trace test" OFF)
+if (DYNARMIC_LLVM_HOT_TIER_PROBE)
+    if (NOT ARCHITECTURE_x86_64)
+        message(FATAL_ERROR "The LLVM hot-tier probe currently requires x86-64")
+    endif()
+    find_path(LLVM_C_INCLUDE_DIR llvm-c/LLJIT.h REQUIRED)
+    find_library(LLVM_C_LIBRARY NAMES LLVM-C REQUIRED)
+    target_sources(dynarmic_tests PRIVATE A64/llvm_hot_tier_probe.cpp)
+    target_include_directories(dynarmic_tests PRIVATE ${LLVM_C_INCLUDE_DIR})
+    target_link_libraries(dynarmic_tests PRIVATE ${LLVM_C_LIBRARY})
+    if (WIN32)
+        find_file(LLVM_C_DLL NAMES LLVM-C.dll REQUIRED)
+        add_custom_command(TARGET dynarmic_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LLVM_C_DLL} $<TARGET_FILE_DIR:dynarmic_tests>)
+    endif()
+endif()
+
 include(CreateDirectoryGroups)
 
 #
