@@ -26,11 +26,12 @@ add_executable(tests
     video_core/memory_tracker.cpp
     video_core/sw_blitter.cpp
     input_common/calibration_configuration_job.cpp
+    shader_recompiler/maxwell_control_flow.cpp
 )
 
 create_target_directory_groups(tests)
 
-target_link_libraries(tests PRIVATE common core input_common video_core)
+target_link_libraries(tests PRIVATE common core input_common shader_recompiler video_core)
 target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
     Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
 

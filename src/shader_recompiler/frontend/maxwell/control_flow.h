@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <boost/container/small_vector.hpp>
@@ -56,6 +57,7 @@ public:
     [[nodiscard]] std::pair<Location, Stack> Pop(Token token) const;
     [[nodiscard]] std::optional<Location> Peek(Token token) const;
     [[nodiscard]] Stack Remove(Token token) const;
+    [[nodiscard]] bool SameReturnTargets(const Stack& rhs) const;
 
 private:
     std::vector<StackEntry> entries;
@@ -101,6 +103,7 @@ struct Function {
     Location entrypoint;
     boost::container::small_vector<Label, 16> labels;
     boost::intrusive::set<Block> blocks;
+    std::unordered_map<u32, Stack> return_stacks;
 };
 
 class CFG {
@@ -138,6 +141,9 @@ private:
     /// Inspect already visited blocks.
     /// Return true when the block has already been visited
     bool InspectVisitedBlocks(FunctionId function_id, const Label& label);
+
+    void CheckVisitedReturnStack(FunctionId function_id, Location pc, const Stack& stack) const;
+    bool CanJoinAtExit(Location pc, const Stack& lhs, const Stack& rhs) const;
 
     AnalysisState AnalyzeInst(Block* block, FunctionId function_id, Location pc);
 
