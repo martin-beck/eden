@@ -185,7 +185,7 @@ randomized state and bounded repeated exits. It checks registers, vectors,
 FPSR, FPCR, NZCV, PC and ticks; an overwritten-result test verifies invalid,
 divide-by-zero, overflow, underflow and inexact status through LLVM O2. This
 is isolated agreement with this x64 backend, not a production division path.
-A separate unsigned 32-bit fixed-to-double test covers four scaling factors
+A separate signed/unsigned 32-bit fixed-to-double test covers four scaling factors
 (`0`, `1`, `16`, `32`), boundary inputs including the sign bit and maximum
 unsigned value, six FPCR modes, randomized full state and bounded repeated
 exits. The conversion and power-of-two scale are exact in binary64 for valid
@@ -316,8 +316,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 857 / 1,000 |
-| Share of full-profile guest-work proxy for those 857 blocks | 86.3395% |
+| Eligible and isolated differential-tested at optimized-IR level | 864 / 1,000 |
+| Share of full-profile guest-work proxy for those 864 blocks | 86.8843% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -345,8 +345,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 857 isolated
-differential blocks represent 86.3395%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 864 isolated
+differential blocks represent 86.8843%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -361,7 +361,7 @@ strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four;
 strict fused FP64 multiply-add/subtract unlocked 40 more; S-to-D conversion
 unlocked five; guarded `RET` exits unlocked 35; strict FP64 division unlocked
 19; unsigned 32-bit fixed-to-double conversion unlocked 16; unmasked 32-bit
-left shift unlocked 29. The leading
+left shift unlocked 29; signed 32-bit fixed-to-double unlocked seven. The leading
 remaining near miss is `FPDoubleToFixedU32` alone (22 blocks, 2.80%). Next
 prioritize integer/float conversion, then memory fault
 semantics. The 49-instruction block at
