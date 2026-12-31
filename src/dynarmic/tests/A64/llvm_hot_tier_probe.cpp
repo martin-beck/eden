@@ -168,8 +168,10 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     }
     case IR::Opcode::A64SetNZCV:
+    case IR::Opcode::A64SetPC:
     case IR::Opcode::A64GetSP:
     case IR::Opcode::A64SetSP:
+    case IR::Opcode::PushRSB:
     case IR::Opcode::ZeroExtendByteToWord:
     case IR::Opcode::ZeroExtendWordToLong:
     case IR::Opcode::LeastSignificantWord:
@@ -198,13 +200,21 @@ bool SupportedOperations(const IR::Block& block) {
 }
 
 bool SupportedTerminal(const IR::Block& block) {
+    const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
     const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
     const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
     const auto* exit = check ? std::get_if<IR::Term::LinkBlock>(&check->then_) : nullptr;
     const auto* loop = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
     const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
     const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
-    return (exit && loop && A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC()) ||
+    const bool sets_pc = std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64SetPC;
+    });
+    const bool linked = leaf && (std::holds_alternative<IR::Term::LinkBlock>(*leaf) ||
+                                  std::holds_alternative<IR::Term::LinkBlockFast>(*leaf));
+    const bool dynamic = leaf && sets_pc && std::holds_alternative<IR::Term::FastDispatchHint>(*leaf);
+    return linked || dynamic ||
+           (exit && loop && A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC()) ||
            (conditional && then_exit && else_exit);
 }
 
@@ -247,6 +257,9 @@ public:
         }
         const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
         const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
+        const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
+        const auto* link = leaf ? std::get_if<IR::Term::LinkBlock>(leaf) : nullptr;
+        const auto* fast_link = leaf ? std::get_if<IR::Term::LinkBlockFast>(leaf) : nullptr;
         const auto* exit = check ? std::get_if<IR::Term::LinkBlock>(&check->then_) : nullptr;
         const auto* loop_exit = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
         const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
@@ -366,6 +379,11 @@ public:
                 case IR::Opcode::A64SetSP:
                     LLVMBuildStore(builder, resolve(inst.GetArg(0), i64), sp_slot);
                     break;
+                case IR::Opcode::A64SetPC:
+                    LLVMBuildStore(builder, resolve(inst.GetArg(0), i64), pc_slot);
+                    break;
+                case IR::Opcode::PushRSB:
+                    break; // Guest-visible call state is in X30; the return stack is a JIT hint.
                 case IR::Opcode::A64ReadMemory8:
                 case IR::Opcode::A64ReadMemory32:
                 case IR::Opcode::A64ReadMemory64: {
@@ -579,7 +597,13 @@ public:
                                           LLVMBuildSub(builder, remaining, cycles, "spent"),
                                           LLVMConstInt(i64, 0, 0), "after");
             LLVMBuildStore(builder, after, tick_slot);
-            if (conditional) {
+            if (leaf) {
+                if (link || fast_link) {
+                    const auto next = link ? link->next : fast_link->next;
+                    LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{next}.PC(), 0), pc_slot);
+                }
+                LLVMBuildRetVoid(builder);
+            } else if (conditional) {
                 auto* next = LLVMBuildSelect(builder, condition_for(conditional->if_),
                     LLVMConstInt(i64, A64::LocationDescriptor{then_exit->next}.PC(), 0),
                     LLVMConstInt(i64, A64::LocationDescriptor{else_exit->next}.PC(), 0), "next_pc");
@@ -1046,6 +1070,77 @@ TEST_CASE("A64: LLVM three-block memory and branch graph", "[a64][llvm-probe]") 
     }
     REQUIRE(equal_exits > 0);
     REQUIRE(unequal_exits > 0);
+}
+
+TEST_CASE("A64: LLVM direct and indirect dispatch differential", "[a64][llvm-probe]") {
+    struct Program {
+        const char* name;
+        std::uint32_t instruction;
+    };
+    constexpr std::array programs{
+        Program{"b +8", 0x14000002},
+        Program{"b self", 0x14000000},
+        Program{"bl +8", 0x94000002},
+        Program{"br x2", 0xd61f0040},
+        Program{"blr x2", 0xd63f0040},
+        Program{"br x30", 0xd61f03c0},
+        Program{"blr x30", 0xd63f03c0},
+    };
+    std::mt19937_64 random{0xd15ba7c};
+    constexpr std::array targets{
+        std::uint64_t{0}, std::uint64_t{4}, std::uint64_t{0x1000},
+        std::uint64_t{0x801f3148}, std::uint64_t{0x7ffffffffffffc},
+        std::uint64_t{0x3611ecc7a27d5830}, std::uint64_t{0x0080000000000000},
+        std::uint64_t{0xff80000000000000},
+    };
+    for (const auto& program : programs) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        config.optimizations &= ~OptimizationFlag::BlockLinking;
+        config.optimizations &= ~OptimizationFlag::FastDispatch;
+        config.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
+        auto block = MakeLoop(env, config, {program.instruction});
+        INFO(program.name);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == 1);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 120; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            const auto target = trial < 40 ? targets[trial % targets.size()] : random() & ~std::uint64_t{3};
+            state.reg[2] = target;
+            state.reg[30] = target;
+            state.nzcv = random() & 0xf0000000;
+            state.sp = random();
+            state.ticks = 1;
+            const auto initial = state;
+            probe.entry(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                baseline.SetRegister(reg, initial.reg[reg]);
+            }
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial << " target=" << target);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+        }
+    }
+    A64TestEnv return_env;
+    A64::UserConfig return_config{};
+    auto return_block = MakeLoop(return_env, return_config, {0xd65f03c0}); // ret x30
+    REQUIRE(SupportedOperations(return_block));
+    REQUIRE_FALSE(SupportedTerminal(return_block));
 }
 
 TEST_CASE("A64: LLVM mixed-width arithmetic differential", "[a64][llvm-probe]") {
@@ -1867,6 +1962,9 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             env.code_mem.push_back(word(offset + i * 4));
         }
         A64::UserConfig config{};
+        config.optimizations &= ~OptimizationFlag::BlockLinking;
+        config.optimizations &= ~OptimizationFlag::FastDispatch;
+        config.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
         config.callbacks = &env;
         const A64::LocationDescriptor location{candidate.pc, {}};
         IR::Block block{location};
@@ -1892,6 +1990,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         if (missing.empty()) {
             LLVMIntegerLoop probe{block};
             A64::Jit baseline{config};
+            const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
+            const bool indirect = leaf && std::holds_alternative<IR::Term::FastDispatchHint>(*leaf);
             for (int trial = 0; trial < 24; ++trial) {
                 ProbeState state{};
                 for (auto& reg : state.reg) reg = random();
@@ -1902,6 +2002,9 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 } else {
                     state.reg[trial % state.reg.size()] = trial % 3 == 1 ? 0 :
                         std::numeric_limits<std::uint64_t>::max();
+                }
+                if (indirect) {
+                    for (auto& reg : state.reg) reg &= 0x0000fffffffffffcULL;
                 }
                 state.pc = candidate.pc;
                 state.ticks = block.CycleCount();

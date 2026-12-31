@@ -134,6 +134,17 @@ read/write and flag-producing branch with two exits returning to its entry;
 it compares ordered callbacks, bytes, all registers, SP, PC, NZCV and ticks.
 This test does not include an unsupported-block fallback, fault path, Eden
 dispatcher integration or an Amberlith throughput measurement.
+A separate direct/indirect dispatch test covers `B`, `BL`, `BR`, and `BLR`,
+including `BLR X30` aliasing and noncanonical high-byte target inputs. Its
+Dynarmic baseline disables block linking, fast dispatch and the return-stack
+optimization to stop after one block; `PushRSB` is treated as an optimization
+hint, not guest-visible state. The exact-block census uses that same baseline
+boundary and restricts register inputs to canonical aligned guest addresses
+only for indirect-branch blocks. This is not a test of the production linked
+or fast-dispatch paths. `RET`/pop-return-stack blocks remain excluded: a
+memory-loaded, noncanonical return target in this corpus produced divergent
+PCs between the isolated LLVM and Dynarmic executions, and that case needs
+further investigation rather than a blanket target mask.
 A mixed immediate/register-shift program exercises masked count boundaries
 including 31/32, 63/64 and 255, comparing all registers, PC, flags and ticks
 with Dynarmic. The probe keeps unmasked overshifts distinct from masked A64
@@ -181,8 +192,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 336 / 1,000 |
-| Share of full-profile guest-work proxy for those 336 blocks | 18.063% |
+| Eligible and isolated differential-tested at optimized-IR level | 418 / 1,000 |
+| Share of full-profile guest-work proxy for those 418 blocks | 20.651% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -209,14 +220,15 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 336 isolated
-differential blocks represent 18.063%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 418 isolated
+differential blocks represent 20.651%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
 unlocked 40 more; logical shifts and immediate 32-bit rotate unlocked 22;
 W/X conditional select unlocked 15; immediate bit tests and non-looping
-check-bit exits unlocked 70.
+check-bit exits unlocked 70; direct links and bounded indirect dispatch
+unlocked another 82.
 The leading remaining two-op near misses are return-stack hints plus dispatch
 exits (1.69%) and PC state plus dispatch exits (1.33%). Next prioritize
 loads/stores and their fault
