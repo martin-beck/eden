@@ -29,6 +29,7 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
     static struct option long_options[] = {
         // clang-format off
         {"debug", no_argument, 0, 'd'},
+        {"keep-open", no_argument, 0, 'k'},
         {"config", required_argument, 0, 'c'},
         {"fullscreen", no_argument, 0, 'f'},
         {"help", no_argument, 0, 'h'},
@@ -46,10 +47,13 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
     };
 
     while (optind < argc) {
-        if (int arg = getopt_long(argc, argv, "dc:fhg:m:p:u:vinsx", long_options, &option_index); arg != -1) {
+        if (int arg = getopt_long(argc, argv, "dkc:fhg:m:p:u:vinsx", long_options, &option_index); arg != -1) {
             switch (char(arg)) {
             case 'd':
                 p.override_gdb_port = uint16_t(atoi(optarg));
+                break;
+            case 'k':
+                p.keep_open = true;
                 break;
             case 'c':
                 p.config_path = optarg;
@@ -191,6 +195,7 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             "Usage: {}"
             " [options] <filename>\n"
             "-c, --config          Load the specified configuration file\n"
+            "-k, --keep-open       Keep the GUI open after a command-line game stops\n"
             "-f, --fullscreen      Start in fullscreen mode\n"
             "-g, --game            File path of the game to load\n"
             "-h, --help            Display this help and exit\n"

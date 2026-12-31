@@ -309,7 +309,7 @@ private:
 
     bool LoadROM(const QString& filename, Service::AM::FrontendAppletParameters params);
     void BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
-                  StartGameType with_config = StartGameType::Normal);
+                  StartGameType with_config = StartGameType::Normal, bool close_after_stop = false);
     void BootGameFromList(const QString& filename, StartGameType with_config);
     void ShutdownGame();
 
@@ -454,7 +454,8 @@ private slots:
     void CheckIconSize();
     void ToggleShowGameName();
 
-    void LaunchFirmwareApplet(u64 program_id, std::optional<Service::NFP::CabinetMode> mode);
+    void LaunchFirmwareApplet(u64 program_id, std::optional<Service::NFP::CabinetMode> mode,
+                              bool close_after_stop = false);
     void OnCreateHomeMenuDesktopShortcut();
     void OnCreateHomeMenuApplicationMenuShortcut();
     void OnCaptureScreenshot();
@@ -574,6 +575,8 @@ private:
 
     // Whether emulation is currently running in yuzu.
     bool emulation_running = false;
+    bool exit_on_stop = false;
+    bool exit_after_stop = false;
     // The path to the game currently running
     QString current_game_path;
     // Whether a user was set on the command line (skips UserSelector if it's forced to show up)
