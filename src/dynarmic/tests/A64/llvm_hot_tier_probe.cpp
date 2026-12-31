@@ -57,6 +57,8 @@ struct ProbeState {
     std::uint64_t sp{};
     void (*write_memory)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
     std::array<std::array<std::uint64_t, 2>, 32> vector{};
+    std::uint64_t fpsr{};
+    std::uint64_t fpcr{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -66,6 +68,8 @@ static_assert(offsetof(ProbeState, read_memory) == 35 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, sp) == 36 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, write_memory) == 37 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, vector) == 38 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, fpsr) == 102 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, fpcr) == 103 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     struct Event {
@@ -171,6 +175,9 @@ bool SupportedOperation(const IR::Inst& inst) {
                inst.GetArg(1).GetImmediateAsU64() <
                    (inst.GetOpcode() == IR::Opcode::VectorGetElement32 ||
                     inst.GetOpcode() == IR::Opcode::VectorSetElement32 ? 4 : 2);
+    case IR::Opcode::FPCompare32:
+    case IR::Opcode::FPCompare64:
+        return inst.GetArg(2).IsImmediate();
     case IR::Opcode::IsZero64:
     case IR::Opcode::IsZero32:
     case IR::Opcode::ConditionalSelect32:
@@ -334,6 +341,8 @@ public:
             auto* tick_slot = slot(32);
             auto* nzcv_slot = slot(33);
             auto* sp_slot = slot(36);
+            auto* fpsr_slot = slot(102);
+            auto* fpcr_slot = slot(103);
             LLVMBuildBr(builder, body);
             LLVMPositionBuilderAtEnd(builder, body);
             auto* remaining = LLVMBuildLoad2(builder, i64, tick_slot, "remaining");
@@ -508,6 +517,65 @@ public:
                                                  LLVMConstInt(i128, amount, 0), "shifted_lane");
                     value = LLVMBuildOr(builder, LLVMBuildAnd(builder, original, LLVMBuildNot(builder, lane_mask, "keep_lanes"),
                                                                "preserved_lanes"), element, "insert_lane");
+                    break;
+                }
+                case IR::Opcode::FPCompare32:
+                case IR::Opcode::FPCompare64: {
+                    const bool word = inst.GetOpcode() == IR::Opcode::FPCompare32;
+                    const auto type = word ? i32 : i64;
+                    const auto sign_mask = LLVMConstInt(type, word ? 0x80000000ULL : 0x8000000000000000ULL, 0);
+                    const auto exponent_mask = LLVMConstInt(type, word ? 0x7f800000ULL : 0x7ff0000000000000ULL, 0);
+                    const auto fraction_mask = LLVMConstInt(type, word ? 0x007fffffULL : 0x000fffffffffffffULL, 0);
+                    const auto quiet_mask = LLVMConstInt(type, word ? 0x00400000ULL : 0x0008000000000000ULL, 0);
+                    const auto zero = LLVMConstInt(type, 0, 0);
+                    auto* lhs = resolve(inst.GetArg(0), type);
+                    auto* rhs = resolve(inst.GetArg(1), type);
+                    auto is_set = [&](LLVMValueRef bits, LLVMValueRef mask) {
+                        return LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildAnd(builder, bits, mask, "masked_bits"), zero, "bits_set");
+                    };
+                    auto is_nan = [&](LLVMValueRef bits) {
+                        auto* exponent = LLVMBuildAnd(builder, bits, exponent_mask, "exponent");
+                        return LLVMBuildAnd(builder, LLVMBuildICmp(builder, LLVMIntEQ, exponent, exponent_mask, "max_exponent"),
+                                            is_set(bits, fraction_mask), "is_nan");
+                    };
+                    auto* lhs_nan = is_nan(lhs);
+                    auto* rhs_nan = is_nan(rhs);
+                    auto* unordered = LLVMBuildOr(builder, lhs_nan, rhs_nan, "unordered");
+                    auto* signaling = LLVMBuildOr(builder,
+                        LLVMBuildAnd(builder, lhs_nan, LLVMBuildNot(builder, is_set(lhs, quiet_mask), "lhs_signaling"), "lhs_snan"),
+                        LLVMBuildAnd(builder, rhs_nan, LLVMBuildNot(builder, is_set(rhs, quiet_mask), "rhs_signaling"), "rhs_snan"),
+                        "signaling_nan");
+                    auto* invalid = inst.GetArg(2).GetImmediateAsU64() ? unordered : signaling;
+                    auto* old_fpsr = LLVMBuildLoad2(builder, i64, fpsr_slot, "fpsr");
+                    LLVMBuildStore(builder, LLVMBuildOr(builder, old_fpsr, LLVMBuildZExt(builder, invalid, i64, "ioc"), "updated_fpsr"), fpsr_slot);
+
+                    auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
+                    auto* flush = LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 24, 0), "fz_bit"),
+                        LLVMConstInt(i64, 0, 0), "flush_subnormals");
+                    auto normal_input = [&](LLVMValueRef bits) {
+                        auto* subnormal = LLVMBuildAnd(builder,
+                            LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildAnd(builder, bits, exponent_mask, "input_exponent"), zero, "zero_exponent"),
+                            is_set(bits, fraction_mask), "subnormal");
+                        return LLVMBuildSelect(builder, LLVMBuildAnd(builder, flush, subnormal, "flush_input"),
+                            LLVMBuildAnd(builder, bits, sign_mask, "signed_zero"), bits, "normal_input");
+                    };
+                    lhs = normal_input(lhs);
+                    rhs = normal_input(rhs);
+                    auto sortable = [&](LLVMValueRef bits) {
+                        return LLVMBuildSelect(builder, is_set(bits, sign_mask), LLVMBuildNot(builder, bits, "negative_order"),
+                            LLVMBuildXor(builder, bits, sign_mask, "positive_order"), "float_order");
+                    };
+                    auto* zero_pair = LLVMBuildAnd(builder,
+                        LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildAnd(builder, lhs, LLVMBuildNot(builder, sign_mask, "magnitude_mask"), "lhs_magnitude"), zero, "lhs_zero"),
+                        LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildAnd(builder, rhs, LLVMBuildNot(builder, sign_mask, "magnitude_mask"), "rhs_magnitude"), zero, "rhs_zero"),
+                        "both_zero");
+                    auto* equal = LLVMBuildOr(builder, LLVMBuildICmp(builder, LLVMIntEQ, lhs, rhs, "bits_equal"), zero_pair, "fp_equal");
+                    auto* less = LLVMBuildICmp(builder, LLVMIntULT, sortable(lhs), sortable(rhs), "fp_less");
+                    value = LLVMBuildSelect(builder, unordered, LLVMConstInt(i64, 0x30000000, 0),
+                        LLVMBuildSelect(builder, equal, LLVMConstInt(i64, 0x60000000, 0),
+                            LLVMBuildSelect(builder, less, LLVMConstInt(i64, 0x80000000, 0),
+                                LLVMConstInt(i64, 0x20000000, 0), "greater_or_less"), "equal_or_ordered"), "fp_nzcv");
                     break;
                 }
                 case IR::Opcode::LeastSignificantWord:
@@ -1463,6 +1531,96 @@ TEST_CASE("A64: LLVM vector register transfer differential", "[a64][llvm-probe]"
     }
 }
 
+TEST_CASE("A64: LLVM FP compare differential", "[a64][llvm-probe]") {
+    struct Program {
+        const char* name;
+        std::uint32_t instruction;
+    };
+    constexpr std::array programs{
+        Program{"fcmp d0, d1", 0x1e612000},
+        Program{"fcmpe d0, d1", 0x1e612010},
+        Program{"fcmp s2, s3", 0x1e232040},
+        Program{"fcmpe s2, s3", 0x1e232050},
+        Program{"fcmp d4, zero", 0x1e602088},
+    };
+    struct Pattern {
+        std::uint64_t double_bits;
+        std::uint32_t single_bits;
+    };
+    constexpr std::array patterns{
+        Pattern{0, 0}, Pattern{0x8000000000000000ULL, 0x80000000},
+        Pattern{1, 1}, Pattern{0x8000000000000001ULL, 0x80000001},
+        Pattern{0x000fffffffffffffULL, 0x007fffff},
+        Pattern{0x0010000000000000ULL, 0x00800000},
+        Pattern{0x3ff0000000000000ULL, 0x3f800000},
+        Pattern{0xbff0000000000000ULL, 0xbf800000},
+        Pattern{0x7ff0000000000000ULL, 0x7f800000},
+        Pattern{0xfff0000000000000ULL, 0xff800000},
+        Pattern{0x7ff8000000000001ULL, 0x7fc00001},
+        Pattern{0xfff8000000000001ULL, 0xffc00001},
+        Pattern{0x7ff0000000000001ULL, 0x7f800001},
+        Pattern{0xfff0000000000001ULL, 0xff800001},
+    };
+    constexpr std::array fpcr_modes{std::uint64_t{0}, std::uint64_t{1} << 24,
+                                    std::uint64_t{1} << 25, std::uint64_t{2} << 22};
+    std::mt19937_64 random{0xf0c0a64};
+    for (const auto& program : programs) {
+        for (std::uint32_t cond = 0; cond < 16; ++cond) {
+            A64TestEnv env;
+            A64::UserConfig config{};
+            auto block = MakeLoop(env, config, {program.instruction, 0x54000040 | cond});
+            INFO(program.name << " condition=" << cond);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            REQUIRE(block.CycleCount() == 2);
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (int trial = 0; trial < 224; ++trial) {
+                ProbeState state{};
+                for (auto& reg : state.reg) reg = random();
+                for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+                if (trial < 196) {
+                    const auto& lhs = patterns[trial / 14];
+                    const auto& rhs = patterns[trial % 14];
+                    state.vector[0][0] = lhs.double_bits;
+                    state.vector[1][0] = rhs.double_bits;
+                    state.vector[2][0] = lhs.single_bits;
+                    state.vector[3][0] = rhs.single_bits;
+                    state.vector[4][0] = lhs.double_bits;
+                }
+                state.nzcv = random() & 0xf0000000;
+                state.fpcr = fpcr_modes[trial % fpcr_modes.size()];
+                state.fpsr = trial % 3 == 0 ? 0x08000000 : trial % 3 == 1 ? 1 : 0x10;
+                state.ticks = block.CycleCount();
+                const auto initial = state;
+                probe.entry(&state);
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+                for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+                baseline.SetPC(0);
+                baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+                baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+                env.ticks_left = initial.ticks;
+                baseline.Run();
+                INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+                for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                    INFO("register=" << reg);
+                    REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+                }
+                for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                    INFO("vector=" << vec);
+                    REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+                }
+                REQUIRE(state.pc == baseline.GetPC());
+                REQUIRE(state.ticks == env.ticks_left);
+                REQUIRE(state.nzcv == baseline.GetPstate());
+                REQUIRE(state.fpsr == baseline.GetFpsr());
+                REQUIRE(state.fpcr == baseline.GetFpcr());
+            }
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM logical shift differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
@@ -2287,6 +2445,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 state.nzcv = random() & 0xf0000000;
                 state.sp = trial % 3 == 0 ? 0x1000 + trial * 8 : random();
                 for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+                state.fpcr = 0;
+                state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
                 state.memory_context = &env;
                 state.read_memory = ProbeMemoryRead;
                 state.write_memory = ProbeMemoryWrite;
@@ -2311,6 +2471,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 baseline.SetPC(initial.pc);
                 baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
                 baseline.SetSP(initial.sp);
+                baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+                baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
                 for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) {
                     baseline.SetVector(vec, initial.vector[vec]);
                 }
@@ -2325,6 +2487,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 REQUIRE(state.ticks == env.ticks_left);
                 REQUIRE(state.nzcv == baseline.GetPstate());
                 REQUIRE(state.sp == baseline.GetSP());
+                REQUIRE(state.fpcr == baseline.GetFpcr());
+                REQUIRE(state.fpsr == baseline.GetFpsr());
                 for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
                     INFO("vector=" << vec);
                     REQUIRE(state.vector[vec] == baseline.GetVector(vec));

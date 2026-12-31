@@ -124,6 +124,16 @@ test-only probe now materializes all 32 Q registers as two 64-bit lanes; the
 exact-block census initializes and compares every lane against Dynarmic in
 each eligible case. This is integer/vector bit movement, not an FP arithmetic
 or FPSR/FPCR correctness claim.
+A separate 32/64-bit FCMP/FCMPE test compares all 16 condition-code exits,
+signed zeros, subnormals, infinities, quiet/signaling NaNs and randomized bit
+patterns. It checks full NZCV, sticky FPSR invalid-operation state, all vector
+registers and several FPCR modes against Dynarmic. The probe models compare
+ordering directly from IEEE-754 bits. For FZ subnormal inputs, both this
+probe and the tested Dynarmic x64 path omit architectural FPSR IDC; the FZ
+cases demonstrate agreement with that baseline, not complete architectural
+FP-status correctness. The fixed Amberlith census uses FPCR zero. A production
+tier must separately gate or correct FZ/IDC and other FPCR transitions. This
+does not validate FP add/multiply/conversion or fault paths.
 A separate CBZ/CBNZ/TBZ/TBNZ test compares non-looping two-destination exits,
 including forward and backward non-self targets, bit 31/32/63, both polarities,
 randomized registers, NZCV, and
@@ -204,8 +214,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 468 / 1,000 |
-| Share of full-profile guest-work proxy for those 468 blocks | 23.937% |
+| Eligible and isolated differential-tested at optimized-IR level | 517 / 1,000 |
+| Share of full-profile guest-work proxy for those 517 blocks | 26.299% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -232,8 +242,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 468 isolated
-differential blocks represent 23.937%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 517 isolated
+differential blocks represent 26.299%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -241,7 +251,7 @@ unlocked 40 more; logical shifts and immediate 32-bit rotate unlocked 22;
 W/X conditional select unlocked 15; immediate bit tests and non-looping
 check-bit exits unlocked 70; direct links and bounded indirect dispatch
 unlocked another 82; arithmetic/logical flag production unlocked nine; Q/D
-register transfer and lane operations unlocked 41.
+register transfer and lane operations unlocked 41; FP comparison unlocked 49.
 The leading remaining two-op near misses are return-stack hints plus dispatch
 exits (1.69%) and PC state plus dispatch exits (1.33%). Next prioritize
 loads/stores and their fault
