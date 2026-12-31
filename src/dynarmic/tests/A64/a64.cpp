@@ -1043,6 +1043,25 @@ TEST_CASE("A64: CNTPCT_EL0 and CNTVCT_EL0", "[a64]") {
     REQUIRE(jit.GetRegister(3) == 7);
 }
 
+TEST_CASE("A64: DAIF read", "[a64]") {
+    A64TestEnv env;
+    A64::UserConfig jit_user_config{};
+    jit_user_config.callbacks = &env;
+    A64::Jit jit{jit_user_config};
+
+    env.code_mem.emplace_back(0xd53b4223);  // MRS X3, DAIF
+    env.code_mem.emplace_back(0x14000000);  // B .
+
+    jit.SetPC(0);
+    jit.SetPstate(0xf0000000);
+    jit.SetRegister(3, ~u64{0});
+    env.ticks_left = 2;
+    CheckedRun([&]() { jit.Run(); });
+
+    REQUIRE(jit.GetRegister(3) == 0);
+    REQUIRE(jit.GetPstate() == 0xf0000000);
+}
+
 TEST_CASE("A64: FNMSUB 1", "[a64]") {
     A64TestEnv env;
     A64::UserConfig jit_user_config{};

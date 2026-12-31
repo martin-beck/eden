@@ -29,6 +29,8 @@ enum class SystemRegisterEncoding : u32 {
     FPSR = 0b11'0100'011'001'0100,
     // NZCV, Condition Flags
     NZCV = 0b11'0100'011'000'0010,
+    // Interrupt Mask Bits
+    DAIF = 0b11'0100'011'001'0010,
     // Read/Write Software Thread ID Register
     TPIDR_EL0 = 0b11'1101'011'010'0000,
     // Read-Only Software Thread ID Register
@@ -154,6 +156,10 @@ bool TranslatorVisitor::MRS(Imm<1> o0, Imm<3> op1, Imm<4> CRn, Imm<4> CRm, Imm<3
         return true;
     case SystemRegisterEncoding::NZCV:
         X(32, Rt, ir.GetNZCVRaw());
+        return true;
+    case SystemRegisterEncoding::DAIF:
+        // Interrupt masks are not modeled for guest EL0; they begin cleared.
+        X(32, Rt, ir.Imm32(0));
         return true;
     case SystemRegisterEncoding::TPIDR_EL0:
         X(64, Rt, ir.GetTPIDR());
