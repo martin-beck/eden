@@ -54,12 +54,14 @@ struct ProbeState {
     std::uint64_t nzcv{};
     void* memory_context{};
     std::uint64_t (*read_memory)(void*, std::uint64_t, std::uint64_t){};
+    std::uint64_t sp{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, nzcv) == 33 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, memory_context) == 34 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, read_memory) == 35 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, sp) == 36 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     std::vector<std::pair<std::uint64_t, std::size_t>> reads;
@@ -133,6 +135,8 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     }
     case IR::Opcode::A64SetNZCV:
+    case IR::Opcode::A64GetSP:
+    case IR::Opcode::A64SetSP:
     case IR::Opcode::ZeroExtendByteToWord:
     case IR::Opcode::ZeroExtendWordToLong:
         break;
@@ -240,6 +244,7 @@ public:
             auto* pc_slot = slot(31);
             auto* tick_slot = slot(32);
             auto* nzcv_slot = slot(33);
+            auto* sp_slot = slot(36);
             LLVMBuildBr(builder, body);
             LLVMPositionBuilderAtEnd(builder, body);
             auto* remaining = LLVMBuildLoad2(builder, i64, tick_slot, "remaining");
@@ -264,6 +269,12 @@ public:
                     value = LLVMBuildTrunc(builder, LLVMBuildLoad2(builder, i64, address, "get_x"), i32, "get_w");
                     break;
                 }
+                case IR::Opcode::A64GetSP:
+                    value = LLVMBuildLoad2(builder, i64, sp_slot, "get_sp");
+                    break;
+                case IR::Opcode::A64SetSP:
+                    LLVMBuildStore(builder, resolve(inst.GetArg(0), i64), sp_slot);
+                    break;
                 case IR::Opcode::A64ReadMemory8:
                 case IR::Opcode::A64ReadMemory32:
                 case IR::Opcode::A64ReadMemory64: {
@@ -794,6 +805,64 @@ TEST_CASE("A64: LLVM mixed-width memory read differential", "[a64][llvm-probe]")
     }
 }
 
+TEST_CASE("A64: LLVM stack-pointer memory differential", "[a64][llvm-probe]") {
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x910043ff, // add sp, sp, #16
+        0xf94003e0, // ldr x0, [sp]
+        0xb94007e1, // ldr w1, [sp, #4]
+        0xb5ffffa2, // cbnz x2, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    for (std::uint64_t i = 0; i < 128; ++i) {
+        env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 13 + 19);
+    }
+    const std::array addresses{
+        std::uint64_t{0}, std::uint64_t{0x1000}, std::uint64_t{0x1070},
+        std::numeric_limits<std::uint64_t>::max() - 15,
+    };
+    std::mt19937_64 random{0xa4b115};
+    for (int trial = 0; trial < 120; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.sp = trial < 40 ? addresses[(trial / 10) % addresses.size()] : random() & ~std::uint64_t{15};
+        state.reg[2] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        const auto initial = state;
+        probe.entry(&state);
+        const auto probe_reads = env.reads;
+        env.reads.clear();
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        REQUIRE(state.sp == initial.sp + 16);
+        REQUIRE(state.sp == baseline.GetSP());
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(env.reads == probe_reads);
+        env.reads.clear();
+    }
+}
+
 TEST_CASE("A64: LLVM 32-bit NZCV differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
@@ -1243,6 +1312,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 state.pc = candidate.pc;
                 state.ticks = block.CycleCount();
                 state.nzcv = random() & 0xf0000000;
+                state.sp = trial % 3 == 0 ? 0x1000 + trial * 8 : random();
                 state.memory_context = &env;
                 state.read_memory = ProbeMemoryRead;
                 const auto initial = state;
@@ -1254,6 +1324,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 }
                 baseline.SetPC(initial.pc);
                 baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                baseline.SetSP(initial.sp);
                 env.ticks_left = initial.ticks;
                 baseline.Run();
                 INFO("pc=" << candidate.pc << " rank=" << index << " trial=" << trial);
@@ -1264,6 +1335,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 REQUIRE(state.pc == baseline.GetPC());
                 REQUIRE(state.ticks == env.ticks_left);
                 REQUIRE(state.nzcv == baseline.GetPstate());
+                REQUIRE(state.sp == baseline.GetSP());
                 REQUIRE(env.reads == probe_reads);
                 env.reads.clear();
             }
