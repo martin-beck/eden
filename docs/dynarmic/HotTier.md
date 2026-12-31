@@ -179,6 +179,13 @@ that fallback's bits and FPSR against the software model rather than the
 x64 JIT. An overwritten-result test verifies signaling-NaN IOC survives O2.
 This does not validate conversions between other precisions or production
 FPCR transitions.
+The test-only terminal probe accepts `PopRSBHint` as a dispatcher fallback
+only when the optimized block contains `A64SetPC`. This admits A64 `RET`
+without modeling a return-stack buffer. The synthetic direct/indirect test
+compares `RET X2` and `RET X30` with Dynarmic over 120 target/flag/register
+states each; the fixed census disables return-stack-buffer optimization and
+compares one-block exits with the same disabled configuration. It does not
+validate a linked multi-block return path or production RSB behavior.
 An opt-in linked-loop microbenchmark executes one million dependent FP64 adds
 per sample. Three serial five-sample runs gave LLVM/Dynarmic warmed means
 of 3.67/4.95, 2.79/2.64 and 2.81/2.64 ms; the first pair is noisy. Fresh
@@ -291,8 +298,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 758 / 1,000 |
-| Share of full-profile guest-work proxy for those 758 blocks | 70.985% |
+| Eligible and isolated differential-tested at optimized-IR level | 793 / 1,000 |
+| Share of full-profile guest-work proxy for those 793 blocks | 75.2253% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -306,9 +313,9 @@ selected span length and code word: zero mismatches in this recorded run. Do
 not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
-leading remaining blockers are unsupported terminals (7.73%), `FPDiv64`
-(7.27%), `FPFixedU32ToDouble` (6.59%), `FPDoubleToFixedU32` (2.80%) and
-`FPFixedU32ToSingle` (2.67%).
+leading remaining blockers are `FPDiv64` (7.27%), `FPFixedU32ToDouble`
+(6.59%), `FPDoubleToFixedU32` (2.80%), `FPFixedU32ToSingle` (2.67%)
+and `FPDiv32` (2.67%).
 These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 
@@ -320,8 +327,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 758 isolated
-differential blocks represent 70.985%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 793 isolated
+differential blocks represent 75.2253%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -334,10 +341,10 @@ callback-backed vector memory unlocked 68 more; halfword memory and lane
 operations unlocked another 19; bitwise FP sign operations unlocked 10;
 strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four;
 strict fused FP64 multiply-add/subtract unlocked 40 more; S-to-D conversion
-unlocked five. The leading remaining near misses are `FPDiv64` alone
-(19 blocks, 4.32%) and an unsupported terminal alone (35 blocks, 4.24%).
-Next prioritize those operation and exit forms, then integer/float conversion
-and memory fault semantics. The 49-instruction block at
+unlocked five; guarded `RET` exits unlocked 35. The leading remaining near
+misses are `FPDiv64` alone (19 blocks, 4.32%) and `FPFixedU32ToDouble`
+alone (15 blocks, 3.48%). Next prioritize FP division and integer/float
+conversion, then memory fault semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
 be admitted by IR-level differential tests and real block exit tests before
 claiming a top-1,000 block is fully precompiled.

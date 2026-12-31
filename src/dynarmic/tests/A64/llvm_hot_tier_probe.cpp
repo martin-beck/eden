@@ -303,7 +303,9 @@ bool SupportedTerminal(const IR::Block& block) {
     });
     const bool linked = leaf && (std::holds_alternative<IR::Term::LinkBlock>(*leaf) ||
                                   std::holds_alternative<IR::Term::LinkBlockFast>(*leaf));
-    const bool dynamic = leaf && sets_pc && std::holds_alternative<IR::Term::FastDispatchHint>(*leaf);
+    const bool dynamic = leaf && sets_pc &&
+        (std::holds_alternative<IR::Term::FastDispatchHint>(*leaf) ||
+         std::holds_alternative<IR::Term::PopRSBHint>(*leaf));
     return linked || dynamic ||
            (exit && loop && A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC()) ||
            (conditional && then_exit && else_exit);
@@ -1645,6 +1647,8 @@ TEST_CASE("A64: LLVM direct and indirect dispatch differential", "[a64][llvm-pro
         Program{"blr x2", 0xd63f0040},
         Program{"br x30", 0xd61f03c0},
         Program{"blr x30", 0xd63f03c0},
+        Program{"ret x2", 0xd65f0040},
+        Program{"ret x30", 0xd65f03c0},
     };
     std::mt19937_64 random{0xd15ba7c};
     constexpr std::array targets{
@@ -1671,7 +1675,7 @@ TEST_CASE("A64: LLVM direct and indirect dispatch differential", "[a64][llvm-pro
             for (auto& reg : state.reg) reg = random();
             const auto target = trial < 40 ? targets[trial % targets.size()] : random() & ~std::uint64_t{3};
             state.reg[2] = target;
-            state.reg[30] = target;
+            state.reg[30] = target ^ 0x1000;
             state.nzcv = random() & 0xf0000000;
             state.sp = random();
             state.ticks = 1;
@@ -1692,15 +1696,12 @@ TEST_CASE("A64: LLVM direct and indirect dispatch differential", "[a64][llvm-pro
             }
             REQUIRE(state.sp == baseline.GetSP());
             REQUIRE(state.pc == baseline.GetPC());
+            if (std::string_view{program.name} == "ret x2") REQUIRE(state.pc == target);
+            if (std::string_view{program.name} == "ret x30") REQUIRE(state.pc == (target ^ 0x1000));
             REQUIRE(state.ticks == env.ticks_left);
             REQUIRE(state.nzcv == baseline.GetPstate());
         }
     }
-    A64TestEnv return_env;
-    A64::UserConfig return_config{};
-    auto return_block = MakeLoop(return_env, return_config, {0xd65f03c0}); // ret x30
-    REQUIRE(SupportedOperations(return_block));
-    REQUIRE_FALSE(SupportedTerminal(return_block));
 }
 
 TEST_CASE("A64: LLVM mixed-width arithmetic differential", "[a64][llvm-probe]") {
@@ -3798,13 +3799,21 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             if (std::holds_alternative<IR::Term::CheckBit>(terminal)) kind = "CheckBit";
             if (std::holds_alternative<IR::Term::If>(terminal)) kind = "If";
             if (std::holds_alternative<IR::Term::CheckHalt>(terminal)) kind = "CheckHalt";
+            if (const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&terminal)) {
+                if (std::holds_alternative<IR::Term::ReturnToDispatch>(*leaf)) kind = "ReturnToDispatch";
+                if (std::holds_alternative<IR::Term::PopRSBHint>(*leaf)) kind = "PopRSBHint";
+                if (std::holds_alternative<IR::Term::FastDispatchHint>(*leaf)) kind = "FastDispatchHint";
+                if (std::holds_alternative<std::monostate>(*leaf)) kind = "EmptyLeaf";
+            }
             missing.emplace(std::string{"terminal/"} + kind);
         }
         if (missing.empty()) {
             LLVMIntegerLoop probe{block};
             A64::Jit baseline{config};
             const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
-            const bool indirect = leaf && std::holds_alternative<IR::Term::FastDispatchHint>(*leaf);
+            const bool indirect = leaf &&
+                (std::holds_alternative<IR::Term::FastDispatchHint>(*leaf) ||
+                 std::holds_alternative<IR::Term::PopRSBHint>(*leaf));
             for (int trial = 0; trial < 24; ++trial) {
                 ProbeState state{};
                 for (auto& reg : state.reg) reg = random();
