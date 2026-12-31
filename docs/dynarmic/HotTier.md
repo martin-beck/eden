@@ -127,6 +127,13 @@ A synthetic mixed-width write/read test compares byte, word and doubleword
 values, callback order, resulting sparse memory and a code-range modification
 flag. It rejects ordered writes. This does not test cache invalidation,
 fault recovery, watchpoints or the emulator fastmem path.
+A three-block synthetic graph precompiles each eligible block, dispatches by
+the materialized guest PC and compares the entire repeated run against one
+continuous Dynarmic run over 240 seeded cases. The graph alternates a memory
+read/write and flag-producing branch with two exits returning to its entry;
+it compares ordered callbacks, bytes, all registers, SP, PC, NZCV and ticks.
+This test does not include an unsupported-block fallback, fault path, Eden
+dispatcher integration or an Amberlith throughput measurement.
 A mixed immediate/register-shift program exercises masked count boundaries
 including 31/32, 63/64 and 255, comparing all registers, PC, flags and ticks
 with Dynarmic. The probe keeps unmasked overshifts distinct from masked A64
