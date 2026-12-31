@@ -4103,6 +4103,37 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             ++span_mismatches;
             continue;
         }
+        if (const char* inspect = std::getenv("EDEN_AMBERLITH_IR_INSPECT_OPCODE")) {
+            for (const auto& inst : block.instructions) {
+                if (std::string_view{inspect} != IR::GetNameOf(inst.GetOpcode())) continue;
+                std::cout << "IR inspect rank=" << index << " pc=0x" << std::hex << candidate.pc
+                          << std::dec << " work=" << candidate.weight;
+                for (std::size_t arg = 0; arg < inst.NumArgs(); ++arg) {
+                    std::cout << " arg" << arg << '=';
+                    const auto value = inst.GetArg(arg);
+                    if (!value.IsImmediate()) {
+                        std::cout << "dynamic";
+                    } else {
+                        switch (value.GetType()) {
+                        case IR::Type::U1:
+                        case IR::Type::U8:
+                        case IR::Type::U16:
+                        case IR::Type::U32:
+                        case IR::Type::U64:
+                            std::cout << value.GetImmediateAsU64();
+                            break;
+                        case IR::Type::AccType:
+                            std::cout << "AccType(" << static_cast<unsigned>(value.GetAccType()) << ')';
+                            break;
+                        default:
+                            std::cout << IR::GetNameOf(value.GetType());
+                            break;
+                        }
+                    }
+                }
+                std::cout << '\n';
+            }
+        }
         std::set<std::string> missing;
         for (const auto& inst : block.instructions) {
             if (!SupportedOperation(inst))

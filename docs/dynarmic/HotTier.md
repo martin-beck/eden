@@ -336,6 +336,13 @@ leading remaining blockers are `FPDoubleToFixedU32` (2.80%),
 writes (2.10%) and `FPDoubleToSingle` (1.98%).
 These are co-occurring blockers in whole blocks, not
 per-operation host costs.
+The hidden census can print a selected optimized IR opcode's rank, PC, work
+weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
+to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
+sample, all 24 instances have zero fractional bits; 23 use toward-zero
+rounding and one uses toward-minus-infinity. Rank 645 contains two instances.
+This observation does not relax the need to test other scales and rounding
+modes before admitting that operation generally.
 
 The leading weighted mnemonics are `ldr` (12.48%), `add` (10.49%), `mov`
 (7.83%), `fcmpe` (6.95%), `cmp` (5.37%), `str` (4.34%), `fadd`
