@@ -148,6 +148,11 @@ flags to host MXCSR for the whole entry, then restores host MXCSR. LLVM uses
 constrained FP intrinsics with dynamic rounding and strict exceptions; ordinary
 `fadd` lost FPSR IOC when its result was overwritten. A separate dead-result
 test checks invalid, overflow and inexact exception cases through LLVM O2.
+A separate D-register multiply test compares dependent and independent `fmul`
+operations over 18-by-18 operand patterns, eight FPCR modes, randomized state
+and bounded repeated exits. An overwritten-result test checks invalid,
+overflow and underflow/inexact FPSR effects for a dead multiply. It uses the
+same constrained-FP/MXCSR boundary, not a software FP helper.
 This establishes isolated agreement with this Dynarmic x64 configuration,
 not FP exception traps, complete A64 FP semantics or production FPCR changes.
 An opt-in linked-loop microbenchmark executes one million dependent FP64 adds
@@ -255,8 +260,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 709 / 1,000 |
-| Share of full-profile guest-work proxy for those 709 blocks | 53.293% |
+| Eligible and isolated differential-tested at optimized-IR level | 713 / 1,000 |
+| Share of full-profile guest-work proxy for those 713 blocks | 53.858% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -270,9 +275,9 @@ selected span length and code word: zero mismatches in this recorded run. Do
 not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
-leading remaining blockers are `FPMul64` (31.46%), `FPMulAdd64` (31.06%),
-`FPSingleToDouble` (9.87%), unsupported terminals (7.73%) and
-`FPDiv64` (7.27%).
+leading remaining blockers are `FPMulAdd64` (31.06%), `FPSingleToDouble`
+(9.87%), unsupported terminals (7.73%), `FPDiv64` (7.27%) and
+`FPMulSub64` (6.52%).
 These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 
@@ -284,8 +289,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 709 isolated
-differential blocks represent 53.293%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 713 isolated
+differential blocks represent 53.858%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -296,8 +301,9 @@ unlocked another 82; arithmetic/logical flag production unlocked nine; Q/D
 register transfer and lane operations unlocked 41; FP comparison unlocked 49;
 callback-backed vector memory unlocked 68 more; halfword memory and lane
 operations unlocked another 19; bitwise FP sign operations unlocked 10;
-strict FP64 add/subtract unlocked 95.
-The leading remaining near miss is FP multiply plus multiply-add (12.13%).
+strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four.
+The leading remaining near miss is fused multiply-add alone (38 blocks,
+14.97% of the full guest-work proxy).
 Next prioritize
 loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
