@@ -30,9 +30,13 @@ struct Totals {
     std::atomic<std::uint64_t> nanoseconds{0};
 };
 struct Block {
+    std::uint64_t guest_pc{0};
     std::uint64_t executions{0};
     std::uint64_t compilations{0};
     std::uint64_t compile_ns{0};
+    std::size_t guest_cycles{0};
+    std::size_t ir_ops{0};
+    std::size_t host_bytes{0};
 };
 struct State {
     std::atomic<bool> enabled{false};
@@ -102,34 +106,41 @@ std::uint64_t NewJitSession() noexcept {
     return GetState().next_session.fetch_add(1, std::memory_order_relaxed);
 }
 
-std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t guest_pc) noexcept try {
+std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
+                            std::uint64_t guest_pc) noexcept try {
     if (!Enabled()) {
         return nullptr;
     }
     auto& state = GetState();
     std::scoped_lock lock{state.mutex};
-    auto& block = state.blocks[{session, guest_pc}];
+    auto& block = state.blocks[{session, descriptor}];
     if (!block) {
         block = std::make_unique<Block>();
+        block->guest_pc = guest_pc;
     }
     return &block->executions;
 } catch (...) {
     return nullptr;
 }
 
-void RecordBlockCompilation(std::uint64_t session, std::uint64_t guest_pc,
-                            std::chrono::nanoseconds elapsed) noexcept try {
+void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std::uint64_t guest_pc,
+                            std::chrono::nanoseconds elapsed, std::size_t guest_cycles,
+                            std::size_t ir_ops, std::size_t host_bytes) noexcept try {
     if (!Enabled()) {
         return;
     }
     auto& state = GetState();
     std::scoped_lock lock{state.mutex};
-    auto& block = state.blocks[{session, guest_pc}];
+    auto& block = state.blocks[{session, descriptor}];
     if (!block) {
         block = std::make_unique<Block>();
+        block->guest_pc = guest_pc;
     }
     ++block->compilations;
     block->compile_ns += static_cast<std::uint64_t>(elapsed.count());
+    block->guest_cycles = guest_cycles;
+    block->ir_ops = ir_ops;
+    block->host_bytes = host_bytes;
 } catch (...) {
     // Profiling must never fail guest code compilation.
 }
@@ -168,9 +179,10 @@ void WriteReport() {
             out << ",\n";
         }
         const auto [key, block] = blocks[i];
-        out << std::format("{{\"jit_session\":{},\"guest_pc\":\"{:#x}\",\"executions\":{},\"compilations\":{},\"compile_ns\":{}}}",
-                           key.first, key.second, block->executions,
-                           block->compilations, block->compile_ns);
+        out << std::format("{{\"jit_session\":{},\"location_descriptor\":\"{:#x}\",\"guest_pc\":\"{:#x}\",\"executions\":{},\"compilations\":{},\"compile_ns\":{},\"guest_cycles\":{},\"ir_ops\":{},\"host_bytes\":{}}}",
+                           key.first, key.second, block->guest_pc, block->executions,
+                           block->compilations, block->compile_ns, block->guest_cycles,
+                           block->ir_ops, block->host_bytes);
     }
     out << "]}\n";
     if (!out) {

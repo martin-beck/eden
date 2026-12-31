@@ -95,7 +95,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     code.align();
     const auto* const entrypoint = code.getCurr();
     if (auto* counter = ::Common::PerformanceProfile::BlockCounter(profile_session,
-            A64::LocationDescriptor{block.Location()}.PC())) {
+            block.Location().Value(), A64::LocationDescriptor{block.Location()}.PC())) {
         code.push(rax);
         code.mov(rax, reinterpret_cast<std::uintptr_t>(counter));
         code.inc(code.qword[rax]);

@@ -12,6 +12,8 @@ The only supported host architectures are x86-64, and AArch64. There are no plan
 See [an example usage](../../src/dynarmic/tests/print_info.cpp).
 
 Design documentation can be found at [./Design.md](./Design.md).
+The [Amberlith hot-tier proposal](./HotTier.md) records current profiling evidence
+and the validation gates for an experimental LLVM-based optimized tier.
 
 Alternatives to Dynarmic
 ------------------------

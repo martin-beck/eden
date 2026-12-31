@@ -34,9 +34,13 @@ memory callbacks, not direct fastmem accesses. `kernel_svc` and `hle_ipc` can ov
 `pipeline_driver` time the corresponding host driver calls. `queue_submit` and `gpu_wait` time
 host calls/waits, not GPU execution. OpenGL and other renderers are not covered by the Vulkan metrics.
 
-`blocks` lists guest PCs with exact entry counts and compilation costs, sorted by entries;
-`jit_session` separates JIT instances (including cores and subsequent games). Counts indicate
-frequency, not time spent in a block. JIT block metrics are currently available on x86-64 only.
+`blocks` lists full Dynarmic location descriptors with exact entry counts and compilation costs,
+sorted by entries; `guest_pc` is the address alone and `jit_session` separates JIT instances
+(including cores and subsequent games). `guest_cycles` is the nominal translated block tick count,
+not an instruction count; A32 conditional failures have a separate path not represented by this field.
+`ir_ops` is the optimized IR length, and `host_bytes` is emitted code size from the latest
+compilation of that descriptor. Counts and sizes indicate frequency and complexity, not time spent
+in a block. JIT block metrics are currently available on x86-64 only.
 Profile-only per-JIT block counters add overhead, especially on tight loops: use the profile to choose
 hot paths, and compare actual performance with profiling disabled. Reports are written only on
 normal exit; a process crash can leave an empty file.

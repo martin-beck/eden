@@ -120,7 +120,7 @@ A32EmitX64::BlockDescriptor A32EmitX64::Emit(IR::Block& block) {
     code.align();
     const u8* const entrypoint = code.getCurr();
     if (auto* counter = ::Common::PerformanceProfile::BlockCounter(profile_session,
-            A32::LocationDescriptor{block.Location()}.PC())) {
+            block.Location().Value(), A32::LocationDescriptor{block.Location()}.PC())) {
         code.push(rax);
         code.mov(rax, reinterpret_cast<std::uintptr_t>(counter));
         code.inc(code.qword[rax]);
