@@ -1029,6 +1029,11 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         }
         previous_stage = &program;
     }
+    if (static_cast<bool>(modules[1]) != static_cast<bool>(modules[2])) {
+        LOG_WARNING(Render_Vulkan,
+                    "0x{:016x}: Skipping pipeline with only one tessellation shader stage", hash);
+        return nullptr;
+    }
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
     auto pipeline = std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, &shader_notify, device,
