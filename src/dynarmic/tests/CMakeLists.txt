@@ -128,6 +128,13 @@ else()
 endif()
 target_include_directories(dynarmic_tests PRIVATE . ../src)
 target_compile_options(dynarmic_tests PRIVATE ${DYNARMIC_CXX_FLAGS})
+if (MSVC AND CXX_CLANG AND ARCHITECTURE_x86_64)
+    # Match the volatile mode of Eden's shared C++ module precompiled files.
+    foreach(test_target IN ITEMS dynarmic_print_info dynarmic_test_generator
+                                 dynarmic_test_reader dynarmic_tests)
+        target_compile_options(${test_target} PRIVATE /volatile:ms)
+    endforeach()
+endif()
 
 add_test(NAME dynarmic_tests COMMAND dynarmic_tests --durations yes)
 if (DYNARMIC_HOST_FEATURE_OVERRIDE AND "x86_64" IN_LIST ARCHITECTURE)
