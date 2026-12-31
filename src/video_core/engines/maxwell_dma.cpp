@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <limits>
 
 #include "common/assert.h"
 #include "common/logging.h"
@@ -170,7 +171,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     src_operand.address = regs.offset_in;
 
     DMA::BufferOperand dst_operand;
-    dst_operand.pitch = static_cast<u32>(std::abs(regs.pitch_out));
+    dst_operand.pitch = static_cast<u32>(regs.pitch_out);
     dst_operand.width = regs.line_length_in;
     dst_operand.height = regs.line_count;
     dst_operand.address = regs.offset_out;
@@ -178,7 +179,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     copy_info.length_x = regs.line_length_in;
     copy_info.length_y = regs.line_count;
     auto& accelerate = rasterizer->AccessAccelerateDMA();
-    if (accelerate.ImageToBuffer(copy_info, src_operand, dst_operand)) {
+    if (regs.pitch_out >= 0 && accelerate.ImageToBuffer(copy_info, src_operand, dst_operand)) {
         return;
     }
 
@@ -217,10 +218,43 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const size_t src_size =
         CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
 
-    const size_t dst_size = dst_operand.pitch * regs.line_count;
-
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
+
+    if (regs.pitch_out < 0) {
+        if (depth == 0 || src_params.origin.y >= height ||
+            regs.line_count > height - src_params.origin.y) {
+            LOG_ERROR(HW_GPU, "Negative-pitch DMA rows outside the first depth slice");
+            return;
+        }
+        const u64 row_size = static_cast<u64>(x_elements) * bytes_per_pixel;
+        if (row_size == 0 || regs.line_count == 0) {
+            return;
+        }
+        if (row_size > (std::numeric_limits<u32>::max)()) {
+            LOG_ERROR(HW_GPU, "DMA destination row is too large: {} bytes", row_size);
+            return;
+        }
+        const GPUVAddr last_row =
+            regs.offset_out + static_cast<s64>(regs.line_count - 1) * regs.pitch_out;
+        if (!memory_manager.IsWithinGPUAddressRange(last_row) ||
+            !memory_manager.IsWithinGPUAddressRange(regs.offset_out + row_size - 1)) {
+            LOG_ERROR(HW_GPU, "DMA destination rows are outside GPU address space");
+            return;
+        }
+        write_buffer.resize_destructive(row_size * regs.line_count);
+        UnswizzleSubrect(write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
+                         x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
+                         block_depth, static_cast<u32>(row_size));
+        for (u32 line = 0; line < regs.line_count; ++line) {
+            const GPUVAddr address = regs.offset_out + static_cast<s64>(line) * regs.pitch_out;
+            memory_manager.WriteBlockCached(address, write_buffer.data() + row_size * line,
+                                            row_size);
+        }
+        return;
+    }
+
+    const size_t dst_size = static_cast<size_t>(dst_operand.pitch) * regs.line_count;
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
         tmp_write_buffer(memory_manager, dst_operand.address, dst_size, &write_buffer);
 
@@ -243,7 +277,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     dst_operand.params = regs.dst_params;
     dst_operand.address = regs.offset_out;
     DMA::BufferOperand src_operand;
-    src_operand.pitch = regs.pitch_in;
+    src_operand.pitch = static_cast<u32>(regs.pitch_in);
     src_operand.width = regs.line_length_in;
     src_operand.height = regs.line_count;
     src_operand.address = regs.offset_in;
@@ -251,7 +285,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     copy_info.length_x = regs.line_length_in;
     copy_info.length_y = regs.line_count;
     auto& accelerate = rasterizer->AccessAccelerateDMA();
-    if (accelerate.BufferToImage(copy_info, src_operand, dst_operand)) {
+    if (regs.pitch_in >= 0 && accelerate.BufferToImage(copy_info, src_operand, dst_operand)) {
         return;
     }
 
@@ -279,12 +313,45 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     const u32 block_depth = dst_params.block_size.depth;
     const size_t dst_size =
         CalculateSize(true, bytes_per_pixel, width, height, depth, block_height, block_depth);
-    const size_t src_size = static_cast<size_t>(regs.pitch_in) * regs.line_count;
+    const GPUVAddr dst_addr = regs.offset_out;
+    if (regs.pitch_in < 0) {
+        if (depth == 0 || dst_params.origin.y >= height ||
+            regs.line_count > height - dst_params.origin.y) {
+            LOG_ERROR(HW_GPU, "Negative-pitch DMA rows outside the first depth slice");
+            return;
+        }
+        const u64 row_size = static_cast<u64>(x_elements) * bytes_per_pixel;
+        if (row_size == 0 || regs.line_count == 0) {
+            return;
+        }
+        if (row_size > (std::numeric_limits<u32>::max)()) {
+            LOG_ERROR(HW_GPU, "DMA source row is too large: {} bytes", row_size);
+            return;
+        }
+        const GPUVAddr last_row =
+            regs.offset_in + static_cast<s64>(regs.line_count - 1) * regs.pitch_in;
+        if (!memory_manager.IsWithinGPUAddressRange(last_row) ||
+            !memory_manager.IsWithinGPUAddressRange(regs.offset_in + row_size - 1)) {
+            LOG_ERROR(HW_GPU, "DMA source rows are outside GPU address space");
+            return;
+        }
+        intermediate_buffer.resize_destructive(row_size * regs.line_count);
+        for (u32 line = 0; line < regs.line_count; ++line) {
+            const GPUVAddr address = regs.offset_in + static_cast<s64>(line) * regs.pitch_in;
+            memory_manager.ReadBlock(address, intermediate_buffer.data() + row_size * line,
+                                     row_size);
+        }
+        Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
+            tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
+        SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, width, height,
+                       depth, x_offset, dst_params.origin.y, x_elements, regs.line_count,
+                       block_height, block_depth, static_cast<u32>(row_size));
+        return;
+    }
 
-    GPUVAddr src_addr = regs.offset_in;
-    GPUVAddr dst_addr = regs.offset_out;
+    const size_t src_size = static_cast<size_t>(regs.pitch_in) * regs.line_count;
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
-        memory_manager, src_addr, src_size, &read_buffer);
+        memory_manager, regs.offset_in, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
         tmp_write_buffer(memory_manager, dst_addr, dst_size, &write_buffer);
 
