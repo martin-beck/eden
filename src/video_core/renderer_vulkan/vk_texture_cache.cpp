@@ -2194,6 +2194,8 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
             image_copies.push_back(image_copy);
         }
 
+        runtime->TransitionImageLayout(*this);
+
         if (msaa_upload_is_depth) {
             runtime->blit_image_helper.CopyMSAADepth(runtime->render_pass_cache, Handle(),
                                                      info.format, temp_vk_image, info.format,
@@ -2205,7 +2207,6 @@ void Image::UploadMemory(VkBuffer buffer, VkDeviceSize offset,
                                                 temp_vk_image, info.format, info.num_samples,
                                                 {image_copies.data(), image_copies.size()}, false);
         }
-        initialized = true;
         runtime->ReleaseMsaaScratchImage(temp_vk_image);
 
         if (is_rescaled) {
