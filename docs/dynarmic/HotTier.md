@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 904 / 1,000 |
-| Share of full-profile guest-work proxy for those 904 blocks | 93.0788% |
+| Eligible and isolated differential-tested at optimized-IR level | 906 / 1,000 |
+| Share of full-profile guest-work proxy for those 906 blocks | 95.0637% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -348,8 +348,8 @@ not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
 leading remaining blockers are 128-bit memory writes (2.10%),
-`FPDoubleToSingle` (1.98%), `ZeroVector` (1.50%),
-128-bit memory reads (1.29%), and `FPVectorMulAdd64` (0.91%).
+`ZeroVector` (1.50%), 128-bit memory reads (1.29%),
+`FPVectorMulAdd64` (0.91%), and `FPDoubleToFixedS64` (0.48%).
 These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 The test-only LLVM probe now admits zero-scale `FPDoubleToFixedU32` in
@@ -388,6 +388,23 @@ and warmed Dynarmic means of 3.32-5.40 ms. LLVM preparation was 9.70-10.22
 ms outside timing. The variation and isolation limit inference; there is no
 production tier or Amberlith end-to-end speedup yet.
 
+Nearest-even `FPDoubleToSingle` now uses a constrained native narrowing path
+for finite inputs and the software FP model for non-finite inputs, as in the
+other tested exceptional-operation paths. A 1,313-trial two-conversion
+differential checks normal/subnormal/overflow/tie/NaN cases and random bits
+with matching nearest-even FPCR rounding and varied FZ/DN. It compares all
+integer and vector registers, FPCR, FPSR, PC and ticks to Dynarmic. Under FZ,
+the native finite conversion matches the x64 backend's status behavior; the
+software model alone would set IDC for a flushed double subnormal where that
+backend does not. This is a baseline differential observation, not an ISA
+conformance judgment. The hidden census now admits 906 blocks (95.0637% of
+full-profile guest-work proxy) with 9,362,818 assertions passed. Three paired
+two-million-iteration microbenchmark runs (five samples each) reported LLVM
+precompiled means of 1.60, 2.30, 1.82 ms; fresh Dynarmic JIT plus first-run
+means of 16.02, 18.15, 21.01 ms; warmed Dynarmic means of 2.49, 2.73, 2.39
+ms. LLVM preparation was 8.41-10.72 ms outside timing. The warmed distributions
+overlap; no stable warmed speedup or integrated gain is established.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -404,8 +421,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 904 isolated
-differential blocks represent 93.0788%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 906 isolated
+differential blocks represent 95.0637%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -423,9 +440,10 @@ unlocked five; guarded `RET` exits unlocked 35; strict FP64 division unlocked
 left shift unlocked 29; signed 32-bit fixed-to-double unlocked seven; masked
 32/64-bit arithmetic right shift unlocked 15. Zero-scale unsigned FP64-to-U32
 conversion unlocked 22 more; FP32 division with zero-scale U32-to-single
-unlocked another three, including rank zero. The leading remaining near miss
-is `FPDoubleToSingle` (two blocks, 1.98%). Next prioritize that conversion,
-then memory fault
+unlocked another three, including rank zero; nearest-even D-to-S conversion
+unlocked two. The leading remaining near miss is 128-bit writes plus
+`ZeroVector` (two blocks, 1.05%). Next prioritize vector memory and
+state, then memory fault
 semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
 be admitted by IR-level differential tests and real block exit tests before
