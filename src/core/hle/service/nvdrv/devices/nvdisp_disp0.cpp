@@ -60,7 +60,8 @@ NvResult nvdisp_disp0::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8> in
 void nvdisp_disp0::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {}
 void nvdisp_disp0::OnClose(DeviceFD fd) {}
 
-void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers) {
+void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers,
+                             std::vector<Tegra::CompositeBufferOwner>&& buffer_owners) {
     std::vector<Tegra::FramebufferConfig> output_layers;
     std::vector<Service::Nvidia::NvFence> output_fences;
     output_layers.reserve(sorted_layers.size());
@@ -87,7 +88,8 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
         }
     }
 
-    system.GPU().RequestComposite(std::move(output_layers), std::move(output_fences));
+    system.GPU().RequestComposite(std::move(output_layers), std::move(output_fences),
+                                  std::move(buffer_owners));
     Common::ADPF::ReportFrameInterval();
     system.SpeedLimiter().DoSpeedLimiting(system.CoreTiming().GetGlobalTimeUs());
     system.GetPerfStats().EndSystemFrame();
@@ -96,6 +98,10 @@ void nvdisp_disp0::Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers
 
 void nvdisp_disp0::WaitForComposite() {
     system.GPU().WaitForComposite();
+}
+
+std::function<void()> nvdisp_disp0::CancelCompositesForConsumer(const void* consumer) {
+    return system.GPU().CancelCompositesForConsumer(consumer);
 }
 
 Kernel::KEvent* nvdisp_disp0::QueryEvent(u32 event_id) {

@@ -10,6 +10,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 
 #include "core/hle/service/nvnflinger/consumer_base.h"
@@ -27,6 +28,17 @@ public:
     Status AcquireBuffer(BufferItem* item, std::chrono::nanoseconds present_when,
                          bool wait_for_fence = true);
     Status ReleaseBuffer(const BufferItem& item, const Fence& release_fence);
+    bool IsTracking(const BufferItem& item) const;
+    void SetBuffersReleasedCallback(std::function<void()> callback);
+    void SetProducerDisconnectedCallback(std::function<void()> callback);
+
+protected:
+    void OnBuffersReleased() override;
+    void OnProducerDisconnected() override;
+
+private:
+    std::function<void()> buffers_released_callback;
+    std::function<void()> producer_disconnected_callback;
 };
 
 } // namespace Service::android

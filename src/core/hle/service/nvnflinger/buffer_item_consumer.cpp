@@ -59,4 +59,43 @@ Status BufferItemConsumer::ReleaseBuffer(const BufferItem& item, const Fence& re
     return Status::NoError;
 }
 
+bool BufferItemConsumer::IsTracking(const BufferItem& item) const {
+    std::scoped_lock lock{mutex};
+    return item.buf >= 0 && item.buf < BufferQueueDefs::NUM_BUFFER_SLOTS &&
+           item.graphic_buffer && slots[item.buf].graphic_buffer == item.graphic_buffer;
+}
+
+void BufferItemConsumer::SetBuffersReleasedCallback(std::function<void()> callback) {
+    std::scoped_lock lock{mutex};
+    buffers_released_callback = std::move(callback);
+}
+
+void BufferItemConsumer::SetProducerDisconnectedCallback(std::function<void()> callback) {
+    std::scoped_lock lock{mutex};
+    producer_disconnected_callback = std::move(callback);
+}
+
+void BufferItemConsumer::OnBuffersReleased() {
+    ConsumerBase::OnBuffersReleased();
+    std::function<void()> callback;
+    {
+        std::scoped_lock lock{mutex};
+        callback = buffers_released_callback;
+    }
+    if (callback) {
+        callback();
+    }
+}
+
+void BufferItemConsumer::OnProducerDisconnected() {
+    std::function<void()> callback;
+    {
+        std::scoped_lock lock{mutex};
+        callback = producer_disconnected_callback;
+    }
+    if (callback) {
+        callback();
+    }
+}
+
 } // namespace Service::android

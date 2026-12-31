@@ -7,6 +7,7 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <mutex>
 #include <optional>
 
@@ -75,9 +76,9 @@ public:
 
 private:
     Result CreateLayerLocked(u64* out_layer_id, u64 display_id, u64 owner_aruid);
-    Result DestroyLayerLocked(u64 layer_id);
+    Result DestroyLayerLocked(u64 layer_id, std::function<void()>* out_wait = nullptr);
     Result OpenLayerLocked(s32* out_producer_binder_id, u64 layer_id, u64 aruid);
-    Result CloseLayerLocked(u64 layer_id);
+    Result CloseLayerLocked(u64 layer_id, std::function<void()>* out_wait = nullptr);
 
 public:
     bool ComposeOnDisplay(s32* out_swap_interval, f32* out_compose_speed_scale, u64 display_id);

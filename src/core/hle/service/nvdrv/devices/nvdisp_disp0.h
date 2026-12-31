@@ -7,9 +7,11 @@
 #pragma once
 
 #include <memory>
+#include <functional>
 #include <vector>
 
 #include "core/hle/service/nvdrv/devices/nvdevice.h"
+#include "video_core/composite_buffer_owner.h"
 
 import common.types;
 import common;
@@ -40,7 +42,10 @@ public:
     void OnClose(DeviceFD fd) override;
 
     /// Performs a screen flip, compositing each buffer.
-    void Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers);
+    void Composite(std::span<const Nvnflinger::HwcLayer> sorted_layers,
+                   std::vector<Tegra::CompositeBufferOwner>&& buffer_owners);
+
+    std::function<void()> CancelCompositesForConsumer(const void* consumer);
 
     void WaitForComposite();
 

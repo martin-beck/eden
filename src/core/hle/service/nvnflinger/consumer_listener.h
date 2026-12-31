@@ -23,6 +23,7 @@ public:
     virtual void OnFrameAvailable(const BufferItem& item) = 0;
     virtual void OnFrameReplaced(const BufferItem& item) = 0;
     virtual void OnBuffersReleased() = 0;
+    virtual void OnProducerDisconnected() {}
     virtual void OnSidebandStreamChanged() = 0;
 };
 

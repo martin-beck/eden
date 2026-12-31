@@ -9,6 +9,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/heap_mapper.h"
 #include "core/hle/service/nvdrv/core/nvmap.h"
@@ -27,28 +28,48 @@ NvMap::Handle::Handle(u64 size_, Id id_)
     flags.raw = 0;
 }
 
+NvMap::Handle::~Handle() {
+    if (owner_process) {
+        owner_process->Close(*owner_kernel);
+    }
+}
+
 NvResult NvMap::Handle::Alloc(Flags pFlags, u32 pAlign, u8 pKind, u64 pAddress,
-                              NvCore::SessionId pSessionId) {
+                              NvCore::SessionId pSessionId, Kernel::KProcess& process,
+                              Kernel::KernelCore& kernel) {
     std::scoped_lock lock(mutex);
     // Handles cannot be allocated twice
     if (allocated) {
         return NvResult::AccessDenied;
     }
 
-    flags = pFlags;
-    kind = pKind;
-    align = pAlign < YUZU_PAGESIZE ? YUZU_PAGESIZE : pAlign;
-    session_id = pSessionId;
-
     // This flag is only applicable for handles with an address passed
     if (pAddress) {
-        flags.keep_uncached_after_free.Assign(0);
+        pFlags.keep_uncached_after_free.Assign(0);
     } else {
         LOG_CRITICAL(Service_NVDRV,
                      "Mapping nvmap handles without a CPU side address is unimplemented!");
     }
 
-    size = Common::AlignUp(size, YUZU_PAGESIZE);
+    const u64 allocation_size = Common::AlignUp(size, YUZU_PAGESIZE);
+    bool is_out_io{};
+    if (R_FAILED(process.GetPageTable().LockForMapDeviceAddressSpace(
+            &is_out_io, pAddress, allocation_size, Kernel::KMemoryPermission::None, true,
+            false))) {
+        return NvResult::BadValue;
+    }
+
+    if (!process.Open(kernel)) {
+        R_ASSERT(process.GetPageTable().UnlockForDeviceAddressSpace(pAddress, allocation_size));
+        return NvResult::BadValue;
+    }
+    owner_process = &process;
+    owner_kernel = &kernel;
+    flags = pFlags;
+    kind = pKind;
+    align = pAlign < YUZU_PAGESIZE ? YUZU_PAGESIZE : pAlign;
+    session_id = pSessionId;
+    size = allocation_size;
     aligned_size = Common::AlignUp(size, align);
     address = pAddress;
     allocated = true;
@@ -59,7 +80,7 @@ NvResult NvMap::Handle::Alloc(Flags pFlags, u32 pAlign, u8 pKind, u64 pAddress,
 NvResult NvMap::Handle::Duplicate(bool internal_session) {
     std::scoped_lock lock(mutex);
     // Unallocated handles cannot be duplicated as duplication requires memory accounting (in HOS)
-    if (!allocated) [[unlikely]] {
+    if (!allocated || (dupes <= 0 && internal_dupes <= 0)) [[unlikely]] {
         return NvResult::BadValue;
     }
 
@@ -169,6 +190,9 @@ DAddr NvMap::PinHandle(NvMap::Handle::Id handle, bool low_area_pin) {
     }
 
     std::scoped_lock lock(handle_description->mutex);
+    if (handle_description->dupes <= 0 && handle_description->internal_dupes <= 0) {
+        return 0;
+    }
     const auto map_low_area = [&] {
         if (handle_description->pin_virt_address == 0) {
             u32 address = host1x.Allocator().Allocate(u32(handle_description->aligned_size));
@@ -273,12 +297,14 @@ void NvMap::DuplicateHandle(Handle::Id handle, bool internal_session) {
 }
 
 std::optional<NvMap::FreeInfo> NvMap::FreeHandle(Handle::Id handle, bool internal_session) {
-    std::weak_ptr<Handle> hWeak{GetHandle(handle)};
-    FreeInfo freeInfo;
+    auto handle_description = GetHandle(handle);
+    if (!handle_description) {
+        return std::nullopt;
+    }
 
-    // We use a weak ptr here so we can tell when the handle has been freed and report that back to
-    // guest
-    if (auto handle_description = hWeak.lock()) {
+    FreeInfo free_info;
+    bool final_release = false;
+    {
         std::scoped_lock lock(handle_description->mutex);
 
         if (internal_session) {
@@ -287,20 +313,23 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandle(Handle::Id handle, bool interna
         } else {
             if (--handle_description->dupes < 0) {
                 LOG_WARNING(Service_NVDRV, "User duplicate count imbalance detected!");
-            } else if (handle_description->dupes == 0) {
-                // Force unmap the handle
-                if (handle_description->d_address) {
-                    std::scoped_lock queueLock(unmap_queue_lock);
-                    UnmapHandle(*handle_description);
-                }
-
-                handle_description->pins = 0;
+            } else if (handle_description->dupes == 0 && handle_description->d_address) {
+                std::scoped_lock queue_lock{unmap_queue_lock};
+                UnmapHandle(*handle_description);
             }
         }
 
-        // Try to remove the shared ptr to the handle from the map, if nothing else is using the
-        // handle then it will now be freed when `handle_description` goes out of scope
-        if (TryRemoveHandle(*handle_description)) {
+        final_release = handle_description->dupes == 0 && handle_description->internal_dupes == 0;
+        if (final_release) {
+            std::scoped_lock queue_lock{unmap_queue_lock};
+            if (handle_description->d_address) {
+                UnmapHandle(*handle_description);
+            } else if (handle_description->unmap_queue_entry) {
+                unmap_queue.erase(*handle_description->unmap_queue_entry);
+                handle_description->unmap_queue_entry.reset();
+            }
+            handle_description->pins = 0;
+            TryRemoveHandle(*handle_description);
             LOG_DEBUG(Service_NVDRV, "Removed nvmap handle: {}", handle);
         } else {
             LOG_DEBUG(Service_NVDRV,
@@ -308,23 +337,21 @@ std::optional<NvMap::FreeInfo> NvMap::FreeHandle(Handle::Id handle, bool interna
                       handle);
         }
 
-        freeInfo = {
+        free_info = {
             .address = handle_description->address,
             .size = handle_description->size,
             .was_uncached = handle_description->flags.map_uncached.Value() != 0,
-            .can_unlock = true,
+            .can_unlock = final_release,
         };
-    } else {
-        return std::nullopt;
     }
 
-    // If the handle hasn't been freed from memory, mark that
-    if (!hWeak.expired()) {
-        LOG_DEBUG(Service_NVDRV, "nvmap handle: {} wasn't freed as it is still in use", handle);
-        freeInfo.can_unlock = false;
+    if (final_release && handle_description->allocated) {
+        ASSERT(handle_description->owner_process != nullptr);
+        R_ASSERT(handle_description->owner_process->GetPageTable().UnlockForDeviceAddressSpace(
+            free_info.address, free_info.size));
     }
 
-    return freeInfo;
+    return free_info;
 }
 
 void NvMap::UnmapAllHandles(NvCore::SessionId session_id) {

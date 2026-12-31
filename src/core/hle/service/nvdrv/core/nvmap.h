@@ -16,6 +16,10 @@
 
 #include "core/hle/service/nvdrv/core/container.h"
 
+namespace Kernel {
+class KernelCore;
+}
+
 import common.bit;
 import common.types;
 import common.container;
@@ -82,13 +86,18 @@ public:
                            //!< to, this can also be in the nvdrv tmem
 
         Handle(u64 size, Id id);
+        ~Handle();
+
+        Kernel::KProcess* owner_process{};
+        Kernel::KernelCore* owner_kernel{};
 
         /**
          * @brief Sets up the handle with the given memory config, can allocate memory from the tmem
          * if a 0 address is passed
          */
         [[nodiscard]] NvResult Alloc(Flags pFlags, u32 pAlign, u8 pKind, u64 pAddress,
-                                     NvCore::SessionId pSessionId);
+                                     NvCore::SessionId pSessionId, Kernel::KProcess& process,
+                                     Kernel::KernelCore& kernel);
 
         /**
          * @brief Increases the dupe counter of the handle for the given session

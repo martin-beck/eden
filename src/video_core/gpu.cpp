@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <utility>
 
 #include "common/assert.h"
+#include "common/scope_exit.h"
 
 #include "video_core/cdma_pusher.h"
 #include "video_core/control/channel_state.h"
@@ -227,6 +229,8 @@ struct GPU::Impl {
 
     void NotifyShutdown() {
         shutting_down = true;
+        composite_callback_gate->CloseAndWait();
+        CancelAllComposites();
         gpu_thread.NotifyShutdown();
         std::unique_lock lk{sync_mutex};
         shutting_down.store(true, std::memory_order::relaxed);
@@ -288,37 +292,167 @@ struct GPU::Impl {
         gpu_thread.FlushAndInvalidateRegion(addr, size, is_async);
     }
 
-    void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
-        const size_t num_fences{fences.size()};
-        size_t current_request_counter{};
-        if (num_fences != 0) {
-            std::unique_lock<std::mutex> lk(request_swap_mutex);
-            if (free_swap_counters.empty()) {
-                current_request_counter = request_swap_counters.size();
-                request_swap_counters.emplace_back(num_fences);
+    struct CompositeRequest {
+        enum class State { Pending, Running, Complete, Canceled };
+
+        explicit CompositeRequest(std::vector<Tegra::FramebufferConfig>&& composite_layers,
+                                  std::vector<CompositeBufferOwner>&& buffer_owners,
+                                  size_t fence_count)
+            : layers(std::move(composite_layers)), owners(std::move(buffer_owners)),
+              remaining(fence_count) {}
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::vector<Tegra::FramebufferConfig> layers;
+        std::vector<CompositeBufferOwner> owners;
+        std::atomic<size_t> remaining;
+        State state{State::Pending};
+    };
+
+    struct CompositeCallbackGate {
+        bool Enter() {
+            std::scoped_lock lock{mutex};
+            if (!accepting) {
+                return false;
+            }
+            ++active;
+            return true;
+        }
+
+        void Leave() {
+            {
+                std::scoped_lock lock{mutex};
+                --active;
+            }
+            cv.notify_all();
+        }
+
+        void CloseAndWait() {
+            std::unique_lock lock{mutex};
+            accepting = false;
+            cv.wait(lock, [this] { return active == 0; });
+        }
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        size_t active{};
+        bool accepting{true};
+    };
+
+    void RunCompositeRequest(const std::shared_ptr<CompositeRequest>& request) {
+        std::vector<Tegra::FramebufferConfig> layers;
+        std::vector<CompositeBufferOwner> owners;
+        {
+            std::scoped_lock registry_lock{composite_requests_mutex};
+            std::scoped_lock request_lock{request->mutex};
+            if (request->state != CompositeRequest::State::Pending) {
+                return;
+            }
+            request->state = CompositeRequest::State::Running;
+            layers = std::move(request->layers);
+            owners = std::move(request->owners);
+            ++running_composites;
+        }
+
+        renderer->Composite(layers);
+        owners.clear();
+
+        {
+            std::scoped_lock registry_lock{composite_requests_mutex};
+            std::scoped_lock request_lock{request->mutex};
+            request->state = CompositeRequest::State::Complete;
+            composite_requests.remove(request);
+            --running_composites;
+        }
+        request->cv.notify_all();
+        composite_requests_cv.notify_all();
+    }
+
+    std::function<void()> CancelCompositesForConsumer(const void* consumer) {
+        std::vector<std::shared_ptr<CompositeRequest>> running;
+        std::scoped_lock lock{composite_requests_mutex};
+        for (auto it = composite_requests.begin(); it != composite_requests.end();) {
+            auto& request = *it;
+            std::scoped_lock request_lock{request->mutex};
+            if (request->state == CompositeRequest::State::Running) {
+                running.push_back(request);
+            }
+            if (request->state == CompositeRequest::State::Pending &&
+                std::any_of(request->owners.begin(), request->owners.end(),
+                            [consumer](const auto& owner) { return owner.consumer == consumer; })) {
+                request->state = CompositeRequest::State::Canceled;
+                request->layers.clear();
+                request->owners.clear();
+                it = composite_requests.erase(it);
             } else {
-                current_request_counter = free_swap_counters.front();
-                request_swap_counters[current_request_counter] = num_fences;
-                free_swap_counters.pop_front();
+                ++it;
             }
         }
+        if (running.empty()) {
+            return {};
+        }
+        return [running = std::move(running)] {
+            for (const auto& request : running) {
+                std::unique_lock lock{request->mutex};
+                request->cv.wait(lock, [&request] {
+                    return request->state == CompositeRequest::State::Complete;
+                });
+            }
+        };
+    }
+
+    void CancelAllComposites() {
+        std::unique_lock lock{composite_requests_mutex};
+        for (auto& request : composite_requests) {
+            std::scoped_lock request_lock{request->mutex};
+            if (request->state == CompositeRequest::State::Pending) {
+                request->state = CompositeRequest::State::Canceled;
+                request->layers.clear();
+                request->owners.clear();
+            }
+        }
+        composite_requests.clear();
+        composite_requests_cv.wait(lock, [this] { return running_composites == 0; });
+    }
+
+    void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
+                          std::vector<Service::Nvidia::NvFence>&& fences,
+                          std::vector<CompositeBufferOwner>&& buffer_owners) {
+        const size_t num_fences{fences.size()};
+        auto request = std::make_shared<CompositeRequest>(std::move(layers),
+                                                          std::move(buffer_owners), num_fences);
+        {
+            std::scoped_lock lock{composite_requests_mutex};
+            if (shutting_down.load(std::memory_order_relaxed)) {
+                return;
+            }
+            composite_requests.push_back(request);
+        }
         pending_composite_fence = RequestSyncOperation(
-            [this, current_request_counter, num_fences, composite_layers = std::move(layers),
-             composite_fences = std::move(fences)] {
+            [this, request, num_fences, composite_fences = std::move(fences)] {
+                {
+                    std::scoped_lock lock{request->mutex};
+                    if (request->state == CompositeRequest::State::Canceled) {
+                        return;
+                    }
+                }
                 if (num_fences == 0) {
-                    renderer->Composite(composite_layers);
+                    RunCompositeRequest(request);
                     return;
                 }
                 auto& syncpoint_manager = system.Host1x().GetSyncpointManager();
-                const auto executer = [this, current_request_counter, composite_layers]() {
-                    {
-                        std::unique_lock<std::mutex> lk(request_swap_mutex);
-                        if (--request_swap_counters[current_request_counter] != 0) {
-                            return;
-                        }
-                        free_swap_counters.push_back(current_request_counter);
+                const std::weak_ptr<CompositeRequest> weak_request = request;
+                const auto gate = composite_callback_gate;
+                const auto executer = [this, weak_request, gate]() {
+                    if (!gate->Enter()) {
+                        return;
                     }
-                    renderer->Composite(composite_layers);
+                    SCOPE_EXIT { gate->Leave(); };
+                    if (const auto current = weak_request.lock()) {
+                        if (current->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                            RunCompositeRequest(current);
+                        }
+                    }
                 };
                 for (size_t i = 0; i < num_fences; i++) {
                     syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
@@ -394,9 +528,12 @@ struct GPU::Impl {
     /// Channels the guest closed (see ReleaseChannelOnGPUThread)
     std::vector<std::shared_ptr<Control::ChannelState>> released_channels;
 
-    std::deque<size_t> free_swap_counters;
-    std::deque<size_t> request_swap_counters;
-    std::mutex request_swap_mutex;
+    std::list<std::shared_ptr<CompositeRequest>> composite_requests;
+    std::mutex composite_requests_mutex;
+    std::condition_variable composite_requests_cv;
+    size_t running_composites{};
+    std::shared_ptr<CompositeCallbackGate> composite_callback_gate =
+        std::make_shared<CompositeCallbackGate>();
     u64 pending_composite_fence{};
 };
 
@@ -515,8 +652,13 @@ const VideoCore::ShaderNotify& GPU::ShaderNotify() const {
 }
 
 void GPU::RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
-                           std::vector<Service::Nvidia::NvFence>&& fences) {
-    impl->RequestComposite(std::move(layers), std::move(fences));
+                           std::vector<Service::Nvidia::NvFence>&& fences,
+                           std::vector<CompositeBufferOwner>&& buffer_owners) {
+    impl->RequestComposite(std::move(layers), std::move(fences), std::move(buffer_owners));
+}
+
+std::function<void()> GPU::CancelCompositesForConsumer(const void* consumer) {
+    return impl->CancelCompositesForConsumer(consumer);
 }
 
 void GPU::WaitForComposite() {

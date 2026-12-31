@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <memory>
+#include <functional>
+#include <mutex>
 #include <vector>
 
 #include "core/hle/service/kernel_helpers.h"
@@ -16,6 +19,10 @@ import common.endian;
 
 namespace Core {
 class System;
+}
+
+namespace Service::android {
+class BufferItemConsumer;
 }
 
 namespace Service::Nvidia {
@@ -41,10 +48,10 @@ public:
     bool ComposeDisplay(s32* out_swap_interval, f32* out_compose_speed_scale, u64 display_id);
 
     void CreateLayer(s32 consumer_binder_id);
-    void DestroyLayer(s32 consumer_binder_id);
+    std::function<void()> DestroyLayer(s32 consumer_binder_id);
 
     void AddLayerToDisplayStack(u64 display_id, s32 consumer_binder_id);
-    void RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_binder_id);
+    std::function<void()> RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_binder_id);
 
     void SetLayerVisibility(s32 consumer_binder_id, bool visible);
     void SetLayerBlending(s32 consumer_binder_id, LayerBlending blending);
@@ -55,6 +62,13 @@ public:
 
 private:
     Display* FindDisplay(u64 display_id);
+    void OnBuffersReleased(s32 consumer_binder_id, const android::BufferItemConsumer& consumer);
+    std::function<void()> OnProducerDisconnected(const android::BufferItemConsumer& consumer);
+
+    struct BufferReleaseState {
+        std::mutex mutex;
+        SurfaceFlinger* owner{};
+    };
 
 public:
     // TODO: these don't belong here
@@ -71,6 +85,8 @@ private:
     std::shared_ptr<Nvidia::Module> nvdrv;
     s32 disp_fd;
     HardwareComposer m_composer;
+    std::mutex m_composer_mutex;
+    std::shared_ptr<BufferReleaseState> m_buffer_release_state;
 };
 
 } // namespace Service::Nvnflinger
