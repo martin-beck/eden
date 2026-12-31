@@ -949,6 +949,105 @@ TEST_CASE("A64: LLVM non-looping check-bit exits", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM three-block memory and branch graph", "[a64][llvm-probe]") {
+    RecordingA64TestEnv env;
+    env.code_mem = {
+        0x39400024, // ldrb w4, [x1]
+        0x11000484, // add w4, w4, #1
+        0x39000024, // strb w4, [x1]
+        0x6b02009f, // cmp w4, w2
+        0x54000041, // b.ne to PC 24, otherwise PC 20
+        0xb5ffff63, // PC 20: cbnz x3, PC 0, otherwise PC 24
+        0x91000400, // PC 24: add x0, x0, #1
+        0xb5ffff23, // cbnz x3, PC 0, otherwise PC 32
+    };
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    auto translate = [&](std::uint64_t pc) {
+        const A64::LocationDescriptor location{pc, {}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        return block;
+    };
+    const auto first = translate(0);
+    const auto equal = translate(20);
+    const auto unequal = translate(24);
+    REQUIRE(first.CycleCount() == 5);
+    REQUIRE(equal.CycleCount() == 1);
+    REQUIRE(unequal.CycleCount() == 2);
+    for (const auto* block : {&first, &equal, &unequal}) {
+        REQUIRE(SupportedOperations(*block));
+        REQUIRE(SupportedTerminal(*block));
+    }
+    LLVMIntegerLoop first_llvm{first};
+    LLVMIntegerLoop equal_llvm{equal};
+    LLVMIntegerLoop unequal_llvm{unequal};
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0x3b10c};
+    std::size_t equal_exits = 0;
+    std::size_t unequal_exits = 0;
+    for (int trial = 0; trial < 240; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        const auto initial_byte = static_cast<std::uint8_t>(random() % 240);
+        state.reg[1] = 0x1000 + trial % 8;
+        state.reg[2] = initial_byte + 1 + trial % 3;
+        state.reg[3] = 1;
+        state.pc = 0;
+        state.ticks = 1 + trial % 51;
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        env.modified_memory.clear();
+        env.modified_memory[state.reg[1]] = initial_byte;
+        const auto initial = state;
+        const auto initial_memory = env.modified_memory;
+        while (state.ticks) {
+            switch (state.pc) {
+            case 0: first_llvm.entry(&state); break;
+            case 20: ++equal_exits; equal_llvm.entry(&state); break;
+            case 24: ++unequal_exits; unequal_llvm.entry(&state); break;
+            default: FAIL("unexpected LLVM graph exit");
+            }
+        }
+        const auto probe_events = env.events;
+        const auto probe_memory = env.modified_memory;
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
+        env.modified_memory = initial_memory;
+        env.code_mem_modified_by_guest = false;
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " initial ticks=" << initial.ticks);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(env.events == probe_events);
+        REQUIRE(env.modified_memory == probe_memory);
+        REQUIRE_FALSE(env.code_mem_modified_by_guest);
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
+    }
+    REQUIRE(equal_exits > 0);
+    REQUIRE(unequal_exits > 0);
+}
+
 TEST_CASE("A64: LLVM mixed-width arithmetic differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
