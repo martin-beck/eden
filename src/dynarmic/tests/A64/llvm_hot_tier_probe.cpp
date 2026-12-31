@@ -154,6 +154,8 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     case IR::Opcode::IsZero64:
     case IR::Opcode::IsZero32:
+    case IR::Opcode::ConditionalSelect32:
+    case IR::Opcode::ConditionalSelect64:
     case IR::Opcode::A64SetCheckBit:
         break;
     case IR::Opcode::GetNZCVFromOp: {
@@ -305,6 +307,39 @@ public:
                 auto* in_range = LLVMBuildICmp(builder, LLVMIntULT, extended,
                                                LLVMConstInt(type, width, 0), "shift_in_range");
                 return LLVMBuildSelect(builder, in_range, shifted, LLVMConstInt(type, 0, 0), "shift_result");
+            };
+            auto condition_for = [&](IR::Cond cond) -> LLVMValueRef {
+                auto* flags = LLVMBuildLoad2(builder, i64, nzcv_slot, "flags");
+                auto bit = [&](unsigned index) {
+                    return LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, flags, LLVMConstInt(i64, std::uint64_t{1} << index, 0), "flag"),
+                        LLVMConstInt(i64, 0, 0), "flag_set");
+                };
+                auto* n = bit(31);
+                auto* z = bit(30);
+                auto* c = bit(29);
+                auto* v = bit(28);
+                auto* not_z = LLVMBuildNot(builder, z, "not_z");
+                auto* same_sign = LLVMBuildICmp(builder, LLVMIntEQ, n, v, "same_sign");
+                switch (cond) {
+                case IR::Cond::EQ: return z;
+                case IR::Cond::NE: return not_z;
+                case IR::Cond::CS: return c;
+                case IR::Cond::CC: return LLVMBuildNot(builder, c, "not_c");
+                case IR::Cond::MI: return n;
+                case IR::Cond::PL: return LLVMBuildNot(builder, n, "not_n");
+                case IR::Cond::VS: return v;
+                case IR::Cond::VC: return LLVMBuildNot(builder, v, "not_v");
+                case IR::Cond::HI: return LLVMBuildAnd(builder, c, not_z, "hi");
+                case IR::Cond::LS: return LLVMBuildOr(builder, LLVMBuildNot(builder, c, "not_c"), z, "ls");
+                case IR::Cond::GE: return same_sign;
+                case IR::Cond::LT: return LLVMBuildNot(builder, same_sign, "lt");
+                case IR::Cond::GT: return LLVMBuildAnd(builder, not_z, same_sign, "gt");
+                case IR::Cond::LE: return LLVMBuildOr(builder, z, LLVMBuildNot(builder, same_sign, "lt"), "le");
+                case IR::Cond::AL:
+                case IR::Cond::NV: return LLVMConstInt(i1, 1, 0);
+                }
+                throw std::runtime_error{"unsupported condition"};
             };
             LLVMValueRef check_bit = nullptr;
             for (const auto& inst : block.instructions) {
@@ -483,6 +518,13 @@ public:
                                           LLVMConstInt(type, 0, 0), "is_zero");
                     break;
                 }
+                case IR::Opcode::ConditionalSelect32:
+                case IR::Opcode::ConditionalSelect64: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::ConditionalSelect32 ? i32 : i64;
+                    value = LLVMBuildSelect(builder, condition_for(inst.GetArg(0).GetCond()),
+                                            resolve(inst.GetArg(1), type), resolve(inst.GetArg(2), type), "conditional_select");
+                    break;
+                }
                 case IR::Opcode::GetNZCVFromOp: {
                     const auto* source = inst.GetArg(0).GetInstRecursive();
                     const auto type = source->GetOpcode() == IR::Opcode::Sub32 ? i32 : i64;
@@ -527,38 +569,7 @@ public:
                                           LLVMConstInt(i64, 0, 0), "after");
             LLVMBuildStore(builder, after, tick_slot);
             if (conditional) {
-                auto* flags = LLVMBuildLoad2(builder, i64, nzcv_slot, "flags");
-                auto bit = [&](unsigned shift) {
-                    return LLVMBuildICmp(builder, LLVMIntNE,
-                        LLVMBuildAnd(builder, flags, LLVMConstInt(i64, std::uint64_t{1} << shift, 0), "flag"),
-                        LLVMConstInt(i64, 0, 0), "flag_set");
-                };
-                auto* n = bit(31);
-                auto* z = bit(30);
-                auto* c = bit(29);
-                auto* v = bit(28);
-                auto* not_z = LLVMBuildNot(builder, z, "not_z");
-                auto* same_sign = LLVMBuildICmp(builder, LLVMIntEQ, n, v, "same_sign");
-                LLVMValueRef condition = nullptr;
-                switch (conditional->if_) {
-                case IR::Cond::EQ: condition = z; break;
-                case IR::Cond::NE: condition = not_z; break;
-                case IR::Cond::CS: condition = c; break;
-                case IR::Cond::CC: condition = LLVMBuildNot(builder, c, "not_c"); break;
-                case IR::Cond::MI: condition = n; break;
-                case IR::Cond::PL: condition = LLVMBuildNot(builder, n, "not_n"); break;
-                case IR::Cond::VS: condition = v; break;
-                case IR::Cond::VC: condition = LLVMBuildNot(builder, v, "not_v"); break;
-                case IR::Cond::HI: condition = LLVMBuildAnd(builder, c, not_z, "hi"); break;
-                case IR::Cond::LS: condition = LLVMBuildOr(builder, LLVMBuildNot(builder, c, "not_c"), z, "ls"); break;
-                case IR::Cond::GE: condition = same_sign; break;
-                case IR::Cond::LT: condition = LLVMBuildNot(builder, same_sign, "lt"); break;
-                case IR::Cond::GT: condition = LLVMBuildAnd(builder, not_z, same_sign, "gt"); break;
-                case IR::Cond::LE: condition = LLVMBuildOr(builder, z, LLVMBuildNot(builder, same_sign, "lt"), "le"); break;
-                case IR::Cond::AL:
-                case IR::Cond::NV: condition = LLVMConstInt(i1, 1, 0); break;
-                }
-                auto* next = LLVMBuildSelect(builder, condition,
+                auto* next = LLVMBuildSelect(builder, condition_for(conditional->if_),
                     LLVMConstInt(i64, A64::LocationDescriptor{then_exit->next}.PC(), 0),
                     LLVMConstInt(i64, A64::LocationDescriptor{else_exit->next}.PC(), 0), "next_pc");
                 LLVMBuildStore(builder, next, pc_slot);
@@ -785,6 +796,71 @@ TEST_CASE("A64: LLVM conditional comparison differential", "[a64][llvm-probe]") 
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM conditional select differential", "[a64][llvm-probe]") {
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7fffffff},
+        std::uint64_t{0x80000000}, std::uint64_t{0x7fffffffffffffff},
+        std::uint64_t{0x8000000000000000}, std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xc5e1ec7};
+    for (bool compare : {false, true}) {
+        for (std::uint32_t cond = 0; cond < 16; ++cond) {
+            A64TestEnv env;
+            A64::UserConfig config{};
+            std::vector<std::uint32_t> code;
+            if (compare) code.push_back(0xeb01001f); // cmp x0, x1
+            code.push_back(0x1a840062 | cond << 12); // csel w2, w3, w4, cond
+            code.push_back(0x9a8700c5 | cond << 12); // csel x5, x6, x7, cond
+            code.push_back(0x4a050048); // eor w8, w2, w5
+            code.push_back(0x8b0800aa); // add x10, x5, x8
+            code.push_back(compare ? 0x54000041 : 0xb5ffff89); // b.ne +8 / cbnz x9, start
+            auto block = MakeLoop(env, config, code);
+            INFO("compare=" << compare << " condition=" << cond);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            REQUIRE(block.CycleCount() == code.size());
+            std::set<IR::Opcode> operations;
+            for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+            REQUIRE(operations.contains(IR::Opcode::ConditionalSelect32));
+            REQUIRE(operations.contains(IR::Opcode::ConditionalSelect64));
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (int trial = 0; trial < 96; ++trial) {
+                ProbeState state{};
+                for (auto& reg : state.reg) reg = random();
+                if (trial < 49) {
+                    state.reg[0] = boundaries[trial / 7];
+                    state.reg[1] = boundaries[trial % 7];
+                }
+                state.reg[3] = trial % 2 ? std::numeric_limits<std::uint64_t>::max() : 0x80000000;
+                state.reg[4] = trial % 2 ? 0x100000000 : 0x7fffffff;
+                state.reg[6] = trial % 2 ? 0 : std::numeric_limits<std::uint64_t>::max();
+                state.reg[7] = trial % 2 ? 0x8000000000000000 : 1;
+                state.reg[9] = trial % 2;
+                state.nzcv = std::uint64_t{static_cast<unsigned>(trial) & 15} << 28;
+                state.ticks = block.CycleCount();
+                const auto initial = state;
+                probe.entry(&state);
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                    baseline.SetRegister(reg, initial.reg[reg]);
+                }
+                baseline.SetPC(0);
+                baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                env.ticks_left = initial.ticks;
+                baseline.Run();
+                INFO("trial=" << trial);
+                for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                    INFO("register=" << reg);
+                    REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+                }
+                REQUIRE(state.pc == baseline.GetPC());
+                REQUIRE(state.ticks == env.ticks_left);
+                REQUIRE(state.nzcv == baseline.GetPstate());
+            }
+        }
     }
 }
 
