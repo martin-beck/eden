@@ -1,7 +1,8 @@
 # Amberlith hot-tier feasibility (proposal)
 
-This is an experimental design, not an implemented LLVM backend. The existing Dynarmic
-x64 emitter remains the default. Do not enable a second tier for users until the
+This is an experimental design with a test-only LLVM integer-loop probe, not an
+integrated LLVM backend. The existing Dynarmic x64 emitter remains the default.
+Do not enable a second tier for users until the
 correctness and performance gates below pass on unprofiled builds.
 
 ## Evidence and limits
@@ -30,11 +31,13 @@ direct fastmem accesses are outside that metric. CPU-only mode does not exercise
 graphics pipelines. Windows CPU stack sampling was unavailable in this session
 because WPR could not enable the system profiling privilege.
 
-Compilation is less than 0.5% of the measured `jit_code` wall time. An LLVM tier
-cannot be justified as a way to make first-tier compilation faster. It is only
-worth a prototype if its *steady-state* generated code beats the current x64 code
-enough to repay an additional, likely more expensive compilation. Entry counts
-identify candidates but do not establish where host CPU cycles are spent.
+Compilation is less than 0.5% of the measured `jit_code` wall time. Dynarmic
+compiles at runtime, so its JIT compilation remains in an end-to-end runtime
+comparison. The proposed LLVM lifting, IR optimization and x86-64 compilation
+happen before the measured run and are excluded from that comparison. Also
+compare warmed execution of the two generated-code paths separately to isolate
+code quality. Entry counts identify candidates but do not establish where host
+CPU cycles are spent.
 
 The profiler now keys blocks by the full Dynarmic location descriptor, rather than
 PC alone, and reports nominal guest ticks, optimized IR operations and emitted
@@ -84,20 +87,76 @@ no normal-exit profile. Keep that failure separate from the CPU-tier decision.
    On this host, five samples of a two-instruction, one-million-iteration loop
    averaged 0.915 ms with linking and 8.40 ms without it. The benchmark checks
    its register result, but its short pure-compute loop is not a game workload.
-3. Use a standalone microbenchmark of the *same translated IR* to compare current
-   Xbyak emission with a candidate LLVM tier. Include the LLVM compile time and
-   resulting code size. Reject an unsupported or slower subset before connecting
-   it to the emulator's dispatcher.
+3. Use a standalone microbenchmark of the *same translated IR* to compare
+   precompiled LLVM x86-64 code with warmed Dynarmic Xbyak code. Add a first-use
+   Dynarmic run that includes runtime JIT compilation. Keep LLVM preprocessing
+   outside the measured interval; record its cost and code size separately as
+   operational data, not part of the runtime throughput comparison. Reject an
+   unsupported or slower subset before connecting it to the emulator's dispatcher.
+
+## Amberlith instruction census
+
+The opt-in test probe currently lowers optimized Dynarmic A64 IR for a small
+integer subset into LLVM IR and executes its x86-64 output. Five synthetic guest
+loops, including a 13-instruction mixed arithmetic/countdown kernel, mixed
+32/64-bit arithmetic, and 32/64-bit compare/conditional exits are checked
+against Dynarmic with randomized registers, NZCV, PC and tick budgets. A
+hidden test also reads the locally supplied NRO and compares one exact profiled
+four-instruction block over 400 cases with both exits. This does not
+establish correctness for the other Amberlith blocks or the full A64 instruction set.
+
+`node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC 1000`
+analyzes the recorded guest-work proxy. For the `p2/cpu-profile.json` run,
+the NRO SHA-256 is
+`223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba`
+and the profile SHA-256 is
+`2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5`.
+The recorded load base is `0x80171000`; this value must come from the run, not
+an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
+
+| Top 1,000 candidate blocks | Observation |
+| --- | ---: |
+| Matched profiled blocks in NRO text | 41,125 / 41,125 |
+| Selected share of total profiled `entries * guest_cycles` | 99.35% |
+| Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
+| Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
+| Separately validated at optimized-IR level against the actual NRO | 1 / 1,000 sampled |
+| Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
+
+These are not measured host CPU shares. The analyzer uses decoded operand forms
+to exclude vector instructions with overlapping integer mnemonics, but its
+candidate whitelist is still not an IR-level eligibility test. Profile descriptors
+may aggregate executions across code invalidation/recompilation, so a future
+manifest must also validate the exact code bytes. Do not treat 100% matching in
+this run as a general guarantee for other processes or load bases.
+
+The leading weighted mnemonics are `ldr` (12.48%), `add` (10.49%), `mov`
+(7.83%), `fcmpe` (6.95%), `cmp` (5.37%), `str` (4.34%), `fadd`
+(4.29%), `fmadd` (4.15%), `fmul` (3.54%), and `b.ne` (3.31%).
+The first differential increment covers flag-producing 32/64-bit `cmp`/`subs`,
+NZCV and conditional `b.ne` for the tested IR forms. The frequently entered four-instruction block at
+`0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
+guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
+through Eden or benchmarked end to end. Next prioritize integer `mov`, loads/stores and their fault
+semantics; substantial top-block coverage also requires FP/SIMD including
+compare, multiply-add and conditional select. The 49-instruction block at
+`0x801f4510` contributes 2.60% and mixes these families. Each extension must
+be admitted by IR-level differential tests and real block exit tests before
+claiming a top-1,000 block is fully precompiled.
 
 ## Proposed hybrid execution
 
-The guest A64 decoder and Dynarmic translator remain authoritative. After normal
-translation and IR optimization, retain an immutable snapshot of eligible hot
-blocks. The baseline x64 block starts immediately. A bounded background queue
-may lower a hot trace of linked blocks from Dynarmic IR to LLVM IR, optimize it,
-and compile x86-64 machine code through LLVM ORC. This is *not* recompilation of
-the whole NRO or a replacement for the GPU shader recompiler. A32 and unsupported
-A64 blocks stay on the baseline tier.
+The guest A64 decoder and Dynarmic translator remain authoritative. An offline
+profile selects candidate hot blocks for a title-specific manifest. Before guest
+execution, validate code identity and descriptor state, translate those blocks,
+lower eligible linked traces from Dynarmic IR to LLVM IR, optimize and compile
+x86-64 machine code. A manifest should identify code by content and a stable
+module-relative address, not the absolute guest PC that changes with load placement.
+Unknown, changed, A32 and unsupported A64 blocks stay on the baseline Dynarmic
+tier, which still compiles on first runtime use. This is *not* recompilation of
+the whole NRO or a replacement for the GPU shader recompiler. Pre-run preparation
+latency and storage are operational constraints, but are outside the stipulated
+runtime performance comparison.
 
 Start with arithmetic, comparisons, flag production, register moves, and
 `LinkBlock` / conditional exits. Reject memory, atomics, FP/SIMD, SVC, callbacks,
@@ -115,32 +174,23 @@ stores require the same access checks, fault recovery and invalidation semantics
 the initial pure-compute whitelist avoids that risk. A call back to the baseline
 dispatcher must always be possible.
 
-Promotion happens only at a JIT safe point, not by rewriting an executing linked
-branch. With tiering enabled, every baseline block gets a stable entry stub keyed
-by its full location descriptor; the dispatcher, all inbound linked patches, RSB
-entries and fast-dispatch entries must target that stub rather than the baseline
-body. Its atomic target selects baseline or optimized code. A test must prove that
-a linked loop actually enters the optimized target, not merely that the new code
-exists. Cache clear, code writes and range invalidation first revoke the optimized
-target and clear affected linked/RSB/fast-dispatch references. Generation checks
-and quiescence protect in-flight callers and stub lifetime; freeing an ORC resource
-tracker is deferred until no thread can execute its code. Measure the stub's cost
-even before promotion. Bound the queue, code cache and per-title compile budget.
+Install precompiled entries before guest execution, without live promotion. The
+dispatcher, all inbound linked patches, RSB entries and fast-dispatch entries must
+reach the selected code for each full location descriptor. A test must prove that
+a linked loop actually enters the LLVM target, not merely that the new code exists.
+Cache clear, code writes and range invalidation revoke affected LLVM targets and
+linked/RSB/fast-dispatch references. Generation checks and quiescence protect
+in-flight callers and code lifetime; free an ORC resource tracker only after no
+thread can execute its code. An invalidated or unrecognized target falls back to
+Dynarmic. Measure any entry-routing overhead in the execution-only comparison.
 Disabled tiering must have no per-block hot-path work or new LLVM runtime dependency.
 
-Promotion should use a break-even estimate, not a fixed raw hit threshold:
-
-`remaining_entries * measured_net_saved_ns_per_entry > compile_ns + fixed_install_ns`
-
-Measure `measured_net_saved_ns_per_entry` by comparing the tiered run against the
-baseline with tiering off; it already includes any entry-stub overhead. A zero
-or negative net saving forbids promotion.
-
-Measure the left side in unprofiled A/B experiments, then update the estimate
-conservatively. The existing counter's 56.9 billion entries and 1.66 s total
-baseline compilation show why even a nanosecond per frequent entry could matter,
-but provide no evidence that LLVM can save it. A single-block LLVM lowering may
-lose to Xbyak; cross-block state retention is the hypothesis to test.
+In paired, unprofiled end-to-end runs, the baseline includes its runtime JIT
+compilation and the LLVM path starts with its candidate code already prepared.
+Report warmed generated-code execution separately. The existing 56.9 billion
+entries and 1.66 s total Dynarmic compilation do not demonstrate that LLVM will
+win. A single-block LLVM lowering may lose to Xbyak; cross-block state retention
+is the hypothesis to test.
 
 ## Validation gates
 
@@ -149,10 +199,10 @@ lose to Xbyak; cross-block state retention is the hypothesis to test.
 | IR semantics | Differential baseline/LLVM state after every exit for randomized integer, carry/overflow, shifts, branches, PC and NZCV cases; compare cycle accounting. |
 | State boundaries | Single-step, FPCR descriptor changes, halt and interrupt requests, callback ordering, SVC and exception side exits match baseline. |
 | Memory expansion | Before admitting memory ops, test fastmem and fallback reads/writes, alignment and page faults, exclusives, watchpoints and code writes against baseline. |
-| Promotion / invalidation | Prove dispatcher, direct linked branch, RSB and fast-dispatch each enter the promoted target. Revoke a promoted loop, invalidate its range and recompile; clear/evict cache; stress concurrent invalidation and teardown without jumping to freed code. |
-| Unsupported IR | Every rejected opcode and A32 guest reliably remains on baseline; no LLVM result is installed after cancellation or compilation failure. |
+| Selection / invalidation | Prove dispatcher, direct linked branch, RSB and fast-dispatch each enter a precompiled target. Invalidate its range and fall back; clear/evict cache; stress concurrent invalidation and teardown without jumping to freed code. |
+| Unsupported IR | Every rejected opcode and A32 guest reliably remains on baseline; stale or mismatched manifests never install LLVM code. |
 | Integration | Amberlith CPU result stays 948/6/1/0 with identical case outcomes; run graphics separately and investigate existing failures, rather than counting them as tier regressions. |
-| Performance | Three or more unprofiled paired cold/warm runs on the same host/settings, report per-case medians, dispersion, host CPU and frame pacing. Include LLVM compile latency, queue depth, peak code memory and eligible dynamic share. |
+| Performance | Three or more unprofiled paired runs on the same host/settings: LLVM code prepared before timing; Dynarmic first-use runtime compilation included. Also report warmed execution-only throughput, per-case medians, dispersion, host CPU, frame pacing, peak code memory and eligible dynamic share. Report LLVM preparation latency separately. |
 
 Only proceed to an opt-in emulator integration if the isolated tier has correct
 exits, covers a meaningful portion of actual work, and improves the relevant

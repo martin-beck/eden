@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -305,7 +306,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const u32 instruction = strtol(hex_instruction, nullptr, 16);
+    u32 instruction{};
+    const auto [end, error] = std::from_chars(hex_instruction, hex_instruction + strlen(hex_instruction),
+                                              instruction, 16);
+    if (error != std::errc{} || *end != '\0') {
+        std::print("Invalid 32-bit hex instruction: {}\n", argv[2]);
+        return 1;
+    }
     if (strcmp(argv[1], "a32") == 0) {
         PrintA32Instruction(instruction);
     } else if (strcmp(argv[1], "a64") == 0) {
