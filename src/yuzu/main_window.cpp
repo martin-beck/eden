@@ -947,18 +947,22 @@ MainWindow::MainWindow(bool has_broken_vulkan, const QString &message, const QSt
         }
 
         if (!lp.filepath.empty()) {
-            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters());
+            BootGame(QString::fromStdString(lp.filepath), ApplicationAppletParameters(),
+                     StartGameType::Normal, !lp.keep_open);
         } else if (lp.launch_setup) {
-            LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt);
+            LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::Starter), std::nullopt,
+                                 !lp.keep_open);
         } else if (lp.launch_qlaunch) {
-            LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt);
+            LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt,
+                                 !lp.keep_open);
         } else if (lp.launch_hlaunch) {
             std::filesystem::path const sd_dir =
                 Common::FS::GetEdenPathString(Common::FS::EdenPath::SDMCDir);
             auto const hbl_path = (sd_dir / "atmosphere" / "hbl.nsp").string();
             BootGame(
                 QString::fromStdString(hbl_path),
-                LibraryAppletParameters(0x010000000000100Dull, Service::AM::AppletId::QLaunch));
+                LibraryAppletParameters(0x010000000000100Dull, Service::AM::AppletId::QLaunch),
+                StartGameType::Normal, !lp.keep_open);
         }
     }
 }
@@ -7896,7 +7900,9 @@ bool MainWindow::SelectAndSetCurrentUser(
 }
 
 void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletParameters params,
-                          StartGameType type) {
+                          StartGameType type, bool close_after_stop) {
+    exit_on_stop = close_after_stop;
+    exit_after_stop = false;
     LOG_INFO(Frontend, "Eden starting...");
 
     if (params.program_id == 0 ||
@@ -8181,6 +8187,9 @@ void MainWindow::OnEmulationStopped() {
     Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
+    if (exit_after_stop) {
+        QTimer::singleShot(0, this, [this] { close(); });
+    }
 }
 
 void MainWindow::ShutdownGame() {
@@ -8999,7 +9008,7 @@ void MainWindow::OnRestartGame() {
         // Make a copy since ShutdownGame edits game_path
         const auto current_game = QString(current_game_path);
         ShutdownGame();
-        BootGame(current_game, ApplicationAppletParameters());
+        BootGame(current_game, ApplicationAppletParameters(), StartGameType::Normal, exit_on_stop);
     }
 }
 
@@ -9023,6 +9032,7 @@ void MainWindow::OnPauseContinueGame() {
 
 void MainWindow::OnStopGame() {
     if (ConfirmShutdownGame()) {
+        exit_after_stop = exit_on_stop;
         play_time_manager->Stop();
         // Update game list to show new play time
         game_list->PopulateAsync(UISettings::values.game_dirs);
@@ -9094,10 +9104,11 @@ void MainWindow::OnExecuteProgram(std::size_t program_index) {
 
     LOG_DEBUG(Frontend, "ExecuteProgram booting from path: {}", filename.toStdString());
 
-    BootGame(filename, params);
+    BootGame(filename, params, StartGameType::Normal, exit_on_stop);
 }
 
 void MainWindow::OnExit() {
+    exit_after_stop = exit_on_stop;
     ShutdownGame();
 }
 
@@ -9948,7 +9959,8 @@ void MainWindow::OnGameListRefresh() {
 }
 
 void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
-                                      std::optional<Service::NFP::CabinetMode> cabinet_mode) {
+                                      std::optional<Service::NFP::CabinetMode> cabinet_mode,
+                                      bool close_after_stop) {
     auto const program_id = Service::AM::AppletProgramId(raw_program_id);
     auto result = FirmwareManager::VerifyFirmware(*QtCommon::system.get());
     using namespace QtCommon::StringLookup;
@@ -10022,7 +10034,8 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
             // ?
             auto const filename = QString::fromStdString((applet_nca->GetFullPath()));
             UISettings::values.roms_path = QFileInfo(filename).path().toStdString();
-            BootGame(filename, LibraryAppletParameters(u64(program_id), applet_id));
+            BootGame(filename, LibraryAppletParameters(u64(program_id), applet_id),
+                     StartGameType::Normal, close_after_stop);
         } else {
             QMessageBox::warning(this, tr("Unknown applet"),
                                  tr("Applet doesn't map to a known value."));
