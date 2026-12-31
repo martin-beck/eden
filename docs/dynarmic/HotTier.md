@@ -97,7 +97,7 @@ no normal-exit profile. Keep that failure separate from the CPU-tier decision.
 ## Amberlith instruction census
 
 The opt-in test probe currently lowers optimized Dynarmic A64 IR for an integer
-subset, A64 SP state and normal callback-backed 8/32/64-bit reads and writes
+subset, A64 SP state and normal/vector callback-backed 8/32/64-bit reads and writes
 into LLVM IR and executes its x86-64 output. Five synthetic guest
 loops, including a 13-instruction mixed arithmetic/countdown kernel, mixed
 32/64-bit arithmetic, and 32/64-bit compare/conditional exits are checked
@@ -149,6 +149,16 @@ A synthetic mixed-width write/read test compares byte, word and doubleword
 values, callback order, resulting sparse memory and a code-range modification
 flag. It rejects ordered writes. This does not test cache invalidation,
 fault recovery, watchpoints or the emulator fastmem path.
+A mixed scalar/SIMD load-store test compares D/S/B and X/byte memory access in
+one block across 240 randomized states, including overlapping, unaligned,
+wrapping and code-region addresses. It checks all vector and general registers,
+FPSR, flags, PC, ticks, callback ordering, sparse bytes and the code-write
+flag against Dynarmic. It also checks byte-lane extraction for the SIMD byte
+store and byte-to-long zero-extension for the load. A separate A64 byte-lane
+test compares insertion/extraction at indices 7, 8 and 15, including preservation
+of all other bytes. Only `NORMAL` and `VEC` 8/32/64-bit access types are
+eligible; `VECSTREAM`, ordered, atomic and 128-bit accesses remain excluded.
+The callback test is not a fastmem, fault or invalidation test.
 A three-block synthetic graph precompiles each eligible block, dispatches by
 the materialized guest PC and compares the entire repeated run against one
 continuous Dynarmic run over 240 seeded cases. The graph alternates a memory
@@ -214,8 +224,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 517 / 1,000 |
-| Share of full-profile guest-work proxy for those 517 blocks | 26.299% |
+| Eligible and isolated differential-tested at optimized-IR level | 585 / 1,000 |
+| Share of full-profile guest-work proxy for those 585 blocks | 42.938% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -229,9 +239,9 @@ selected span length and code word: zero mismatches in this recorded run. Do
 not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
-leading blockers are `ZeroExtendLongToQuad` (68.76%), `SetQ` (68.15%),
-`VectorGetElement64` (66.47%), `GetQ` (60.55%), `ReadMemory64` (49.91%) and
-`FPCompare64` (45.62%). These are co-occurring blockers in whole blocks, not
+leading remaining blockers are `FPAdd64` (31.54%), `FPMul64` (31.46%),
+`FPMulAdd64` (31.06%), `FPSub64` (13.51%) and `FPSingleToDouble` (9.87%).
+These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 
 The leading weighted mnemonics are `ldr` (12.48%), `add` (10.49%), `mov`
@@ -242,8 +252,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 517 isolated
-differential blocks represent 26.299%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 585 isolated
+differential blocks represent 42.938%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -251,9 +261,10 @@ unlocked 40 more; logical shifts and immediate 32-bit rotate unlocked 22;
 W/X conditional select unlocked 15; immediate bit tests and non-looping
 check-bit exits unlocked 70; direct links and bounded indirect dispatch
 unlocked another 82; arithmetic/logical flag production unlocked nine; Q/D
-register transfer and lane operations unlocked 41; FP comparison unlocked 49.
-The leading remaining two-op near misses are return-stack hints plus dispatch
-exits (1.69%) and PC state plus dispatch exits (1.33%). Next prioritize
+register transfer and lane operations unlocked 41; FP comparison unlocked 49;
+callback-backed vector memory unlocked 68 more.
+The leading remaining near misses are FP add/subtract pairs (3.22%) and
+FP add (2.76%). Next prioritize
 loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
 compare, multiply-add and conditional select. The 49-instruction block at
