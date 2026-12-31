@@ -1631,7 +1631,9 @@ static void EmitFPToFixed(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
         // cvttsd2si truncates during operation so rounding (and thus SSE4.1) not required
         const bool truncating = rounding_mode == FP::RoundingMode::TowardsZero;
 
-        if (round_imm && (truncating || code.HasHostFeature(HostFeature::SSE41))) {
+        const bool unsigned_word_double = fsize == 64 && unsigned_ && isize == 32;
+        if (round_imm && (truncating || code.HasHostFeature(HostFeature::SSE41)) &&
+            (!unsigned_word_double || (truncating && fbits == 0))) {
             const Xbyak::Xmm src = ctx.reg_alloc.UseScratchXmm(code, args[0]);
             const Xbyak::Reg64 result = ctx.reg_alloc.ScratchGpr(code).cvt64();
 
@@ -1710,6 +1712,33 @@ static void EmitFPToFixed(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
                     // maxsd not required as cvttsd2si results in 0x8000'0000 when out of range
                     code.cvttsd2si(result.cvt32(), src);  // 32 bit gpr
                 } else {
+                    const Xbyak::Reg64 bits = ctx.reg_alloc.ScratchGpr(code).cvt64();
+                    Xbyak::Label inexact, done;
+                    code.movq(bits, src);
+                    if (ctx.FPCR().FZ()) {
+                        const Xbyak::Reg64 magnitude = ctx.reg_alloc.ScratchGpr(code).cvt64();
+                        Xbyak::Label not_denormal;
+                        code.mov(magnitude, bits);
+                        code.and_(magnitude, code.Const(qword, f64_non_sign_mask));
+                        code.test(magnitude, magnitude);
+                        code.jz(not_denormal);
+                        code.cmp(magnitude, code.Const(qword, f64_smallest_normal));
+                        code.jae(not_denormal);
+                        code.or_(dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_fpsr_exc], 0x80);
+                        code.jmp(done);
+                        code.L(not_denormal);
+                    }
+                    code.cmp(bits, code.Const(qword, f64_max_u32));
+                    code.jbe(done);
+                    code.cmp(bits, code.Const(qword, 0x41f0000000000000ULL)); // 2^32
+                    code.jb(inexact);
+                    code.cmp(bits, code.Const(qword, f64_negative_zero));
+                    code.je(done);
+                    code.or_(dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_fpsr_exc], 1);
+                    code.jmp(done);
+                    code.L(inexact);
+                    code.or_(dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_fpsr_exc], 0x10);
+                    code.L(done);
                     code.pxor(xmm0, xmm0);
                     code.maxsd(src, xmm0);  // results in a zero if src is NaN
                     code.minsd(src, code.Const(xword, f64_max_u32));
