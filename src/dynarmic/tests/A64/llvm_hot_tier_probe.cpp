@@ -35,6 +35,7 @@
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/ir/acc_type.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/cond.h"
 #include "dynarmic/ir/microinstruction.h"
@@ -51,10 +52,27 @@ struct ProbeState {
     std::uint64_t pc{};
     std::uint64_t ticks{};
     std::uint64_t nzcv{};
+    void* memory_context{};
+    std::uint64_t (*read_memory)(void*, std::uint64_t, std::uint64_t){};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, nzcv) == 33 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, memory_context) == 34 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, read_memory) == 35 * sizeof(std::uint64_t));
+
+struct RecordingA64TestEnv : A64TestEnv {
+    std::vector<std::pair<std::uint64_t, std::size_t>> reads;
+
+    std::uint64_t MemoryRead(std::uint64_t vaddr, std::size_t size) override {
+        reads.emplace_back(vaddr, size);
+        return A64TestEnv::MemoryRead(vaddr, size);
+    }
+};
+
+std::uint64_t ProbeMemoryRead(void* context, std::uint64_t address, std::uint64_t size) {
+    return static_cast<RecordingA64TestEnv*>(context)->MemoryRead(address, static_cast<std::size_t>(size));
+}
 
 void CheckLLVM(LLVMErrorRef error) {
     if (!error) {
@@ -115,7 +133,13 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     }
     case IR::Opcode::A64SetNZCV:
+    case IR::Opcode::ZeroExtendByteToWord:
+    case IR::Opcode::ZeroExtendWordToLong:
         break;
+    case IR::Opcode::A64ReadMemory8:
+    case IR::Opcode::A64ReadMemory32:
+    case IR::Opcode::A64ReadMemory64:
+        return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL;
     default:
         return false;
     }
@@ -195,8 +219,10 @@ public:
             LLVMSetDataLayout(module, LLVMOrcLLJITGetDataLayoutStr(jit));
             const auto i64 = LLVMInt64TypeInContext(ctx);
             const auto i32 = LLVMInt32TypeInContext(ctx);
+            const auto i8 = LLVMInt8TypeInContext(ctx);
             const auto i1 = LLVMInt1TypeInContext(ctx);
-            LLVMTypeRef params[] = {LLVMPointerTypeInContext(ctx, 0)};
+            const auto pointer = LLVMPointerTypeInContext(ctx, 0);
+            LLVMTypeRef params[] = {pointer};
             auto* signature = LLVMFunctionType(LLVMVoidTypeInContext(ctx), params, 1, 0);
             auto* function = LLVMAddFunction(module, "a64_integer_loop", signature);
             auto* state = LLVMGetParam(function, 0);
@@ -238,6 +264,29 @@ public:
                     value = LLVMBuildTrunc(builder, LLVMBuildLoad2(builder, i64, address, "get_x"), i32, "get_w");
                     break;
                 }
+                case IR::Opcode::A64ReadMemory8:
+                case IR::Opcode::A64ReadMemory32:
+                case IR::Opcode::A64ReadMemory64: {
+                    LLVMTypeRef read_params[] = {pointer, i64, i64};
+                    auto* read_type = LLVMFunctionType(i64, read_params, 3, 0);
+                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(35), "read_callback");
+                    LLVMValueRef args[] = {
+                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                        resolve(inst.GetArg(1), i64),
+                        LLVMConstInt(i64, inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? 1 :
+                                              inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? 4 : 8, 0),
+                    };
+                    auto* result = LLVMBuildCall2(builder, read_type, callback, args, 3, "read_memory");
+                    value = inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? LLVMBuildTrunc(builder, result, i8, "byte") :
+                            inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? LLVMBuildTrunc(builder, result, i32, "word") : result;
+                    break;
+                }
+                case IR::Opcode::ZeroExtendByteToWord:
+                    value = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i8), i32, "byte_to_word");
+                    break;
+                case IR::Opcode::ZeroExtendWordToLong:
+                    value = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i32), i64, "word_to_long");
+                    break;
                 case IR::Opcode::Add64: {
                     auto* lhs = resolve(inst.GetArg(0), i64);
                     auto* rhs = resolve(inst.GetArg(1), i64);
@@ -571,7 +620,7 @@ TEST_CASE("A64: LLVM integer loop differential", "[a64][llvm-probe]") {
     }
 
     A64TestEnv unsupported_env;
-    unsupported_env.code_mem = {0xf9400020, 0x14000000}; // ldr x0, [x1]; b .
+    unsupported_env.code_mem = {0xf9000020, 0x14000000}; // str x0, [x1]; b .
     A64::UserConfig unsupported_config{};
     unsupported_config.callbacks = &unsupported_env;
     const A64::LocationDescriptor location{0, {}};
@@ -670,6 +719,78 @@ TEST_CASE("A64: LLVM mixed-width arithmetic differential", "[a64][llvm-probe]") 
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM mixed-width memory read differential", "[a64][llvm-probe]") {
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x39400020, // ldrb w0, [x1]
+        0xb9400062, // ldr w2, [x3]
+        0xf94000a4, // ldr x4, [x5]
+        0xb5ffffa6, // cbnz x6, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    auto first_read = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64ReadMemory8;
+    });
+    REQUIRE(first_read != block.instructions.end());
+    REQUIRE(first_read->GetArg(2).GetAccType() == IR::AccType::NORMAL);
+    first_read->SetArg(2, IR::Value{IR::AccType::ORDERED});
+    REQUIRE_FALSE(SupportedOperations(block));
+    first_read->SetArg(2, IR::Value{IR::AccType::NORMAL});
+    REQUIRE(SupportedOperations(block));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    for (std::uint64_t i = 0; i < 128; ++i) {
+        env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 37 + 11);
+    }
+    const std::array addresses{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x1000},
+        std::uint64_t{0x1001}, std::uint64_t{0x1078},
+        std::numeric_limits<std::uint64_t>::max() - 3,
+    };
+    std::mt19937_64 random{0xa4b114};
+    for (int trial = 0; trial < 120; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.reg[1] = addresses[trial % addresses.size()];
+        state.reg[3] = addresses[(trial / 2) % addresses.size()];
+        state.reg[5] = addresses[(trial / 3) % addresses.size()];
+        state.reg[6] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        const auto initial = state;
+        probe.entry(&state);
+        const auto probe_reads = env.reads;
+        env.reads.clear();
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(env.reads == probe_reads);
+        for (std::size_t size : {1, 4, 8}) {
+            REQUIRE(std::any_of(probe_reads.begin(), probe_reads.end(), [size](const auto& read) {
+                return read.second == size;
+            }));
+        }
+        env.reads.clear();
     }
 }
 
@@ -1067,13 +1188,17 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     std::size_t eligible_count = 0;
     std::size_t span_mismatches = 0;
     std::map<std::string, std::uint64_t> blockers;
+    std::map<std::string, std::pair<std::size_t, std::uint64_t>> near_misses;
     std::vector<std::uint64_t> eligible_pcs;
     std::mt19937_64 random{0xa4b113};
     for (std::size_t index = 0; index < 1000; ++index) {
         const auto& candidate = candidates[index];
         selected_work += candidate.weight;
-        A64TestEnv env;
+        RecordingA64TestEnv env;
         env.code_mem_start_address = candidate.pc;
+        for (std::uint64_t i = 0; i < 128; ++i) {
+            env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 37 + 11);
+        }
         const auto offset = static_cast<std::size_t>(candidate.pc - load_base);
         for (std::size_t i = 0; i < candidate.cycles; ++i) {
             env.code_mem.push_back(word(offset + i * 4));
@@ -1107,13 +1232,23 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             for (int trial = 0; trial < 24; ++trial) {
                 ProbeState state{};
                 for (auto& reg : state.reg) reg = random();
-                state.reg[trial % state.reg.size()] = trial % 3 == 0 ? 0 :
-                    trial % 3 == 1 ? std::numeric_limits<std::uint64_t>::max() : 1;
+                if (trial % 3 == 0) {
+                    for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                        state.reg[reg] = 0x1000 + (trial + reg * 3) % 96;
+                    }
+                } else {
+                    state.reg[trial % state.reg.size()] = trial % 3 == 1 ? 0 :
+                        std::numeric_limits<std::uint64_t>::max();
+                }
                 state.pc = candidate.pc;
                 state.ticks = block.CycleCount();
                 state.nzcv = random() & 0xf0000000;
+                state.memory_context = &env;
+                state.read_memory = ProbeMemoryRead;
                 const auto initial = state;
                 probe.entry(&state);
+                const auto probe_reads = env.reads;
+                env.reads.clear();
                 for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
                     baseline.SetRegister(reg, initial.reg[reg]);
                 }
@@ -1129,6 +1264,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 REQUIRE(state.pc == baseline.GetPC());
                 REQUIRE(state.ticks == env.ticks_left);
                 REQUIRE(state.nzcv == baseline.GetPstate());
+                REQUIRE(env.reads == probe_reads);
+                env.reads.clear();
             }
             ++eligible_count;
             eligible_work += candidate.weight;
@@ -1136,6 +1273,16 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         } else {
             for (const auto& name : missing)
                 blockers[name] += candidate.weight;
+            if (missing.size() <= 2) {
+                std::string group;
+                for (const auto& name : missing) {
+                    if (!group.empty()) group += " + ";
+                    group += name;
+                }
+                auto& [count, weight] = near_misses[group];
+                ++count;
+                weight += candidate.weight;
+            }
         }
     }
     std::vector<std::pair<std::string, std::uint64_t>> ordered{blockers.begin(), blockers.end()};
@@ -1150,6 +1297,15 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     for (std::size_t i = 0; i < std::min<std::size_t>(20, ordered.size()); ++i) {
         std::cout << "  blocker " << ordered[i].first << ": " << percent(ordered[i].second)
                   << "% of full guest-work proxy\n";
+    }
+    std::vector<std::pair<std::string, std::pair<std::size_t, std::uint64_t>>> near_ordered{
+        near_misses.begin(), near_misses.end()};
+    std::sort(near_ordered.begin(), near_ordered.end(), [](const auto& a, const auto& b) {
+        return a.second.second != b.second.second ? a.second.second > b.second.second : a.first < b.first;
+    });
+    for (std::size_t i = 0; i < std::min<std::size_t>(12, near_ordered.size()); ++i) {
+        std::cout << "  near miss " << near_ordered[i].first << ": " << near_ordered[i].second.first
+                  << " blocks, " << percent(near_ordered[i].second.second) << "% of full guest-work proxy\n";
     }
     std::cout << "  first eligible PCs:";
     for (std::size_t i = 0; i < std::min<std::size_t>(12, eligible_pcs.size()); ++i)
