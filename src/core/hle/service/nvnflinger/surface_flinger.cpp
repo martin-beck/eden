@@ -15,16 +15,23 @@
 #include "core/hle/service/nvnflinger/buffer_queue_consumer.h"
 #include "core/hle/service/nvnflinger/buffer_queue_core.h"
 #include "core/hle/service/nvnflinger/buffer_queue_producer.h"
+#include "core/hle/service/nvnflinger/buffer_item_consumer.h"
 
 namespace Service::Nvnflinger {
 
 SurfaceFlinger::SurfaceFlinger(Core::System& system, HosBinderDriverServer& server)
-    : m_system(system), m_server(server), m_context(m_system, "SurfaceFlinger") {
+    : m_system(system), m_server(server), m_context(m_system, "SurfaceFlinger"),
+      m_buffer_release_state(std::make_shared<BufferReleaseState>()) {
+    m_buffer_release_state->owner = this;
     nvdrv = m_system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv:s", true)->GetModule();
     disp_fd = nvdrv->Open("/dev/nvdisp_disp0", {});
 }
 
 SurfaceFlinger::~SurfaceFlinger() {
+    {
+        std::scoped_lock lock{m_buffer_release_state->mutex};
+        m_buffer_release_state->owner = nullptr;
+    }
     nvdrv->Close(disp_fd);
 }
 
@@ -38,6 +45,7 @@ void SurfaceFlinger::RemoveDisplay(u64 display_id) {
 
 bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_speed_scale,
                                     u64 display_id) {
+    std::scoped_lock lock{m_composer_mutex};
     auto* const display = this->FindDisplay(display_id);
     if (!display || !display->stack.HasLayers()) {
         return false;
@@ -49,6 +57,24 @@ bool SurfaceFlinger::ComposeDisplay(s32* out_swap_interval, f32* out_compose_spe
     return true;
 }
 
+void SurfaceFlinger::OnBuffersReleased(s32 consumer_binder_id,
+                                       const android::BufferItemConsumer& consumer) {
+    std::scoped_lock lock{m_composer_mutex};
+    if (auto nvdisp = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)) {
+        nvdisp->WaitForComposite();
+    }
+    m_composer.DropRetiredBuffer(consumer_binder_id, consumer);
+}
+
+std::function<void()> SurfaceFlinger::OnProducerDisconnected(
+    const android::BufferItemConsumer& consumer) {
+    std::scoped_lock lock{m_composer_mutex};
+    if (auto nvdisp = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)) {
+        return nvdisp->CancelCompositesForConsumer(&consumer);
+    }
+    return {};
+}
+
 void SurfaceFlinger::CreateLayer(s32 consumer_binder_id) {
     auto binder = std::static_pointer_cast<android::BufferQueueConsumer>(
         m_server.TryGetBinder(consumer_binder_id));
@@ -57,15 +83,54 @@ void SurfaceFlinger::CreateLayer(s32 consumer_binder_id) {
     }
 
     auto buffer_item_consumer = std::make_shared<android::BufferItemConsumer>(std::move(binder));
+    std::weak_ptr<android::BufferItemConsumer> weak_consumer = buffer_item_consumer;
+    std::weak_ptr<BufferReleaseState> weak_state = m_buffer_release_state;
+    buffer_item_consumer->SetBuffersReleasedCallback(
+        [weak_state, weak_consumer, consumer_binder_id] {
+            const auto state = weak_state.lock();
+            const auto consumer = weak_consumer.lock();
+            if (!state || !consumer) {
+                return;
+            }
+            std::scoped_lock lock{state->mutex};
+            if (state->owner) {
+                state->owner->OnBuffersReleased(consumer_binder_id, *consumer);
+            }
+        });
+    buffer_item_consumer->SetProducerDisconnectedCallback([weak_state, weak_consumer] {
+        const auto state = weak_state.lock();
+        const auto consumer = weak_consumer.lock();
+        if (!state || !consumer) {
+            return;
+        }
+        std::function<void()> wait;
+        {
+            std::scoped_lock lock{state->mutex};
+            if (state->owner) {
+                wait = state->owner->OnProducerDisconnected(*consumer);
+            }
+        }
+        if (wait) {
+            wait();
+        }
+    });
     buffer_item_consumer->Connect(false);
 
     m_layers.layers.emplace_back(
         std::make_shared<Layer>(std::move(buffer_item_consumer), consumer_binder_id));
 }
 
-void SurfaceFlinger::DestroyLayer(s32 consumer_binder_id) {
+std::function<void()> SurfaceFlinger::DestroyLayer(s32 consumer_binder_id) {
+    std::scoped_lock lock{m_composer_mutex};
+    std::function<void()> wait;
+    if (const auto layer = FindLayer(consumer_binder_id)) {
+        if (auto nvdisp = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)) {
+            wait = nvdisp->CancelCompositesForConsumer(layer->buffer_item_consumer.get());
+        }
+    }
     std::erase_if(m_layers.layers,
                   [&](auto& layer) { return layer->consumer_id == consumer_binder_id; });
+    return wait;
 }
 
 void SurfaceFlinger::AddLayerToDisplayStack(u64 display_id, s32 consumer_binder_id) {
@@ -79,15 +144,24 @@ void SurfaceFlinger::AddLayerToDisplayStack(u64 display_id, s32 consumer_binder_
     display->stack.layers.emplace_back(std::move(layer));
 }
 
-void SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id, s32 consumer_binder_id) {
+std::function<void()> SurfaceFlinger::RemoveLayerFromDisplayStack(u64 display_id,
+                                                                   s32 consumer_binder_id) {
+    std::scoped_lock lock{m_composer_mutex};
     auto* const display = this->FindDisplay(display_id);
     if (!display) {
-        return;
+        return {};
     }
 
     m_composer.RemoveLayerLocked(*display, consumer_binder_id);
+    std::function<void()> wait;
+    if (const auto layer = display->stack.FindLayer(consumer_binder_id)) {
+        if (auto nvdisp = nvdrv->GetDevice<Nvidia::Devices::nvdisp_disp0>(disp_fd)) {
+            wait = nvdisp->CancelCompositesForConsumer(layer->buffer_item_consumer.get());
+        }
+    }
     std::erase_if(display->stack.layers,
                   [&](auto& layer) { return layer->consumer_id == consumer_binder_id; });
+    return wait;
 }
 
 void SurfaceFlinger::SetLayerVisibility(s32 consumer_binder_id, bool visible) {

@@ -734,6 +734,7 @@ Status BufferQueueProducer::Disconnect(NativeWindowApi api) {
 
     if (listener) {
         listener->OnBuffersReleased();
+        listener->OnProducerDisconnected();
     }
 
     return status;

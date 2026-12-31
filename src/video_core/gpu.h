@@ -7,8 +7,11 @@
 #pragma once
 
 #include <memory>
+#include <functional>
+#include <vector>
 
 #include "video_core/cdma_pusher.h"
+#include "video_core/composite_buffer_owner.h"
 #include "video_core/framebuffer_config.h"
 #include "video_core/host.h"
 #include "video_core/rasterizer_download_area.h"
@@ -219,7 +222,10 @@ public:
     void RendererFrameEndNotify();
 
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
-                          std::vector<Service::Nvidia::NvFence>&& fences);
+                          std::vector<Service::Nvidia::NvFence>&& fences,
+                          std::vector<CompositeBufferOwner>&& buffer_owners);
+
+    std::function<void()> CancelCompositesForConsumer(const void* consumer);
 
     void WaitForComposite();
 

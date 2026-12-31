@@ -15,6 +15,10 @@ namespace Service::Nvidia::Devices {
 class nvdisp_disp0;
 }
 
+namespace Service::android {
+class BufferItemConsumer;
+}
+
 namespace Service::Nvnflinger {
 
 using ConsumerId = s32;
@@ -27,6 +31,7 @@ public:
     u32 ComposeLocked(f32* out_speed_scale, Display& display,
                       Nvidia::Devices::nvdisp_disp0& nvdisp);
     void RemoveLayerLocked(Display& display, ConsumerId consumer_id);
+    void DropRetiredBuffer(ConsumerId consumer_id, const android::BufferItemConsumer& consumer);
 
 private:
     u64 m_frame_number{0};
@@ -36,6 +41,7 @@ private:
 
     struct Framebuffer {
         android::BufferItem item{};
+        const android::BufferItemConsumer* consumer{};
         ReleaseFrameNumber release_frame_number{};
         u64 last_acquire_frame{0};
         bool is_acquired{false};

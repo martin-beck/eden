@@ -6,6 +6,8 @@
 
 #include <optional>
 #include <algorithm>
+#include <memory>
+#include <vector>
 
 #include <boost/container/small_vector.hpp>
 
@@ -14,6 +16,7 @@
 #include "core/hle/service/nvnflinger/buffer_item_consumer.h"
 #include "core/hle/service/nvnflinger/hardware_composer.h"
 #include "core/hle/service/nvnflinger/ui/graphic_buffer.h"
+#include "video_core/composite_buffer_owner.h"
 
 import common.nvnflinger;
 
@@ -55,6 +58,7 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 #else //TODO: debian stable
     std::vector<HwcLayer> composition_stack;
 #endif
+    std::vector<Tegra::CompositeBufferOwner> composite_buffers;
 
     // Set default speed limit to 100%.
     *out_speed_scale = 1.0f;
@@ -74,6 +78,15 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
 
     // Wait for the previous composite, bounding the number of in-flight composites.
     nvdisp.WaitForComposite();
+
+    for (const auto& layer : display.stack.layers) {
+        const auto it = m_framebuffers.find(layer->consumer_id);
+        if (it != m_framebuffers.end() &&
+            (it->second.consumer != layer->buffer_item_consumer.get() ||
+             !layer->buffer_item_consumer->IsTracking(it->second.item))) {
+            m_framebuffers.erase(it);
+        }
+    }
 
     // Determine the number of vsync periods to wait before composing again.
     std::optional<s32> swap_interval{};
@@ -118,6 +131,7 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
         const auto& igbp_buffer = *item.graphic_buffer;
 
         if (layer->visible) {
+            composite_buffers.push_back({item.graphic_buffer, layer->buffer_item_consumer.get()});
             composition_stack.emplace_back(HwcLayer{
                 .buffer_handle = igbp_buffer.BufferId(),
                 .offset = igbp_buffer.Offset(),
@@ -161,7 +175,7 @@ u32 HardwareComposer::ComposeLocked(f32* out_speed_scale, Display& display,
                          [&](const HwcLayer& l, const HwcLayer& r) { return l.z_index < r.z_index; });
 
         // Composite.
-        nvdisp.Composite(composition_stack);
+        nvdisp.Composite(composition_stack, std::move(composite_buffers));
     }
 
     // Advance by 1 frame (60 FPS compositing)
@@ -184,7 +198,8 @@ void HardwareComposer::ReleaseFramebuffersLocked(Display& display) {
         }
 
         const auto layer = display.stack.FindLayer(layer_id);
-        if (!layer) {
+        if (!layer || framebuffer.consumer != layer->buffer_item_consumer.get() ||
+            !layer->buffer_item_consumer->IsTracking(framebuffer.item)) {
             continue;
         }
 
@@ -206,12 +221,22 @@ void HardwareComposer::RemoveLayerLocked(Display& display, ConsumerId consumer_i
 
     // Try to release the buffer item.
     const auto layer = display.stack.FindLayer(consumer_id);
-    if (layer && it->second.is_acquired) {
+    if (layer && it->second.consumer == layer->buffer_item_consumer.get() &&
+        it->second.is_acquired && layer->buffer_item_consumer->IsTracking(it->second.item)) {
         layer->buffer_item_consumer->ReleaseBuffer(it->second.item, android::Fence::NoFence());
     }
 
     // Erase the slot.
     m_framebuffers.erase(it);
+}
+
+void HardwareComposer::DropRetiredBuffer(ConsumerId consumer_id,
+                                         const android::BufferItemConsumer& consumer) {
+    const auto it = m_framebuffers.find(consumer_id);
+    if (it != m_framebuffers.end() && it->second.consumer == &consumer &&
+        !consumer.IsTracking(it->second.item)) {
+        m_framebuffers.erase(it);
+    }
 }
 
 bool HardwareComposer::TryAcquireFramebufferLocked(Layer& layer, Framebuffer& framebuffer) {
@@ -226,6 +251,7 @@ bool HardwareComposer::TryAcquireFramebufferLocked(Layer& layer, Framebuffer& fr
     framebuffer.release_frame_number = m_frame_number + swap_interval;
     framebuffer.last_acquire_frame = m_frame_number;
     framebuffer.is_acquired = true;
+    framebuffer.consumer = layer.buffer_item_consumer.get();
 
     return true;
 }
