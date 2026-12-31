@@ -49,6 +49,7 @@ public:
     /// Emit host machine code for a basic block with intermediate representation `block`.
     /// @note block is modified.
     BlockDescriptor Emit(IR::Block& block) noexcept;
+    u64 ProfileSession() const { return profile_session; }
 
     void ClearCache() override;
 
@@ -133,6 +134,7 @@ public:
     const void* terminal_handler_fast_dispatch_hint = nullptr;
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
     A64::Jit* jit_interface = nullptr;
+    u64 profile_session = 0;
     void (*memory_read_128)() = nullptr;
     void (*memory_write_128)() = nullptr;
     void (*memory_exclusive_write_128)() = nullptr;

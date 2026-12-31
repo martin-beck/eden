@@ -11,6 +11,7 @@
 #include <boost/range/algorithm_ext/erase.hpp>
 
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "common/common_funcs.h"
 #include "common/logging.h"
 
@@ -59,6 +60,7 @@ bool SessionRequestManager::HasSessionRequestHandler(const HLERequestContext& co
 
 Result SessionRequestManager::CompleteSyncRequest(Kernel::KServerSession* server_session,
                                                   HLERequestContext& context) {
+    Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::HleIpc};
     Result result = ResultSuccess;
 
     // If the session has been converted to a domain, handle the domain request

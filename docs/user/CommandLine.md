@@ -16,6 +16,30 @@ There are two main applications, an SDL-based app (`eden-cli`) and a Qt based ap
 - `--null-render/-n`: Forces the usage of the "Null" render backend irrespective of settings.
 - `--filter/-x`: Sets the debug log filter irrespective of settings.
 - `--singlecore/-s`: Forces single-core regardless of settings.
+- `--profile-output/-P <path>`: Opt in to a JSON performance report written when Eden exits normally.
+
+## Performance profiles
+
+Run `eden -g <homebrew.nro> --profile-output <report.json>` to record a profile. The output
+directory must already exist. For a cold/warm comparison, use a fresh portable `user` folder and
+shader cache for the cold run, then repeat with the same folder and a different report path.
+Keep the game, settings, driver, and power state unchanged.
+
+The report's `metrics` contain call counts and accumulated host wall nanoseconds. `jit_compile`
+includes `jit_translate`, `jit_optimize`, and `jit_emit`; `jit_run` and `jit_code` include time in
+callbacks and compilation reached from generated code. Sums across threads can exceed elapsed
+process time and categories must not be added together. `memory_fallback` covers Dynarmic's slow
+memory callbacks, not direct fastmem accesses. `kernel_svc` and `hle_ipc` can overlap.
+`shader_translate` and `shader_spirv` cover Vulkan guest shader work; `shader_module_driver` and
+`pipeline_driver` time the corresponding host driver calls. `queue_submit` and `gpu_wait` time
+host calls/waits, not GPU execution. OpenGL and other renderers are not covered by the Vulkan metrics.
+
+`blocks` lists guest PCs with exact entry counts and compilation costs, sorted by entries;
+`jit_session` separates JIT instances (including cores and subsequent games). Counts indicate
+frequency, not time spent in a block. JIT block metrics are currently available on x86-64 only.
+Profile-only per-JIT block counters add overhead, especially on tight loops: use the profile to choose
+hot paths, and compare actual performance with profiling disabled. Reports are written only on
+normal exit; a process crash can leave an empty file.
 
 Only the Qt frontend supports the following arguments:
 

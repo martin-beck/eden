@@ -12,6 +12,7 @@
 
 #include <boost/icl/interval_set.hpp>
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/llvm_disassemble.h"
 #include <bit>
@@ -85,7 +86,10 @@ public:
             }
             return CodePtr((uintptr_t(GetCurrentBlock()) + 15) & ~uintptr_t(15));
         }();
-        const HaltReason hr = block_of_code.RunCode(&jit_state, current_code_ptr);
+        const HaltReason hr = [this, current_code_ptr] {
+            ::Common::PerformanceProfile::ScopedTimer code_timer{::Common::PerformanceProfile::Metric::JitCode};
+            return block_of_code.RunCode(&jit_state, current_code_ptr);
+        }();
         PerformRequestedCacheInvalidation(hr);
         is_executing = false;
         return hr;
@@ -95,7 +99,11 @@ public:
         ASSERT(!is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
         is_executing = true;
-        const HaltReason hr = block_of_code.StepCode(&jit_state, GetCurrentSingleStep());
+        const CodePtr step_ptr = GetCurrentSingleStep();
+        const HaltReason hr = [this, step_ptr] {
+            ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitCode};
+            return block_of_code.StepCode(&jit_state, step_ptr);
+        }();
         PerformRequestedCacheInvalidation(hr);
         is_executing = false;
         return hr;
@@ -257,12 +265,31 @@ private:
         // LocationDescriptor ctor() does important ops (like tflags) do not skip
         auto const arch_descriptor = A64::LocationDescriptor{descriptor};
         conf.callbacks->CompileBegin();
+        const bool profiling = ::Common::PerformanceProfile::Enabled();
+        const auto compile_start = profiling ? std::chrono::steady_clock::now()
+                                             : std::chrono::steady_clock::time_point{};
         ir_block.Reset(arch_descriptor);
-        A64::Translate(ir_block, arch_descriptor, conf);
-        Optimization::Optimize(ir_block, conf, polyfill_options);
-        const CodePtr entrypoint = emitter.Emit(ir_block).entrypoint;
+        {
+            ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitTranslate};
+            A64::Translate(ir_block, arch_descriptor, conf);
+        }
+        {
+            ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitOptimize};
+            Optimization::Optimize(ir_block, conf, polyfill_options);
+        }
+        const auto emitted = [this] {
+            ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitEmit};
+            return emitter.Emit(ir_block);
+        }();
+        if (profiling) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - compile_start);
+            ::Common::PerformanceProfile::Record(::Common::PerformanceProfile::Metric::JitCompile, elapsed);
+            ::Common::PerformanceProfile::RecordBlockCompilation(emitter.ProfileSession(),
+                arch_descriptor.PC(), elapsed);
+        }
         conf.callbacks->CompileEnd();
-        return entrypoint;
+        return emitted.entrypoint;
     }
 
     void PerformRequestedCacheInvalidation(HaltReason hr) {
@@ -305,10 +332,12 @@ Jit::Jit(UserConfig conf)
 Jit::~Jit() = default;
 
 HaltReason Jit::Run() {
+    ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitRun};
     return impl->Run();
 }
 
 HaltReason Jit::Step() {
+    ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitRun};
     return impl->Step();
 }
 

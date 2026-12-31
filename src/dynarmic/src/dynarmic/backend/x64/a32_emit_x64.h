@@ -55,6 +55,8 @@ public:
      */
     BlockDescriptor Emit(IR::Block& block);
 
+    std::uint64_t ProfileSession() const { return profile_session; }
+
     void ClearCache() override;
 
     void InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges);
@@ -139,6 +141,7 @@ public:
     const void* terminal_handler_fast_dispatch_hint = nullptr;
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
     A32::Jit* jit_interface;
+    const std::uint64_t profile_session;
 };
 
 }  // namespace Dynarmic::Backend::X64

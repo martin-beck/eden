@@ -8,7 +8,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <oaknut/oaknut.hpp>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 
+#include "common/performance_profile.h"
+
+#include "dynarmic/tests/A32/testenv.h"
 #include "dynarmic/tests/A64/testenv.h"
 #include "dynarmic/tests/native/testenv.h"
 #include "dynarmic/common/fp/fpsr.h"
@@ -1061,6 +1069,51 @@ TEST_CASE("A64: DAIF read", "[a64]") {
     REQUIRE(jit.GetRegister(3) == 0);
     REQUIRE(jit.GetPstate() == 0xf0000000);
 }
+
+#if defined(__x86_64__) || defined(_M_X64)
+TEST_CASE("A64: Profiled block entries", "[a64]") {
+    namespace profile = ::Common::PerformanceProfile;
+    const auto path = std::filesystem::temp_directory_path() /
+        ("eden-jit-profile-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    REQUIRE(profile::Start(path.string()));
+    A64TestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    A64::Jit jit{config};
+    env.code_mem.emplace_back(0x14000000);  // B .
+    jit.SetPC(0);
+    env.ticks_left = 4;
+    CheckedRun([&] { jit.Run(); });
+
+    ArmTestEnv arm_env;
+    A32::UserConfig arm_config{};
+    arm_config.callbacks = &arm_env;
+    A32::Jit arm_jit{arm_config};
+    arm_env.code_mem = {0xeafffffe};  // B .
+    arm_env.ticks_left = 3;
+    CheckedRun([&] { arm_jit.Run(); });
+    arm_jit.InvalidateCacheRange(0, 4);
+    arm_env.ticks_left = 2;
+    CheckedRun([&] { arm_jit.Run(); });
+    profile::WriteReport();
+
+    std::ifstream input{path};
+    REQUIRE(input.good());
+    const std::string report{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+    REQUIRE(report.find("\"jit_compile\":{\"count\":3,") != std::string::npos);
+    const auto entries = report.find("\"executions\":");
+    REQUIRE(entries != std::string::npos);
+    REQUIRE(std::stoull(report.substr(entries + sizeof("\"executions\":") - 1)) == 5);
+    const auto next_entries = report.find("\"executions\":", entries + 1);
+    REQUIRE(next_entries != std::string::npos);
+    const auto arm_compilations = report.find("\"compilations\":2", entries);
+    REQUIRE(arm_compilations != std::string::npos);
+    REQUIRE(arm_compilations < next_entries);
+    REQUIRE(std::stoull(report.substr(next_entries + sizeof("\"executions\":") - 1)) == 4);
+    input.close();
+    std::filesystem::remove(path);
+}
+#endif
 
 TEST_CASE("A64: FNMSUB 1", "[a64]") {
     A64TestEnv env;

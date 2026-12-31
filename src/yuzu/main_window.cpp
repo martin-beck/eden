@@ -63,6 +63,7 @@
 
 // GCC can ICE if launch_params.h imports network before the profile applet headers.
 #include "core/launch_params.h"
+#include "common/performance_profile.h"
 
 #include "configuration/configure_dialog.h"
 #include "configuration/configure_input.h"
@@ -940,6 +941,10 @@ MainWindow::MainWindow(bool has_broken_vulkan, const QString &message, const QSt
             args_cstr.push_back(e.data());
 
         auto const lp = Core::ParseLaunchParams(*QtCommon::system, args_cstr.size(), args_cstr.data(), nullptr);
+        if (!lp.print_help && !lp.print_version && lp.profile_output &&
+            !Common::PerformanceProfile::Start(*lp.profile_output)) {
+            LOG_ERROR(Frontend, "Unable to write performance profile to {}", *lp.profile_output);
+        }
 
         // Override fullscreen setting if gamepath or argument is provided
         if (!lp.filepath.empty() || lp.fullscreen) {
