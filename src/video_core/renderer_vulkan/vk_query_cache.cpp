@@ -1561,7 +1561,7 @@ bool QueryCacheRuntime::HostConditionalRenderingCompareValues(VideoCommon::Looku
 
     if (!is_in_bc[0] && !is_in_bc[1]) {
         EndHostConditionalRendering();
-        return true;
+        return false;
     }
     return HostConditionalRenderingCompareBCImpl(object_1.address, equal_check);
 }
