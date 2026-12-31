@@ -10,6 +10,7 @@ This contains documentation created by developers, build instructions, guideline
 - **[CMake Options](./Options.md)**
 - **[Cross Compiling](./CrossCompile.md)**
 - **[Development Guidelines](./Development.md)**
+- **[Amberlith Performance Replay](./AmberlithPerformance.md)**
 - **[Dependencies](./Deps.md)**
 - **[Modules](./Modules.md)**
 - **[Debug Guidelines](./Debug.md)**
