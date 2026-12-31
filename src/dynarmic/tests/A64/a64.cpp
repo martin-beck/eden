@@ -1010,26 +1010,36 @@ TEST_CASE("A64: 128-bit exclusive read/write", "[a64]") {
     REQUIRE(env.MemoryRead(0x1234567812345680, sizeof(u64)) == 0xd0d0cacad0d0caca);
 }
 
-TEST_CASE("A64: CNTPCT_EL0", "[a64]") {
+TEST_CASE("A64: CNTPCT_EL0 and CNTVCT_EL0", "[a64]") {
     A64TestEnv env;
     A64::UserConfig jit_user_config{};
     jit_user_config.callbacks = &env;
     A64::Jit jit{jit_user_config};
 
-    env.code_mem.emplace_back(0xd53be021);  // MRS X1, CNTPCT_EL0
+    u32 counter_register = 0xd53be020;
+    SECTION("CNTPCT_EL0") {
+        counter_register = 0xd53be020;
+    }
+    SECTION("CNTVCT_EL0") {
+        counter_register = 0xd53be040;
+    }
+
+    env.code_mem.emplace_back(counter_register | 1);  // MRS X1, counter
     env.code_mem.emplace_back(0xd503201f);  // NOP
     env.code_mem.emplace_back(0xd503201f);  // NOP
     env.code_mem.emplace_back(0xd503201f);  // NOP
     env.code_mem.emplace_back(0xd503201f);  // NOP
     env.code_mem.emplace_back(0xd503201f);  // NOP
     env.code_mem.emplace_back(0xd503201f);  // NOP
-    env.code_mem.emplace_back(0xd53be022);  // MRS X2, CNTPCT_EL0
+    env.code_mem.emplace_back(counter_register | 2);  // MRS X2, counter
     env.code_mem.emplace_back(0xcb010043);  // SUB X3, X2, X1
     env.code_mem.emplace_back(0x14000000);  // B .
 
     env.ticks_left = 10;
     CheckedRun([&]() { jit.Run(); });
 
+    REQUIRE(jit.GetRegister(1) == 0x10000000000 - 10);
+    REQUIRE(jit.GetRegister(2) == 0x10000000000 - 3);
     REQUIRE(jit.GetRegister(3) == 7);
 }
 
