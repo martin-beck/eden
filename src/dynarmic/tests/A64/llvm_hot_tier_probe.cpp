@@ -186,6 +186,11 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::FPCompare32:
     case IR::Opcode::FPCompare64:
         return inst.GetArg(2).IsImmediate();
+    case IR::Opcode::FPAbs32:
+    case IR::Opcode::FPAbs64:
+    case IR::Opcode::FPNeg32:
+    case IR::Opcode::FPNeg64:
+        break;
     case IR::Opcode::IsZero64:
     case IR::Opcode::IsZero32:
     case IR::Opcode::ConditionalSelect32:
@@ -614,6 +619,21 @@ public:
                         LLVMBuildSelect(builder, equal, LLVMConstInt(i64, 0x60000000, 0),
                             LLVMBuildSelect(builder, less, LLVMConstInt(i64, 0x80000000, 0),
                                 LLVMConstInt(i64, 0x20000000, 0), "greater_or_less"), "equal_or_ordered"), "fp_nzcv");
+                    break;
+                }
+                case IR::Opcode::FPAbs32:
+                case IR::Opcode::FPAbs64:
+                case IR::Opcode::FPNeg32:
+                case IR::Opcode::FPNeg64: {
+                    const bool word = inst.GetOpcode() == IR::Opcode::FPAbs32 ||
+                                      inst.GetOpcode() == IR::Opcode::FPNeg32;
+                    const bool negate = inst.GetOpcode() == IR::Opcode::FPNeg32 ||
+                                        inst.GetOpcode() == IR::Opcode::FPNeg64;
+                    const auto type = word ? i32 : i64;
+                    const auto sign = LLVMConstInt(type, word ? 0x80000000ULL : 0x8000000000000000ULL, 0);
+                    auto* bits = resolve(inst.GetArg(0), type);
+                    value = negate ? LLVMBuildXor(builder, bits, sign, "fp_neg_bits") :
+                        LLVMBuildAnd(builder, bits, LLVMBuildNot(builder, sign, "non_sign_bits"), "fp_abs_bits");
                     break;
                 }
                 case IR::Opcode::LeastSignificantWord:
@@ -1630,6 +1650,83 @@ TEST_CASE("A64: LLVM byte vector lane differential", "[a64][llvm-probe]") {
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM FP sign differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e60c020, // fabs d0, d1
+        0x1e614002, // fneg d2, d0
+        0x1e20c083, // fabs s3, s4
+        0x1e214065, // fneg s5, s3
+        0x1e614128, // fneg d8, d9
+        0x1e21416a, // fneg s10, s11
+        0xb5ffff46, // cbnz x6, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 7);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001},
+        std::uint64_t{0x7ff0000000000000}, std::uint64_t{0xfff0000000000000},
+        std::uint64_t{0x7ff8000000000001}, std::uint64_t{0xfff0000000000001},
+        std::uint64_t{0xffffffffffffffff},
+    };
+    constexpr std::array single_patterns{
+        std::uint32_t{0}, std::uint32_t{0x80000000},
+        std::uint32_t{1}, std::uint32_t{0x80000001},
+        std::uint32_t{0x7f800000}, std::uint32_t{0xff800000},
+        std::uint32_t{0x7fc00001}, std::uint32_t{0xff800001},
+        std::uint32_t{0xffffffff},
+    };
+    std::mt19937_64 random{0xf51a64};
+    for (int trial = 0; trial < 240; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 81) {
+            state.vector[1][0] = patterns[trial / 9];
+            state.vector[4][0] = (state.vector[4][0] & 0xffffffff00000000ULL) | single_patterns[trial % 9];
+            state.vector[9][0] = patterns[trial % 9];
+            state.vector[11][0] = (state.vector[11][0] & 0xffffffff00000000ULL) | single_patterns[trial / 9];
+        }
+        state.reg[6] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        state.fpcr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 1ULL << 24 : 1ULL << 25;
+        const auto initial = state;
+        probe.entry(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
     }
 }
 
