@@ -170,6 +170,12 @@ Stack Stack::Remove(Token token) const {
     return result;
 }
 
+bool Stack::SameReturnTargets(const Stack& rhs) const {
+    const auto is_return{[](const StackEntry& entry) { return entry.token == Token::PRET; }};
+    return std::ranges::equal(entries | std::views::filter(is_return),
+                              rhs.entries | std::views::filter(is_return));
+}
+
 bool Block::Contains(Location pc) const noexcept {
     return pc >= begin && pc < end;
 }
@@ -243,6 +249,7 @@ void CFG::AnalyzeLabel(FunctionId function_id, Label& label) {
     if (!is_branch) {
         // If the block finished without a branch,
         // it means that the next instruction is already visited, jump to it
+        CheckVisitedReturnStack(function_id, pc, block->stack);
         block->end = pc;
         block->cond = IR::Condition{true};
         block->branch_true = next;
@@ -263,6 +270,7 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
         return false;
     }
     Block* const visited_block{&*it};
+    CheckVisitedReturnStack(function_id, pc, label.stack);
     if (visited_block->begin == pc) {
         throw LogicError("Dangling block");
     }
@@ -272,9 +280,39 @@ bool CFG::InspectVisitedBlocks(FunctionId function_id, const Label& label) {
     return true;
 }
 
+void CFG::CheckVisitedReturnStack(FunctionId function_id, Location pc, const Stack& stack) const {
+    const auto& states{functions[function_id].return_stacks};
+    const auto it{states.find(pc.Offset())};
+    if (it != states.end()) {
+        if (!it->second.SameReturnTargets(stack) && !CanJoinAtExit(pc, it->second, stack)) {
+            throw NotImplementedException("Different PRET stacks at a shared label {}", pc);
+        }
+    } else if (stack.Peek(Token::PRET)) {
+        throw NotImplementedException("Different PRET stacks at a shared label {}", pc);
+    }
+}
+
+bool CFG::CanJoinAtExit(Location pc, const Stack& lhs, const Stack& rhs) const {
+    if (lhs.Peek(Token::PEXIT) || rhs.Peek(Token::PEXIT)) {
+        return false;
+    }
+    const Instruction inst{env.ReadInstruction(pc.Offset())};
+    return Decode(inst.raw) == Opcode::EXIT && inst.Pred() == Predicate{true} &&
+           inst.branch.flow_test == IR::FlowTest::T;
+}
+
 CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Location pc) {
     const Instruction inst{env.ReadInstruction(pc.Offset())};
     const Opcode opcode{Decode(inst.raw)};
+    auto& states{functions[function_id].return_stacks};
+    if (const auto it{states.find(pc.Offset())}; it != states.end()) {
+        if (!it->second.SameReturnTargets(block->stack) &&
+            !CanJoinAtExit(pc, it->second, block->stack)) {
+            throw NotImplementedException("Different PRET stacks at a shared label {}", pc);
+        }
+    } else if (block->stack.Peek(Token::PRET) || opcode == Opcode::EXIT) {
+        states.emplace(pc.Offset(), block->stack);
+    }
     switch (opcode) {
     case Opcode::BRA:
     case Opcode::JMP:
@@ -288,7 +326,12 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
             AnalyzeBRA(block, function_id, pc, inst, IsAbsoluteJump(opcode));
             break;
         case Opcode::RET:
-            block->end_class = EndClass::Return;
+            if (const auto return_pc{block->stack.Peek(Token::PRET)}) {
+                block->branch_true = AddLabel(block, block->stack.Remove(Token::PRET), *return_pc,
+                                              function_id);
+            } else {
+                block->end_class = EndClass::Return;
+            }
             break;
         default:
             break;
@@ -318,6 +361,7 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
     case Opcode::PCNT:
     case Opcode::PEXIT:
     case Opcode::PLONGJMP:
+    case Opcode::PRET:
     case Opcode::SSY:
         block->stack.Push(OpcodeToken(opcode), BranchOffset(pc, inst));
         return AnalysisState::Continue;
@@ -326,8 +370,6 @@ CFG::AnalysisState CFG::AnalyzeInst(Block* block, FunctionId function_id, Locati
         return AnalyzeBRX(block, pc, inst, IsAbsoluteJump(opcode), function_id);
     case Opcode::EXIT:
         return AnalyzeEXIT(block, function_id, pc, inst);
-    case Opcode::PRET:
-        throw NotImplementedException("PRET flow analysis");
     case Opcode::CAL:
     case Opcode::JCAL: {
         const bool is_absolute{IsAbsoluteJump(opcode)};
@@ -525,10 +567,12 @@ Block* CFG::AddLabel(Block* block, Stack stack, Location pc, FunctionId function
     Function& function{functions[function_id]};
     if (block->begin == pc) {
         // Jumps to itself
+        CheckVisitedReturnStack(function_id, pc, stack);
         return block;
     }
     if (const auto it{function.blocks.find(pc, Compare{})}; it != function.blocks.end()) {
         // Block already exists and it has been visited
+        CheckVisitedReturnStack(function_id, pc, stack);
         if (function.blocks.begin() != it) {
             // Check if the previous node is the virtual variant of the label
             // This won't exist if a virtual node is not needed or it hasn't been visited
@@ -544,6 +588,10 @@ Block* CFG::AddLabel(Block* block, Stack stack, Location pc, FunctionId function
     // Make sure we don't insert the same layer twice
     const auto label_it{std::ranges::find(function.labels, pc, &Label::address)};
     if (label_it != function.labels.end()) {
+        if (!label_it->stack.SameReturnTargets(stack) &&
+            !CanJoinAtExit(pc, label_it->stack, stack)) {
+            throw NotImplementedException("Different PRET stacks at a shared label {}", pc);
+        }
         return label_it->block;
     }
     Block* const new_block{block_pool.Create()};

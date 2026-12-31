@@ -189,7 +189,7 @@ void TranslatorVisitor::PLONGJMP(u64) {
 }
 
 void TranslatorVisitor::PRET(u64) {
-    ThrowNotImplemented(Opcode::PRET);
+    // The control-flow pass handles the return target.
 }
 
 void TranslatorVisitor::PRMT_reg(u64) {
