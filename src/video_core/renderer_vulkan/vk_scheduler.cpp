@@ -11,6 +11,7 @@
 
 #include <format>
 
+#include "common/performance_profile.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 
 
@@ -31,6 +32,8 @@ namespace Vulkan {
 
 void Scheduler::CommandChunk::ExecuteAll(vk::CommandBuffer cmdbuf,
                                          vk::CommandBuffer upload_cmdbuf) {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::VulkanWorkerExecute};
     auto command = first;
     while (command != nullptr) {
         auto next = command->GetNext();

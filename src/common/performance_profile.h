@@ -28,6 +28,7 @@ enum class Metric {
     PipelineDriver,
     QueueSubmit,
     GpuWait,
+    VulkanWorkerExecute,
     Count,
 };
 
