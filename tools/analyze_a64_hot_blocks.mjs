@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -86,7 +87,8 @@ const topBlocks = hot.map(block => {
         const kind = family(instruction);
         families.set(kind, (families.get(kind) ?? 0n) + weight);
     }
-    return { guest_pc: block.guest_pc, cycles: block.guest_cycles,
+    return { guest_pc: block.guest_pc, location_descriptor: block.location_descriptor,
+        cycles: block.guest_cycles, executions: block.executions,
         weighted_share_pct: pct(block.weight, total),
         sequence, missing };
 });
@@ -94,6 +96,7 @@ const rank = map => [...map].sort((a, b) => a[1] > b[1] ? -1 : a[1] < b[1] ? 1 :
     .map(([name, weight]) => ({ name, weighted_share_pct: pct(weight, total) }));
 
 return { load_base: '0x' + loadBase.toString(16), text_offset: textOffset, text_size: textSize,
+    full_profile_work: fullWork.toString(),
     matched_blocks: blocks.length, selected_blocks: hot.length, valid_control_flow_spans: validSpan,
     matched_profile_work_pct: pct(matchedWork, fullWork),
     selected_profile_work_pct: pct(total, fullWork),
@@ -103,10 +106,29 @@ return { load_base: '0x' + loadBase.toString(16), text_offset: textOffset, text_
     families: rank(families), instructions: rank(weighted), top_blocks: topBlocks.slice(0, detailLimit) };
 }
 
+export function formatIrCandidates(result, image, profileSha256) {
+    if (result.top_blocks.length !== result.selected_blocks) {
+        throw new Error('IR candidates require DETAIL_LIMIT >= LIMIT');
+    }
+    if (!/^[0-9a-f]{64}$/.test(profileSha256)) {
+        throw new Error('IR candidates require a SHA-256 digest of the profile');
+    }
+    const base = BigInt(result.load_base);
+    return [
+        `EDEN_A64_IR_CANDIDATES 3 ${result.load_base} ${result.full_profile_work} ${result.text_offset} ${result.text_size} ${result.selected_blocks} ${profileSha256}`,
+        ...result.top_blocks.map(block => {
+            const offset = Number(BigInt(block.guest_pc) - base);
+            const words = Array.from({ length: block.cycles }, (_, i) =>
+                '0x' + image.readUInt32LE(offset + i * 4).toString(16));
+            return `${block.guest_pc} ${block.location_descriptor} ${block.cycles} ${block.executions} ${words.join(' ')}`;
+        }),
+    ].join('\n') + '\n';
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const [profilePath, nroPath, loadBaseText, llvmMc, limitText = '1000', detailText = '25'] = process.argv.slice(2);
+    const [profilePath, nroPath, loadBaseText, llvmMc, limitText = '1000', detailText = '25', format = 'json'] = process.argv.slice(2);
     if (!profilePath || !nroPath || !loadBaseText || !llvmMc) {
-        console.error('Usage: node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC [LIMIT] [DETAIL_LIMIT]');
+        console.error('Usage: node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC [LIMIT] [DETAIL_LIMIT] [json|ir-candidates]');
         process.exit(2);
     }
     const input = words => words.map(word => '[' + Array.from({ length: 4 }, (_, i) =>
@@ -114,7 +136,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const disassemble = words => execFileSync(llvmMc, ['-triple=aarch64', '-disassemble'], {
         input: input(words), encoding: 'utf8', maxBuffer: 128 * 1024 * 1024,
     }).trim().split(/\r?\n/);
-    const result = analyzeHotBlocks(JSON.parse(readFileSync(profilePath, 'utf8')),
-        readFileSync(nroPath), BigInt(loadBaseText), Number(limitText), disassemble, Number(detailText));
-    console.log(JSON.stringify(result, null, 2));
+    const image = readFileSync(nroPath);
+    const profileBytes = readFileSync(profilePath);
+    const result = analyzeHotBlocks(JSON.parse(profileBytes.toString('utf8')),
+        image, BigInt(loadBaseText), Number(limitText), disassemble, Number(detailText));
+    if (format === 'json') console.log(JSON.stringify(result, null, 2));
+    else if (format === 'ir-candidates') process.stdout.write(formatIrCandidates(result, image,
+        createHash('sha256').update(profileBytes).digest('hex')));
+    else throw new Error(`Unknown output format: ${format}`);
 }
