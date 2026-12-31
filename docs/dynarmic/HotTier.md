@@ -190,6 +190,18 @@ A separate signed/unsigned 32-bit fixed-to-double test covers four scaling facto
 unsigned value, six FPCR modes, randomized full state and bounded repeated
 exits. The conversion and power-of-two scale are exact in binary64 for valid
 32-bit inputs, so this test-only LLVM lowering does not alter FPSR.
+The x64 double-to-unsigned-word JIT fast path previously missed IOC for
+negative nonzero and out-of-range inputs, IDC for FZ subnormals, and IXC
+for fractional values between `2^32-1` and `2^32`. A default-build
+regression compares zero-scale truncation, floor rounding, and a scaled
+conversion with the software FP model across boundary and random bit patterns.
+The corrected zero-scale truncation remains native; other unsigned-word
+double conversions use the software helper until their hardware flag paths
+are validated. Separate five-sample, ten-million-iteration conversion-loop
+runs varied widely: old x64 warmed means ranged from 15.78 to 31.96 ms, and
+corrected means from 12.14 to 30.16 ms, including runs pinned to one logical
+CPU. These synthetic data do not quantify a reliable overhead or an
+Amberlith end-to-end performance change.
 A dependent 32/64-bit masked arithmetic-right-shift test compares LLVM
 `ashr` with Dynarmic across signed extrema, counts on both sides of each
 width boundary, randomized state and bounded repeated exits. It checks all
