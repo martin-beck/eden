@@ -118,6 +118,13 @@ A synthetic mixed-width write/read test compares byte, word and doubleword
 values, callback order, resulting sparse memory and a code-range modification
 flag. It rejects ordered writes. This does not test cache invalidation,
 fault recovery, watchpoints or the emulator fastmem path.
+A mixed immediate/register-shift program exercises masked count boundaries
+including 31/32, 63/64 and 255, comparing all registers, PC, flags and ticks
+with Dynarmic. The probe keeps unmasked overshifts distinct from masked A64
+register shifts. A separate shifted-add test compares legal immediates with
+Dynarmic, then mutates only the optimized test IR to assert zero for unmasked
+overshifts at 32/64/128/255; those unencodable immediates have no guest A64
+baseline comparison.
 
 An opt-in optimized-IR census translates the top 1,000 recorded blocks from
 the matching local NRO. Generate its versioned candidate manifest with
@@ -158,8 +165,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 229 / 1,000 |
-| Share of full-profile guest-work proxy for those 229 blocks | 11.601% |
+| Eligible and isolated differential-tested at optimized-IR level | 251 / 1,000 |
+| Share of full-profile guest-work proxy for those 251 blocks | 14.804% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -186,13 +193,14 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 229 isolated
-differential blocks represent 11.601%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 251 isolated
+differential blocks represent 14.804%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
-unlocked 40 more. The leading remaining two-op near misses are logical shifts
-(1.74%) and return-stack hints plus dispatch exits (1.57%). Next prioritize
+unlocked 40 more; logical shifts and immediate 32-bit rotate unlocked 22.
+The leading remaining two-op near misses are return-stack hints plus dispatch
+exits (1.69%) and PC state plus dispatch exits (1.33%). Next prioritize
 loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
 compare, multiply-add and conditional select. The 49-instruction block at
