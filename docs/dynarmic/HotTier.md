@@ -98,10 +98,12 @@ no normal-exit profile. Keep that failure separate from the CPU-tier decision.
 
 The opt-in test probe currently lowers optimized Dynarmic A64 IR for a small
 integer subset into LLVM IR and executes its x86-64 output. Five synthetic guest
-loops, including a 13-instruction mixed arithmetic/countdown kernel, and a
-four-instruction compare/conditional-exit block are checked against Dynarmic
-with randomized registers, NZCV, PC and tick budgets. This does not
-establish correctness for Amberlith blocks or for the full A64 instruction set.
+loops, including a 13-instruction mixed arithmetic/countdown kernel, mixed
+32/64-bit arithmetic, and 32/64-bit compare/conditional exits are checked
+against Dynarmic with randomized registers, NZCV, PC and tick budgets. A
+hidden test also reads the locally supplied NRO and compares one exact profiled
+four-instruction block over 400 cases with both exits. This does not
+establish correctness for the other Amberlith blocks or the full A64 instruction set.
 
 `node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC 1000`
 analyzes the recorded guest-work proxy. For the `p2/cpu-profile.json` run,
@@ -117,7 +119,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Matched profiled blocks in NRO text | 41,125 / 41,125 |
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
-| Fully covered by the current test-only guest-mnemonic subset | 0 / 1,000 |
+| Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
+| Separately validated at optimized-IR level against the actual NRO | 1 / 1,000 sampled |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
 
 These are not measured host CPU shares. The analyzer uses decoded operand forms
@@ -130,10 +133,11 @@ this run as a general guarantee for other processes or load bases.
 The leading weighted mnemonics are `ldr` (12.48%), `add` (10.49%), `mov`
 (7.83%), `fcmpe` (6.95%), `cmp` (5.37%), `str` (4.34%), `fadd`
 (4.29%), `fmadd` (4.15%), `fmul` (3.54%), and `b.ne` (3.31%).
-Start the next differential increment with flag-producing `cmp`/`subs`, NZCV
-and conditional `b.ne`: the frequently entered four-instruction block at
+The first differential increment covers flag-producing 32/64-bit `cmp`/`subs`,
+NZCV and conditional `b.ne` for the tested IR forms. The frequently entered four-instruction block at
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
-guest-work proxy. Then prioritize integer `mov`, loads/stores and their fault
+guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
+through Eden or benchmarked end to end. Next prioritize integer `mov`, loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
 compare, multiply-add and conditional select. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must

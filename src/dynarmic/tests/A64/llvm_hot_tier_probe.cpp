@@ -6,11 +6,15 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -62,12 +66,16 @@ bool SupportedOperations(const IR::Block& block) {
         switch (inst.GetOpcode()) {
         case IR::Opcode::A64GetX:
         case IR::Opcode::A64SetX:
+        case IR::Opcode::A64GetW:
+        case IR::Opcode::A64SetW:
             if (static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()) >= 31) {
                 return false;
             }
             break;
         case IR::Opcode::Add64:
         case IR::Opcode::Sub64:
+        case IR::Opcode::Add32:
+        case IR::Opcode::Sub32:
             if (!inst.GetArg(2).IsImmediate()) {
                 return false;
             }
@@ -76,6 +84,10 @@ bool SupportedOperations(const IR::Block& block) {
         case IR::Opcode::Eor64:
         case IR::Opcode::Or64:
         case IR::Opcode::Mul64:
+        case IR::Opcode::And32:
+        case IR::Opcode::Eor32:
+        case IR::Opcode::Or32:
+        case IR::Opcode::Mul32:
             break;
         case IR::Opcode::BitRotateRight64:
             if (!inst.GetArg(1).IsImmediate()) {
@@ -88,11 +100,12 @@ bool SupportedOperations(const IR::Block& block) {
             }
             break;
         case IR::Opcode::IsZero64:
+        case IR::Opcode::IsZero32:
         case IR::Opcode::A64SetCheckBit:
             break;
         case IR::Opcode::GetNZCVFromOp: {
             const auto* source = inst.GetArg(0).GetInstRecursive();
-            if (source->GetOpcode() != IR::Opcode::Sub64 ||
+            if ((source->GetOpcode() != IR::Opcode::Sub64 && source->GetOpcode() != IR::Opcode::Sub32) ||
                 !source->GetArg(2).IsImmediate() || !source->GetArg(2).GetImmediateAsU64()) {
                 return false;
             }
@@ -152,6 +165,7 @@ public:
             LLVMSetTarget(module, LLVMOrcLLJITGetTripleString(jit));
             LLVMSetDataLayout(module, LLVMOrcLLJITGetDataLayoutStr(jit));
             const auto i64 = LLVMInt64TypeInContext(ctx);
+            const auto i32 = LLVMInt32TypeInContext(ctx);
             const auto i1 = LLVMInt1TypeInContext(ctx);
             LLVMTypeRef params[] = {LLVMPointerTypeInContext(ctx, 0)};
             auto* signature = LLVMFunctionType(LLVMVoidTypeInContext(ctx), params, 1, 0);
@@ -190,11 +204,23 @@ public:
                     value = LLVMBuildLoad2(builder, i64, address, "get_x");
                     break;
                 }
+                case IR::Opcode::A64GetW: {
+                    auto* address = slot(static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()));
+                    value = LLVMBuildTrunc(builder, LLVMBuildLoad2(builder, i64, address, "get_x"), i32, "get_w");
+                    break;
+                }
                 case IR::Opcode::Add64: {
                     auto* lhs = resolve(inst.GetArg(0), i64);
                     auto* rhs = resolve(inst.GetArg(1), i64);
                     auto* carry = LLVMBuildZExt(builder, resolve(inst.GetArg(2), i1), i64, "carry");
                     value = LLVMBuildAdd(builder, LLVMBuildAdd(builder, lhs, rhs, "sum"), carry, "sum_carry");
+                    break;
+                }
+                case IR::Opcode::Add32: {
+                    auto* lhs = resolve(inst.GetArg(0), i32);
+                    auto* rhs = resolve(inst.GetArg(1), i32);
+                    auto* carry = LLVMBuildZExt(builder, resolve(inst.GetArg(2), i1), i32, "carry");
+                    value = LLVMBuildAdd(builder, LLVMBuildAdd(builder, lhs, rhs, "sum32"), carry, "sum32_carry");
                     break;
                 }
                 case IR::Opcode::Sub64: {
@@ -204,18 +230,37 @@ public:
                     value = LLVMBuildSub(builder, LLVMBuildSub(builder, lhs, rhs, "difference"), borrow, "difference_borrow");
                     break;
                 }
+                case IR::Opcode::Sub32: {
+                    auto* lhs = resolve(inst.GetArg(0), i32);
+                    auto* rhs = resolve(inst.GetArg(1), i32);
+                    auto* borrow = LLVMBuildZExt(builder, LLVMBuildNot(builder, resolve(inst.GetArg(2), i1), "borrow"), i32, "borrow32");
+                    value = LLVMBuildSub(builder, LLVMBuildSub(builder, lhs, rhs, "difference32"), borrow, "difference32_borrow");
+                    break;
+                }
                 case IR::Opcode::And64:
-                    value = LLVMBuildAnd(builder, resolve(inst.GetArg(0), i64), resolve(inst.GetArg(1), i64), "and");
+                case IR::Opcode::And32: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::And32 ? i32 : i64;
+                    value = LLVMBuildAnd(builder, resolve(inst.GetArg(0), type), resolve(inst.GetArg(1), type), "and");
                     break;
+                }
                 case IR::Opcode::Eor64:
-                    value = LLVMBuildXor(builder, resolve(inst.GetArg(0), i64), resolve(inst.GetArg(1), i64), "xor");
+                case IR::Opcode::Eor32: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::Eor32 ? i32 : i64;
+                    value = LLVMBuildXor(builder, resolve(inst.GetArg(0), type), resolve(inst.GetArg(1), type), "xor");
                     break;
+                }
                 case IR::Opcode::Or64:
-                    value = LLVMBuildOr(builder, resolve(inst.GetArg(0), i64), resolve(inst.GetArg(1), i64), "or");
+                case IR::Opcode::Or32: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::Or32 ? i32 : i64;
+                    value = LLVMBuildOr(builder, resolve(inst.GetArg(0), type), resolve(inst.GetArg(1), type), "or");
                     break;
+                }
                 case IR::Opcode::Mul64:
-                    value = LLVMBuildMul(builder, resolve(inst.GetArg(0), i64), resolve(inst.GetArg(1), i64), "product");
+                case IR::Opcode::Mul32: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::Mul32 ? i32 : i64;
+                    value = LLVMBuildMul(builder, resolve(inst.GetArg(0), type), resolve(inst.GetArg(1), type), "product");
                     break;
+                }
                 case IR::Opcode::BitRotateRight64: {
                     const auto amount = inst.GetArg(1).GetImmediateAsU64() & 63;
                     auto* input = resolve(inst.GetArg(0), i64);
@@ -238,16 +283,25 @@ public:
                     LLVMBuildStore(builder, resolve(inst.GetArg(1), i64), address);
                     break;
                 }
-                case IR::Opcode::IsZero64:
-                    value = LLVMBuildICmp(builder, LLVMIntEQ, resolve(inst.GetArg(0), i64),
-                                          LLVMConstInt(i64, 0, 0), "is_zero");
+                case IR::Opcode::A64SetW: {
+                    auto* address = slot(static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()));
+                    LLVMBuildStore(builder, LLVMBuildZExt(builder, resolve(inst.GetArg(1), i32), i64, "set_w"), address);
                     break;
+                }
+                case IR::Opcode::IsZero64:
+                case IR::Opcode::IsZero32: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::IsZero32 ? i32 : i64;
+                    value = LLVMBuildICmp(builder, LLVMIntEQ, resolve(inst.GetArg(0), type),
+                                          LLVMConstInt(type, 0, 0), "is_zero");
+                    break;
+                }
                 case IR::Opcode::GetNZCVFromOp: {
                     const auto* source = inst.GetArg(0).GetInstRecursive();
-                    auto* lhs = resolve(source->GetArg(0), i64);
-                    auto* rhs = resolve(source->GetArg(1), i64);
-                    auto* result = resolve(inst.GetArg(0), i64);
-                    auto* zero = LLVMConstInt(i64, 0, 0);
+                    const auto type = source->GetOpcode() == IR::Opcode::Sub32 ? i32 : i64;
+                    auto* lhs = resolve(source->GetArg(0), type);
+                    auto* rhs = resolve(source->GetArg(1), type);
+                    auto* result = resolve(inst.GetArg(0), type);
+                    auto* zero = LLVMConstInt(type, 0, 0);
                     auto flag = [&](LLVMValueRef bit, unsigned shift) {
                         return LLVMBuildShl(builder, LLVMBuildZExt(builder, bit, i64, "flag"),
                                             LLVMConstInt(i64, shift, 0), "nzcv_bit");
@@ -506,6 +560,171 @@ TEST_CASE("A64: LLVM conditional comparison differential", "[a64][llvm-probe]") 
         REQUIRE(state.ticks == env.ticks_left);
         REQUIRE(state.nzcv == baseline.GetPstate());
     }
+}
+
+TEST_CASE("A64: LLVM mixed-width arithmetic differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x2a0103e0, // mov w0, w1
+        0x11000400, // add w0, w0, #1
+        0x4a020003, // eor w3, w0, w2
+        0x2a010064, // orr w4, w3, w1
+        0x1b027c85, // mul w5, w4, w2
+        0x510004a6, // sub w6, w5, #1
+        0x35ffff47, // cbnz w7, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(block.CycleCount() == 7);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0x32a64};
+    for (int i = 0; i < 250; ++i) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.reg[1] = i % 5 == 0 ? 0xffffffff : random();
+        state.reg[7] = i % 3 == 0 ? 0x100000000 : 0x100000001;
+        state.ticks = (i % 3 == 0 ? 1 : 1 + i % 11) * block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        const auto initial = state;
+        probe.entry(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("case=" << i << " budget=" << initial.ticks);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM 32-bit NZCV differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x11001021, // add w1, w1, #4
+        0x2a0103e0, // mov w0, w1
+        0x6b01005f, // cmp w2, w1
+        0x54000041, // b.ne +8
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(block.CycleCount() == 4);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0x3241};
+    constexpr std::array boundaries{
+        std::uint32_t{0}, std::uint32_t{1}, std::uint32_t{0x7fffffff},
+        std::uint32_t{0x80000000}, std::uint32_t{0xffffffff},
+    };
+    for (int i = 0; i < 300; ++i) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.reg[1] = i < 25 ? boundaries[i / 5] : random();
+        state.reg[2] = i < 25 ? static_cast<std::uint32_t>(boundaries[i % 5] + 4) :
+                       i % 2 == 0 ? static_cast<std::uint32_t>(state.reg[1] + 4) : random();
+        state.nzcv = random() & 0xf0000000;
+        state.ticks = 1 + i % 4;
+        const auto initial = state;
+        probe.entry(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("case=" << i << " budget=" << initial.ticks);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+    }
+}
+
+TEST_CASE("A64: LLVM Amberlith hot block differential", "[a64][llvm-probe][.amberlith]") {
+    const char* path = std::getenv("EDEN_AMBERLITH_NRO");
+    if (!path) {
+        SKIP("Set EDEN_AMBERLITH_NRO to the locally supplied Amberlith 1.32.0 NRO");
+    }
+    std::ifstream file{path, std::ios::binary};
+    REQUIRE(file.good());
+    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+    constexpr std::uint64_t load_base = 0x80171000;
+    constexpr std::uint64_t guest_pc = 0x801f3148;
+    const auto offset = static_cast<std::size_t>(guest_pc - load_base);
+    REQUIRE(image.size() >= offset + 16);
+    REQUIRE(std::string_view{reinterpret_cast<const char*>(image.data() + 0x10), 4} == "NRO0");
+    auto word = [&](std::size_t address) -> std::uint32_t {
+        return std::uint32_t{image[address]} | std::uint32_t{image[address + 1]} << 8 |
+               std::uint32_t{image[address + 2]} << 16 | std::uint32_t{image[address + 3]} << 24;
+    };
+    REQUIRE(word(0x20) == 0); // This recorded image maps text from file offset zero.
+    REQUIRE(offset + 16 <= word(0x24));
+
+    A64TestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    env.code_mem_start_address = guest_pc;
+    for (std::size_t i = 0; i < 4; ++i) {
+        env.code_mem.push_back(word(offset + i * 4));
+    }
+    const std::vector<std::uint32_t> expected_code{0x91001021, 0x91004000, 0xeb01005f, 0x54fffb21};
+    REQUIRE(env.code_mem == expected_code);
+    const A64::LocationDescriptor location{guest_pc, {}};
+    IR::Block block{location};
+    A64::Translate(block, location, config);
+    Optimization::Optimize(block, config, {});
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(SupportedOperations(block));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0xa4b111};
+    std::size_t taken = 0;
+    std::size_t not_taken = 0;
+    for (int i = 0; i < 400; ++i) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        state.reg[1] = i % 2 == 0 ? state.reg[2] - 4 : state.reg[2] + 1;
+        state.nzcv = random() & 0xf0000000;
+        state.pc = guest_pc;
+        state.ticks = 1 + i % 4;
+        const auto initial = state;
+        probe.entry(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+            baseline.SetRegister(reg, initial.reg[reg]);
+        }
+        baseline.SetPC(guest_pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("case=" << i << " budget=" << initial.ticks);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        if (state.pc == guest_pc + 16) {
+            ++not_taken;
+        } else {
+            REQUIRE(state.pc == guest_pc - 0x90);
+            ++taken;
+        }
+    }
+    REQUIRE(taken > 0);
+    REQUIRE(not_taken > 0);
 }
 
 TEST_CASE("A64: LLVM integer loop benchmark", "[a64][llvm-probe][.benchmark]") {
