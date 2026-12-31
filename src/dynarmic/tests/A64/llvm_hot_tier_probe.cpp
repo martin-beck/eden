@@ -226,6 +226,9 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     case IR::Opcode::FPSingleToDouble:
         return inst.GetArg(1).IsImmediate();
+    case IR::Opcode::FPFixedU32ToDouble:
+        return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <= 32 &&
+               inst.GetArg(2).IsImmediate();
     case IR::Opcode::IsZero64:
     case IR::Opcode::IsZero32:
     case IR::Opcode::ConditionalSelect32:
@@ -726,6 +729,19 @@ public:
                             LLVMBuildSelect(builder, any_operand_nan, canonical,
                                 LLVMConstInt(i64, 0x7ff8000000000000ULL, 0), "propagated_nan"), "nan_mode"),
                         bits, "fp_result");
+                    break;
+                }
+                case IR::Opcode::FPFixedU32ToDouble: {
+                    auto* float_type = LLVMDoubleTypeInContext(ctx);
+                    auto* integer = resolve(inst.GetArg(0), i32);
+                    auto* converted = LLVMBuildUIToFP(builder, integer, float_type, "unsigned_to_double");
+                    const auto fbits = inst.GetArg(1).GetImmediateAsU64();
+                    if (fbits != 0) {
+                        auto* scale_bits = LLVMConstInt(i64, (1023ULL - fbits) << 52, 0);
+                        auto* scale = LLVMConstBitCast(scale_bits, float_type);
+                        converted = LLVMBuildFMul(builder, converted, scale, "fixed_to_double");
+                    }
+                    value = LLVMBuildBitCast(builder, converted, i64, "fixed_double_bits");
                     break;
                 }
                 case IR::Opcode::FPMulAdd64:
@@ -2453,6 +2469,74 @@ TEST_CASE("A64: LLVM FP64 fused FZ fallback matches the software FP model", "[a6
         REQUIRE(state.fpcr == initial.fpcr);
         REQUIRE(state.pc == 12);
         REQUIRE(state.ticks == 0);
+    }
+}
+
+TEST_CASE("A64: LLVM unsigned fixed-to-double conversion differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e438020, // ucvtf d0, w1, #32
+        0x1e43c022, // ucvtf d2, w1, #16
+        0x1e630024, // ucvtf d4, w1
+        0x1e43fc26, // ucvtf d6, w1, #1
+        0x11000421, // add w1, w1, #1
+        0xb5ffff69, // cbnz x9, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 6);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array inputs{
+        std::uint32_t{0}, std::uint32_t{1}, std::uint32_t{0x7fff},
+        std::uint32_t{0x80000000}, std::uint32_t{0x80000001},
+        std::uint32_t{0xfffffffe}, std::uint32_t{0xffffffff},
+    };
+    constexpr std::array modes{
+        std::uint64_t{0}, std::uint64_t{1} << 22, std::uint64_t{2} << 22,
+        std::uint64_t{3} << 22, std::uint64_t{1} << 24,
+        std::uint64_t{1} << 25,
+    };
+    std::mt19937_64 random{0xf132d64};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        state.reg[1] = trial < static_cast<int>(inputs.size() * modes.size()) ?
+            inputs[trial % inputs.size()] : random();
+        state.reg[9] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[9] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = modes[(trial / inputs.size()) % modes.size()];
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
     }
 }
 
