@@ -860,8 +860,7 @@ MainWindow::MainWindow(bool has_broken_vulkan, const QString &message, const QSt
     // Setup content providers.
     QtCommon::SetupContentProviders();
 
-    // Gen keys if necessary
-    OnCheckFirmwareDecryption();
+    UpdateFirmwareStatus();
 
     // Check for orphaned profiles and reset profile data if necessary
     QtCommon::Content::FixProfiles();
@@ -9868,12 +9867,12 @@ void MainWindow::OnVerifyInstalledContents() {
 
 void MainWindow::OnInstallFirmware() {
     QtCommon::Content::InstallFirmware();
-    OnCheckFirmwareDecryption();
+    UpdateFirmwareStatus();
 }
 
 void MainWindow::OnInstallFirmwareFromZIP() {
     QtCommon::Content::InstallFirmwareZip();
-    OnCheckFirmwareDecryption();
+    UpdateFirmwareStatus();
 }
 
 // TODO(crueter): QtCommon this: game list populate can be a signal?
@@ -9885,7 +9884,7 @@ void MainWindow::OnInstallDecryptionKeys() {
     QtCommon::Content::InstallKeys();
 
     game_list->PopulateAsync(UISettings::values.game_dirs);
-    OnCheckFirmwareDecryption();
+    UpdateFirmwareStatus();
 }
 
 void MainWindow::OnAbout() {
@@ -10261,17 +10260,7 @@ void MainWindow::OnMouseActivity() {
     }
 }
 
-void MainWindow::OnCheckFirmwareDecryption() {
-    if (!ContentManager::AreKeysPresent()) {
-        const auto res = QtCommon::Frontend::Warning(
-            tr("Derivation Components Missing"),
-            tr("Decryption keys are missing. Install them now?"),
-            QtCommon::Frontend::StandardButton::Yes | QtCommon::Frontend::StandardButton::No);
-
-        if (res == QtCommon::Frontend::StandardButton::Yes)
-            OnInstallDecryptionKeys();
-    }
-
+void MainWindow::UpdateFirmwareStatus() {
     SetFirmwareVersion();
     UpdateMenuState();
 }
