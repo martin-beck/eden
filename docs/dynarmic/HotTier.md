@@ -97,8 +97,8 @@ no normal-exit profile. Keep that failure separate from the CPU-tier decision.
 ## Amberlith instruction census
 
 The opt-in test probe currently lowers optimized Dynarmic A64 IR for an integer
-subset, A64 SP state and normal callback-backed 8/32/64-bit reads into LLVM IR and executes
-its x86-64 output. Five synthetic guest
+subset, A64 SP state and normal callback-backed 8/32/64-bit reads and writes
+into LLVM IR and executes its x86-64 output. Five synthetic guest
 loops, including a 13-instruction mixed arithmetic/countdown kernel, mixed
 32/64-bit arithmetic, and 32/64-bit compare/conditional exits are checked
 against Dynarmic with randomized registers, NZCV, PC and tick budgets. A
@@ -114,6 +114,10 @@ It also rejects an ordered read access type. The test callback is not the
 emulator fastmem or fault path; this does not admit reads to a production tier.
 A separate SP-based load/update test covers aligned mapped and wrapping stack
 addresses, both loop exits, all general registers and the SP value itself.
+A synthetic mixed-width write/read test compares byte, word and doubleword
+values, callback order, resulting sparse memory and a code-range modification
+flag. It rejects ordered writes. This does not test cache invalidation,
+fault recovery, watchpoints or the emulator fastmem path.
 
 An opt-in optimized-IR census translates the top 1,000 recorded blocks from
 the matching local NRO. Generate its versioned candidate manifest with
@@ -130,8 +134,9 @@ or edited test input, but is not a security signature. This is a fixed-run
 census; regenerate and review
 the pinned values for a new profile. Keep the NRO and profile hashes below
 paired with it. For each eligible optimized-IR block, LLVM O2
-compiles x86-64 code and compares all 31 registers, SP, PC, NZCV, ticks and memory
-read callback order with Dynarmic over 24 deterministic randomized states.
+compiles x86-64 code and compares all 31 registers, SP, PC, NZCV, ticks,
+memory callback order, resulting bytes and the code modification flag with
+Dynarmic over 24 deterministic randomized states.
 This remains isolated
 one-block testing, not all exits, sequences, memory faults, or Eden dispatch.
 
@@ -153,8 +158,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 189 / 1,000 |
-| Share of full-profile guest-work proxy for those 189 blocks | 8.240% |
+| Eligible and isolated differential-tested at optimized-IR level | 229 / 1,000 |
+| Share of full-profile guest-work proxy for those 229 blocks | 11.601% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -181,13 +186,14 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 189 isolated
-differential blocks represent 8.240%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 229 isolated
+differential blocks represent 11.601%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
-unlocked another 11. The leading remaining two-op near misses are return-stack
-hints plus dispatch exits (1.39%) and byte extraction plus byte stores (1.34% of
-full-profile guest-work proxy). Next prioritize loads/stores and their fault
+unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
+unlocked 40 more. The leading remaining two-op near misses are logical shifts
+(1.74%) and return-stack hints plus dispatch exits (1.57%). Next prioritize
+loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
 compare, multiply-add and conditional select. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
