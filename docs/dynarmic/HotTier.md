@@ -155,6 +155,21 @@ overflow and underflow/inexact FPSR effects for a dead multiply. It uses the
 same constrained-FP/MXCSR boundary, not a software FP helper.
 This establishes isolated agreement with this Dynarmic x64 configuration,
 not FP exception traps, complete A64 FP semantics or production FPCR changes.
+A separate D-register fused multiply-add/subtract test compares LLVM's strict
+constrained FMA output with Dynarmic for 18-by-18-by-18 operand patterns,
+four non-FZ/non-DN rounding modes, randomized state and bounded repeated
+exits. It checks registers, vectors, FPSR, FPCR, NZCV, PC and ticks; an
+overwritten-result test verifies FP exceptions survive LLVM O2. Ordinary
+finite inputs execute compiled fused arithmetic. Nonfinite inputs and FZ
+mode use a test-only callback to Dynarmic's software FP model. A separate
+FZ/DN test checks that callback's result and FPSR against the model, not the
+x64 JIT: the x64 backend can disagree on IDC and IXC for FZ inputs, and its
+DN fast path does not always report IOC for QNaN plus infinity-times-zero.
+The x64 NaN correction used to multiply operands solely to classify that
+special case, raising a spurious UFC for tiny products. It now classifies
+absolute operand bits without FP arithmetic and explicitly sets IOC for
+the invalid product. A single-instruction S/D FMADD/FMSUB regression checks
+result bits and FPSR against the software model for both operand orders.
 An opt-in linked-loop microbenchmark executes one million dependent FP64 adds
 per sample. Three serial five-sample runs gave LLVM/Dynarmic warmed means
 of 3.67/4.95, 2.79/2.64 and 2.81/2.64 ms; the first pair is noisy. Fresh
@@ -163,6 +178,13 @@ Dynarmic JIT construction plus first execution measured 25.12, 14.55 and
 These short synthetic results do not show a reliable warmed-code advantage
 or predict an Amberlith speedup; the fresh baseline includes JIT object setup
 in addition to runtime compilation.
+An opt-in fused-loop benchmark executes one million dependent FP64 FMADDs.
+Three serial five-sample runs gave LLVM/Dynarmic warmed means of
+2.80/2.99, 2.68/3.03 and 2.70/3.01 ms; fresh Dynarmic construction and first
+run measured 15.23, 14.28 and 14.80 ms. LLVM O2 preparation took
+8.76-9.23 ms outside the timed interval. These are synthetic x64 measurements,
+not an Amberlith end-to-end performance improvement; the fresh baseline also
+includes JIT object setup.
 A separate CBZ/CBNZ/TBZ/TBNZ test compares non-looping two-destination exits,
 including forward and backward non-self targets, bit 31/32/63, both polarities,
 randomized registers, NZCV, and
@@ -260,8 +282,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 713 / 1,000 |
-| Share of full-profile guest-work proxy for those 713 blocks | 53.858% |
+| Eligible and isolated differential-tested at optimized-IR level | 753 / 1,000 |
+| Share of full-profile guest-work proxy for those 753 blocks | 68.9745% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -275,9 +297,9 @@ selected span length and code word: zero mismatches in this recorded run. Do
 not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
-leading remaining blockers are `FPMulAdd64` (31.06%), `FPSingleToDouble`
-(9.87%), unsupported terminals (7.73%), `FPDiv64` (7.27%) and
-`FPMulSub64` (6.52%).
+leading remaining blockers are `FPSingleToDouble` (9.87%), unsupported
+terminals (7.73%), `FPDiv64` (7.27%), `FPFixedU32ToDouble` (6.59%) and
+`FPDoubleToFixedU32` (2.80%).
 These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 
@@ -289,8 +311,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 713 isolated
-differential blocks represent 53.858%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 753 isolated
+differential blocks represent 68.9745%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -301,9 +323,10 @@ unlocked another 82; arithmetic/logical flag production unlocked nine; Q/D
 register transfer and lane operations unlocked 41; FP comparison unlocked 49;
 callback-backed vector memory unlocked 68 more; halfword memory and lane
 operations unlocked another 19; bitwise FP sign operations unlocked 10;
-strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four.
-The leading remaining near miss is fused multiply-add alone (38 blocks,
-14.97% of the full guest-work proxy).
+strict FP64 add/subtract unlocked 95; strict FP64 multiply unlocked four;
+strict fused FP64 multiply-add/subtract unlocked 40 more. The leading
+remaining near miss is an unsupported terminal alone (35 blocks, 4.24%
+of the full guest-work proxy).
 Next prioritize
 loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
