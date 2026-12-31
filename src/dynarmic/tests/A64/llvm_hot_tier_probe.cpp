@@ -147,6 +147,14 @@ std::uint64_t ProbeSingleToDoubleFallback(std::uint32_t bits, ProbeState* state,
     return result;
 }
 
+std::uint32_t ProbeDoubleToSingleFallback(std::uint64_t bits, ProbeState* state) {
+    FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
+    const auto result = FP::FPConvert<std::uint32_t, std::uint64_t>(bits,
+        FP::FPCR{static_cast<std::uint32_t>(state->fpcr)}, FP::RoundingMode::ToNearest_TieEven, fpsr);
+    state->fpsr = fpsr.Value();
+    return result;
+}
+
 void CheckLLVM(LLVMErrorRef error) {
     if (!error) {
         return;
@@ -237,6 +245,9 @@ bool SupportedOperation(const IR::Inst& inst) {
         break;
     case IR::Opcode::FPSingleToDouble:
         return inst.GetArg(1).IsImmediate();
+    case IR::Opcode::FPDoubleToSingle:
+        return inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(1).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
     case IR::Opcode::FPFixedU32ToDouble:
     case IR::Opcode::FPFixedS32ToDouble:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <= 32 &&
@@ -381,7 +392,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPMul64 || inst.GetOpcode() == IR::Opcode::FPDiv64 ||
                    inst.GetOpcode() == IR::Opcode::FPDiv32 || inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
-                   inst.GetOpcode() == IR::Opcode::FPSingleToDouble ||
+                   inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32;
         });
         const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
@@ -957,6 +968,50 @@ public:
 
                     LLVMPositionBuilderAtEnd(builder, joined);
                     value = LLVMBuildPhi(builder, i64, "widen_result");
+                    LLVMValueRef incoming[] = {native_bits, fallback_bits};
+                    LLVMBasicBlockRef blocks[] = {native, fallback};
+                    LLVMAddIncoming(value, incoming, blocks, 2);
+                    break;
+                }
+                case IR::Opcode::FPDoubleToSingle: {
+                    auto* bits = resolve(inst.GetArg(0), i64);
+                    auto* nonfinite = LLVMBuildICmp(builder, LLVMIntEQ,
+                        LLVMBuildAnd(builder, bits, LLVMConstInt(i64, 0x7ff0000000000000ULL, 0), "double_exponent"),
+                        LLVMConstInt(i64, 0x7ff0000000000000ULL, 0), "double_nonfinite");
+                    auto* native = LLVMAppendBasicBlockInContext(ctx, function, "narrow_native");
+                    auto* fallback = LLVMAppendBasicBlockInContext(ctx, function, "narrow_fallback");
+                    auto* joined = LLVMAppendBasicBlockInContext(ctx, function, "narrow_joined");
+                    LLVMBuildCondBr(builder, nonfinite, fallback, native);
+
+                    LLVMPositionBuilderAtEnd(builder, native);
+                    auto* double_type = LLVMDoubleTypeInContext(ctx);
+                    auto* single_type = LLVMFloatTypeInContext(ctx);
+                    LLVMTypeRef params[] = {double_type, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(single_type, params, 3, 0);
+                    constexpr const char* intrinsic_name = "llvm.experimental.constrained.fptrunc.f32.f64";
+                    auto* intrinsic = LLVMGetNamedFunction(module, intrinsic_name);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, intrinsic_name, intrinsic_type);
+                    LLVMValueRef args[] = {
+                        LLVMBuildBitCast(builder, bits, double_type, "double_value"),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.tonearest", 15)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                    };
+                    auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "narrowed");
+                    LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
+                    auto* native_bits = LLVMBuildBitCast(builder, converted, i32, "narrowed_bits");
+                    LLVMBuildBr(builder, joined);
+
+                    LLVMPositionBuilderAtEnd(builder, fallback);
+                    LLVMTypeRef fallback_params[] = {i64, pointer};
+                    auto* fallback_type = LLVMFunctionType(i32, fallback_params, 2, 0);
+                    auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                        reinterpret_cast<std::uintptr_t>(&ProbeDoubleToSingleFallback), 0), pointer);
+                    LLVMValueRef fallback_args[] = {bits, state};
+                    auto* fallback_bits = LLVMBuildCall2(builder, fallback_type, callback, fallback_args, 2, "software_narrow");
+                    LLVMBuildBr(builder, joined);
+
+                    LLVMPositionBuilderAtEnd(builder, joined);
+                    value = LLVMBuildPhi(builder, i32, "narrow_result");
                     LLVMValueRef incoming[] = {native_bits, fallback_bits};
                     LLVMBasicBlockRef blocks[] = {native, fallback};
                     LLVMAddIncoming(value, incoming, blocks, 2);
@@ -2858,6 +2913,126 @@ TEST_CASE("A64: LLVM FP32 division rounding differential", "[a64][llvm-probe]") 
         REQUIRE(state.pc == baseline.GetPC());
         REQUIRE(state.ticks == env.ticks_left);
     }
+}
+
+TEST_CASE("A64: LLVM double-to-single narrowing differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e6140a5, // fneg d5, d5
+        0x1e6240a0, // fcvt s0, d5
+        0x1e624062, // fcvt s2, d3
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x0010000000000000ULL},
+        std::uint64_t{0x36a0000000000000ULL}, // 2^-149, smallest single subnormal
+        std::bit_cast<std::uint64_t>(0.1),
+        std::bit_cast<std::uint64_t>(1.0 + 0x1p-24), // halfway between single 1 and its successor
+        std::bit_cast<std::uint64_t>(1.0),
+        std::bit_cast<std::uint64_t>(static_cast<double>(std::numeric_limits<float>::max())),
+        std::bit_cast<std::uint64_t>(0x1p128),
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0x7ff0000000000001ULL},
+        std::uint64_t{0xfff8000000000001ULL},
+    };
+    std::mt19937_64 random{0xd64f32a5};
+    for (std::size_t trial = 0; trial < patterns.size() * patterns.size() + 1024; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        state.vector[5][0] = trial < patterns.size() * patterns.size() ? patterns[trial % patterns.size()] : random();
+        state.vector[3][0] = trial < patterns.size() * patterns.size() ? patterns[trial / patterns.size()] : random();
+        state.reg[9] = 0;
+        state.ticks = block.CycleCount();
+        state.fpcr = ((trial % 2) << 24) | (((trial / 2) % 2) << 25);
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr << " source=0x" << std::hex << initial.vector[5][0]);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
+TEST_CASE("A64: LLVM double-to-single linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e624020, // fcvt s0, d1
+        0xd1000442, // sub x2, x2, #1
+        0xb5ffffc2, // cbnz x2, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    std::cout << "FP64 to FP32 LLVM preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(probe.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 2'000'000;
+    constexpr auto input = std::bit_cast<std::uint64_t>(0.1);
+    auto run_probe = [&] {
+        ProbeState state{};
+        state.vector[1][0] = input;
+        state.reg[2] = iterations;
+        state.ticks = iterations * 3;
+        probe.Run(&state);
+        return state;
+    };
+    auto run_baseline = [&](A64::Jit& jit) {
+        jit.SetVector(1, {input, 0});
+        jit.SetRegister(2, iterations);
+        jit.SetPC(0);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = iterations * 3;
+        jit.Run();
+        return jit.GetVector(0)[0];
+    };
+    const auto probe_result = run_probe();
+    REQUIRE(probe_result.vector[0][0] == std::bit_cast<std::uint32_t>(0.1f));
+    REQUIRE(probe_result.reg[2] == 0);
+    REQUIRE(probe_result.fpsr == 0x10);
+    REQUIRE(probe_result.pc == 12);
+    REQUIRE(probe_result.ticks == 0);
+    A64::Jit warmed{config};
+    REQUIRE(run_baseline(warmed) == probe_result.vector[0][0]);
+    REQUIRE(warmed.GetFpsr() == probe_result.fpsr);
+    REQUIRE(warmed.GetRegister(2) == 0);
+    REQUIRE(warmed.GetPC() == probe_result.pc);
+    REQUIRE(env.ticks_left == 0);
+    BENCHMARK("LLVM O2 precompiled FP64-to-FP32 trace") {
+        return run_probe().vector[0][0];
+    };
+    BENCHMARK("Dynarmic fresh FP64-to-FP32 JIT plus first Run") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh);
+    };
+    BENCHMARK("Dynarmic warmed FP64-to-FP32 linked x64") {
+        return run_baseline(warmed);
+    };
 }
 
 TEST_CASE("A64: LLVM FP32 divide and convert linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
