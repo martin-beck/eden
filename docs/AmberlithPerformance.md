@@ -1,0 +1,19 @@
+# Amberlith performance replay
+
+[Amberlith](https://github.com/scarletnx/amberlith) is a homebrew test program; its `.nro` does not need game decryption keys. Use the same binary and Eden settings on both sides of a comparison. Our runs used Amberlith 1.32.0 (`dbbecac`, NRO SHA-256 `223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba`) on Windows 11, an i7-1360P and Intel Iris Xe.
+
+## Level 3 workload
+
+Keep the executable in a portable directory with a `user` subdirectory. Put this line in `user/sdmc/amberlith/mode`:
+
+```text
+quick game level=3 frames=120 skip=game machine=eden baseline=locallevel3
+```
+
+`skip=game` omits the separate game-scene suite, not level 3. It avoids a sequence-dependent render-thread startup failure observed after a 120-frame game scene (`0xd401`, invalid current memory). Level 3 has a fixed crowd and records 1,995 draws, 128 dispatches and 41 submissions per frame. The `crowd=` and `parts=` mode words only shape level 5 and must not be used to describe this level-3 workload. The first frame warms up the device; five judged frames are excluded from timing, leaving 115 timed frames. Mandatory reference and CPU checks run first and take several minutes.
+
+Launch `eden.exe` with the absolute path to the `.nro` as its command-line game; the quick suite and CLI game exit automatically. Run the identical mode at least three times, waiting for each process to exit and retaining each log. Samples accumulate in `user/sdmc/amberlith/baseline/locallevel3.jsonl`. Then replace `baseline=locallevel3` with `compare=locallevel3` for candidate runs. Check each report's `summary`, individual judged frames, and `baseline_summary`; a normal process exit does not imply every case passed. Do not mix frame counts, devices, clocks, resolution settings, or debug modes.
+
+Our release profile used Vulkan, `Renderer.debug=false`, `gpu_accuracy=1`, `fast_gpu_time=0` (Normal GPU clock), `resolution_setup=3`, and `use_vsync=2`. Three 120-frame runs measured 8.73, 9.66 and 10.33 ms mean render-thread time, with 2.90, 3.03 and 3.25 ms mean recording/submitting. With `Renderer.debug=true` and validation enabled, the same workload measured 32.49, 31.53 and 31.86 ms render time. Never compare a candidate across these modes. Use `--profile-output <path>` only for diagnostics, since profiling itself changes timings.
+
+At this baseline, the final judged image failed reproducibly: frame 119 had 49,722 of 921,600 pixels outside tolerance, by at most 18 channel codes, concentrated on the right-side hill/grass/smoke. Four earlier judged frames and compute readbacks passed. Validation mode also reported three initial sampled-image `GENERAL` versus `UNDEFINED` layout errors. Preserve these outcomes when assessing a performance patch.
