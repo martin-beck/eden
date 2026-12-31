@@ -96,8 +96,9 @@ no normal-exit profile. Keep that failure separate from the CPU-tier decision.
 
 ## Amberlith instruction census
 
-The opt-in test probe currently lowers optimized Dynarmic A64 IR for a small
-integer subset into LLVM IR and executes its x86-64 output. Five synthetic guest
+The opt-in test probe currently lowers optimized Dynarmic A64 IR for an integer
+subset and normal callback-backed 8/32/64-bit reads into LLVM IR and executes
+its x86-64 output. Five synthetic guest
 loops, including a 13-instruction mixed arithmetic/countdown kernel, mixed
 32/64-bit arithmetic, and 32/64-bit compare/conditional exits are checked
 against Dynarmic with randomized registers, NZCV, PC and tick budgets. A
@@ -107,6 +108,10 @@ checks seven further profiled integer/conditional blocks, including mixed
 32/64-bit arithmetic and unsigned/signed branches. The 16 A64 condition
 codes are also compared on boundary and randomized operands. This does not
 establish correctness for the other Amberlith blocks or the full A64 instruction set.
+A separate synthetic mixed-width read test compares byte, word and doubleword
+values and callback order at mapped, unaligned, zero and wrapping addresses.
+It also rejects an ordered read access type. The test callback is not the
+emulator fastmem or fault path; this does not admit reads to a production tier.
 
 An opt-in optimized-IR census translates the top 1,000 recorded blocks from
 the matching local NRO. Generate its versioned candidate manifest with
@@ -123,8 +128,9 @@ or edited test input, but is not a security signature. This is a fixed-run
 census; regenerate and review
 the pinned values for a new profile. Keep the NRO and profile hashes below
 paired with it. For each eligible optimized-IR block, LLVM O2
-compiles x86-64 code and compares all 31 registers, PC, NZCV and ticks with
-Dynarmic over 24 deterministic randomized states. This remains isolated
+compiles x86-64 code and compares all 31 registers, PC, NZCV, ticks and memory
+read callback order with Dynarmic over 24 deterministic randomized states.
+This remains isolated
 one-block testing, not all exits, sequences, memory faults, or Eden dispatch.
 
 `node tools/analyze_a64_hot_blocks.mjs PROFILE NRO LOAD_BASE LLVM_MC 1000`
@@ -145,8 +151,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 109 / 1,000 |
-| Share of full-profile guest-work proxy for those 109 blocks | 4.418% |
+| Eligible and isolated differential-tested at optimized-IR level | 178 / 1,000 |
+| Share of full-profile guest-work proxy for those 178 blocks | 7.255% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -161,7 +167,7 @@ not treat 100% matching here as a general guarantee for other processes or
 load bases. Blocker percentages are non-additive shares of full-profile
 guest-work proxy for blocks containing each unsupported IR operation. The
 leading blockers are `ZeroExtendLongToQuad` (68.76%), `SetQ` (68.15%),
-`VectorGetElement64` (66.47%), `GetQ` (60.55%), `ReadMemory64` (56.70%) and
+`VectorGetElement64` (66.47%), `GetQ` (60.55%), `ReadMemory64` (49.91%) and
 `FPCompare64` (45.62%). These are co-occurring blockers in whole blocks, not
 per-operation host costs.
 
@@ -173,9 +179,12 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 109 isolated
-differential blocks represent 4.418%. Neither is a host-time or throughput
-result. Next prioritize integer `mov`, loads/stores and their fault
+2.60% of the full profile's `entries * guest_cycles`; the broader 178 isolated
+differential blocks represent 7.255%. Neither is a host-time or throughput
+result. The near-miss census groups complete blockers: normal byte and word
+reads plus zero-extension unlocked 69 more isolated blocks; the leading
+remaining two-op near miss is byte extraction plus byte stores (1.34% of
+full-profile guest-work proxy). Next prioritize loads/stores and their fault
 semantics; substantial top-block coverage also requires FP/SIMD including
 compare, multiply-add and conditional select. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
