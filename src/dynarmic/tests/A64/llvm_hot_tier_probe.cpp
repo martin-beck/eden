@@ -160,8 +160,11 @@ std::uint64_t ProbeFmaFallback(std::uint64_t addend, std::uint64_t lhs, std::uin
     return result;
 }
 
+thread_local std::uint64_t vector_fma_corrections{};
+
 std::uint64_t ProbeVectorFmaFallback(std::uint64_t addend, std::uint64_t lhs, std::uint64_t rhs,
                                      std::uint64_t native_result, ProbeState* state) {
+    ++vector_fma_corrections;
     FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
     const FP::FPCR fpcr{static_cast<std::uint32_t>(state->fpcr)};
     constexpr std::uint64_t non_sign_mask = 0x7fffffffffffffffULL;
@@ -5257,7 +5260,16 @@ TEST_CASE("A64: LLVM FP64 vector fused multiply-add differential", "[a64][llvm-p
     };
     std::mt19937_64 random{0xf6a643};
     constexpr auto matrix_size = patterns.size() * patterns.size();
-    for (std::size_t trial = 0; trial < matrix_size * 16 + 256; ++trial) {
+    constexpr std::array directed{
+        std::array<std::uint64_t, 3>{0x7ff8000000000001ULL, 0, 0x7ff0000000000000ULL},
+        std::array<std::uint64_t, 3>{0x7ff8000000000001ULL, 0x7ff0000000000000ULL, 0},
+        std::array<std::uint64_t, 3>{0, 0x0010000000000000ULL, 0x3fefffffffffffffULL},
+        std::array<std::uint64_t, 3>{0, 0x8010000000000000ULL, 0x3fefffffffffffffULL},
+        std::array<std::uint64_t, 3>{0x0010000000000000ULL, 0x8010000000000000ULL, 0x3ca0000000000000ULL},
+        std::array<std::uint64_t, 3>{0, 0x0010000000000000ULL, std::bit_cast<std::uint64_t>(1.0)},
+    };
+    constexpr auto directed_start = matrix_size * 16 + 256;
+    for (std::size_t trial = 0; trial < directed_start + directed.size() * 16; ++trial) {
         ProbeState state{};
         for (auto& reg : state.reg) reg = random();
         for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
@@ -5269,17 +5281,26 @@ TEST_CASE("A64: LLVM FP64 vector fused multiply-add differential", "[a64][llvm-p
             state.vector[3] = {patterns[(pair / 17) % patterns.size()], patterns[(pair / 19) % patterns.size()]};
             state.vector[4] = {patterns[(pair / 23) % patterns.size()], patterns[(pair / 29) % patterns.size()]};
             state.vector[5] = {patterns[(pair / 31) % patterns.size()], patterns[(pair / 37) % patterns.size()]};
+        } else if (trial >= directed_start) {
+            const auto& operands = directed[(trial - directed_start) / 16];
+            state.vector[0] = {operands[0], 0};
+            state.vector[1] = {operands[1], std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[2] = {operands[2], std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[3] = {0, 0};
+            state.vector[4] = {std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[5] = {std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(1.0)};
         }
-        state.reg[9] = 1 + trial % 3;
+        state.reg[9] = trial >= directed_start ? 1 : 1 + trial % 3;
         state.ticks = block.CycleCount() * state.reg[9];
         state.nzcv = random() & 0xf0000000;
-        const auto mode = (trial / matrix_size) % 16;
+        const auto mode = trial >= directed_start ? (trial - directed_start) % 16 : (trial / matrix_size) % 16;
         state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
-        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        state.fpsr = trial >= directed_start ? 0 : trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
         const auto initial = state;
 #if defined(__x86_64__) || defined(_M_X64)
         const auto host_mxcsr = _mm_getcsr();
 #endif
+        if (trial >= directed_start) vector_fma_corrections = 0;
         probe.Run(&state);
 #if defined(__x86_64__) || defined(_M_X64)
         REQUIRE(_mm_getcsr() == host_mxcsr);
@@ -5306,6 +5327,16 @@ TEST_CASE("A64: LLVM FP64 vector fused multiply-add differential", "[a64][llvm-p
         REQUIRE(state.nzcv == baseline.GetPstate());
         REQUIRE(state.fpcr == baseline.GetFpcr());
         REQUIRE(state.fpsr == baseline.GetFpsr());
+        if (trial >= directed_start && trial < directed_start + 2 * 16) {
+            REQUIRE((state.fpsr & 1) == 0);
+        }
+        if (trial >= directed_start + 2 * 16 && trial < directed_start + 3 * 16 && (mode / 4) % 2) {
+            REQUIRE(state.vector[0][0] == 0);
+        }
+        if (trial >= directed_start + 5 * 16 && (mode / 4) % 2) {
+            REQUIRE(state.vector[0][0] == 0x0010000000000000ULL);
+            REQUIRE(vector_fma_corrections != 0);
+        }
     }
 }
 

@@ -534,8 +534,11 @@ one linked trace, not an installed hybrid or a measured Amberlith gain.
 Two-lane FP64 vector fused multiply-add now uses a constrained native FMA
 and corrects NaN payload/default selection and FZ smallest-normal rounding
 when needed, following the tested x64 backend. A two-FMA linked loop compares
-6,656 runs across all FPCR rounding, FZ and DN combinations, boundary and
-random FP bits, multiple iterations and full state (459,268 assertions).
+6,752 runs across all FPCR rounding, FZ and DN combinations, boundary and
+random FP bits, multiple iterations and full state (465,948 assertions).
+Directed one-iteration cases start with clear FPSR and check the QNaN-addend
+and zero-times-infinity ordering, a flushed FZ result, and an exact
+smallest-normal result that enters the FZ correction callback.
 The fixed hidden census admits 984 / 1,000 blocks, 98.6591% of the full
 guest-work proxy, with 10,323,522 assertions and zero text-span mismatches.
 Only the observed FPCR-controlled IR form is eligible.
