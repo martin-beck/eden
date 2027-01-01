@@ -54,12 +54,20 @@ struct Block {
     std::size_t ir_ops{0};
     std::size_t host_bytes{0};
 };
+struct CompositeSample {
+    std::uint64_t request_index;
+    std::uint64_t request_delay_ns;
+    std::uint64_t renderer_ns;
+};
 struct State {
     std::atomic<bool> enabled{false};
     std::atomic<std::uint64_t> next_session{1};
+    std::atomic<std::uint64_t> next_composite_index{1};
     bool started = false;
     std::array<Totals, names.size()> totals;
     std::mutex mutex;
+    std::vector<CompositeSample> composites;
+    std::uint64_t dropped_composites = 0;
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::unique_ptr<Block>> blocks;
     std::map<std::uint64_t, std::unique_ptr<HotTransitionCounters>> transition_sessions;
     std::unordered_set<std::uint64_t> selected_descriptors;
@@ -250,6 +258,27 @@ void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept {
            !total.maximum.compare_exchange_weak(maximum, value, std::memory_order_relaxed)) {}
 }
 
+std::uint64_t NewCompositeIndex() noexcept {
+    if (!Enabled()) return 0;
+    return GetState().next_composite_index.fetch_add(1, std::memory_order_relaxed);
+}
+
+void RecordComposite(std::uint64_t request_index, std::chrono::nanoseconds request_delay,
+                     std::chrono::nanoseconds renderer_time) noexcept try {
+    if (!Enabled()) return;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    constexpr std::size_t max_samples = 4096;
+    if (state.composites.size() == max_samples) {
+        ++state.dropped_composites;
+        return;
+    }
+    state.composites.push_back({request_index, static_cast<std::uint64_t>(request_delay.count()),
+                                static_cast<std::uint64_t>(renderer_time.count())});
+} catch (...) {
+    // Profiling must not interrupt presentation.
+}
+
 std::uint64_t NewJitSession() noexcept {
     return GetState().next_session.fetch_add(1, std::memory_order_relaxed);
 }
@@ -354,7 +383,16 @@ void WriteReport() {
                            block->compilations, block->compile_ns, block->guest_cycles,
                            block->ir_ops, block->host_bytes);
     }
-    out << "]";
+    out << "],\"composites\":{\"time_unit\":\"host_wall_ns\",\"dropped\":"
+        << state.dropped_composites << ",\"samples\":[";
+    std::ranges::sort(state.composites, {}, &CompositeSample::request_index);
+    for (std::size_t i = 0; i < state.composites.size(); ++i) {
+        if (i != 0) out << ',';
+        const auto& sample = state.composites[i];
+        out << std::format("{{\"request_index\":{},\"request_delay_ns\":{},\"renderer_ns\":{}}}",
+                           sample.request_index, sample.request_delay_ns, sample.renderer_ns);
+    }
+    out << "]}";
     if (!state.candidate_status.empty()) {
         out << std::format(",\"selected_boundaries\":{{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"{}\"",
                            state.candidate_status);
