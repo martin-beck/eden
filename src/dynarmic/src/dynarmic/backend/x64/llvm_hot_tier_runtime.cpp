@@ -3,6 +3,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <memory>
 
@@ -131,9 +134,22 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     blocks->enable_cycle_counting = config.enable_cycle_counting;
     blocks->wall_clock_cntpct = config.wall_clock_cntpct;
     if (!config.callbacks) return {blocks, candidates.size()};
+    std::uint32_t min_words = 0;
+    if (const char* text = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) {
+        const char* end = text + std::strlen(text);
+        const auto [parsed_end, error] = std::from_chars(text, end, min_words, 10);
+        // A malformed opt-in must not accidentally install the unfiltered set.
+        if (error != std::errc{} || parsed_end != end || min_words == 0 || min_words > 1024) {
+            return {blocks, candidates.size()};
+        }
+    }
     auto session = std::make_shared<LLVMCompileSession>();
     std::size_t rejected = 0;
     for (const auto& candidate : candidates) {
+        if (candidate.ByteSize() / sizeof(std::uint32_t) < min_words) {
+            ++rejected;
+            continue;
+        }
         const auto location = candidate.Validate(*config.callbacks, load_base);
         if (!location) {
             ++rejected;

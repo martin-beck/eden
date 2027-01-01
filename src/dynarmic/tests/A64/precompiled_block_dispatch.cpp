@@ -15,6 +15,9 @@
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/interface/A64/precompiled_blocks.h"
 #include "dynarmic/tests/A64/testenv.h"
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
+#endif
 
 namespace {
 
@@ -61,7 +64,104 @@ struct ScopedLinkExperiment {
     }
 };
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+struct ScopedMinWords {
+    std::optional<std::string> previous;
+
+    ScopedMinWords() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) previous = value;
+    }
+    ~ScopedMinWords() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_MIN_WORDS", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_MIN_WORDS", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_MIN_WORDS");
+#endif
+    }
+};
+#endif
+
 }  // namespace
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM minimum words filters installs without changing the manifest", "[a64][hot-block][llvm]") {
+    ScopedMinWords setting;
+    constexpr std::uint64_t load_base = 0x1000;
+    constexpr std::uint64_t short_pc = 0x1040;
+    constexpr std::uint64_t long_pc = 0x1048;
+    A64TestEnv env;
+    env.code_mem_start_address = short_pc;
+    env.code_mem = {0x91000400, 0x14000000}; // ADD X0, X0, #1; B .
+    std::vector<std::uint32_t> long_words(15, 0x91000421); // ADD X1, X1, #1
+    long_words.push_back(0x14000000); // B .
+    env.code_mem.insert(env.code_mem.end(), long_words.begin(), long_words.end());
+    const auto short_candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        short_pc, short_pc, load_base, 0x40, 0x100, {env.code_mem[0], env.code_mem[1]});
+    const auto long_candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        long_pc, long_pc, load_base, 0x48, 0x100, long_words);
+    REQUIRE(short_candidate);
+    REQUIRE(long_candidate);
+    const std::vector<Dynarmic::A64::HotBlockCandidate> candidates{*short_candidate, *long_candidate};
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+
+    ScopedMinWords::Set(nullptr);
+    const auto unfiltered = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+    REQUIRE(unfiltered.blocks->blocks.size() == 2);
+    REQUIRE(unfiltered.rejected == 0);
+
+    ScopedMinWords::Set("16");
+    const auto filtered = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+    REQUIRE(candidates.size() == 2);
+    REQUIRE(filtered.blocks->blocks.size() == 1);
+    REQUIRE(filtered.blocks->blocks[0].candidate.ImageOffset() == long_candidate->ImageOffset());
+    REQUIRE(filtered.rejected == 1);
+
+    config.precompiled_blocks = filtered.blocks;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetPC(short_pc);
+    env.ticks_left = 2;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(jit.GetRegister(0) == 1); // The filtered entry uses ordinary JIT fallback.
+    REQUIRE(env.ticks_left == 0);
+
+    jit.SetPC(long_pc);
+    env.ticks_left = 16;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(jit.GetRegister(1) == 15);
+    REQUIRE(env.ticks_left == 0);
+
+    env.code_mem[2] = 0x91000821; // Change the native entry to ADD X1, X1, #2.
+    jit.InvalidateCacheRange(long_pc, 4);
+    jit.SetPC(long_pc);
+    env.ticks_left = 16;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(jit.GetRegister(1) == 31); // Revoked entry must read the new code.
+    jit.ClearCache();
+    jit.SetPC(long_pc);
+    env.ticks_left = 16;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(jit.GetRegister(1) == 47);
+
+    for (const char* above_block : {"17", "1024"}) {
+        ScopedMinWords::Set(above_block);
+        const auto rejected = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+        REQUIRE(rejected.blocks->blocks.empty());
+        REQUIRE(rejected.rejected == candidates.size());
+    }
+
+    for (const char* invalid : {"0", "16x", "-1", "+16", " 16", "1025", "99999999999999999999999999999"}) {
+        ScopedMinWords::Set(invalid);
+        const auto rejected = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+        INFO(invalid);
+        REQUIRE(rejected.blocks->blocks.empty());
+        REQUIRE(rejected.rejected == candidates.size());
+    }
+}
+#endif
 
 TEST_CASE("A64 precompiled entry dispatches and revokes on invalidation", "[a64][hot-block]") {
     A64TestEnv env;
