@@ -3,6 +3,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -13,6 +14,8 @@
 #include "common/logging.h"
 #include "common/adpf.h"
 #include "core/core.h"
+#include "core/amberlith_cpu_identity.h"
+#include "core/amberlith_cpu_timer.h"
 
 #include "launch_timestamp_cache.h"
 #include "core/core_host.h"
@@ -26,6 +29,7 @@
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/kernel/k_process.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/frontend/applets.h"
@@ -249,6 +253,11 @@ struct System::Impl {
 
         // Register with applet manager
         // All threads are started, begin main process execution, now that we're in the clear
+        const char* timer_opt_in = std::getenv("EDEN_AMBERLITH_CPU_TIMER");
+        const bool timer_requested = timer_opt_in && std::string_view{timer_opt_in} == "1";
+        amberlith_cpu_timer.Configure(params.applet_type == Service::AM::AppletType::Application &&
+                                      app_loader->GetFileType() == Loader::FileType::NRO &&
+                                      IsAmberlithCpuTimerNro(file, timer_requested));
         applet_manager.CreateAndInsertByFrontendAppletParameters(std::move(process), params);
 
         if (Settings::values.gamecard_inserted) {
@@ -285,6 +294,7 @@ struct System::Impl {
     }
 
     void ShutdownMainProcess() {
+        amberlith_cpu_timer.Configure(false);
         SetShuttingDown(true);
         Common::ADPF::Shutdown();
 
@@ -416,6 +426,7 @@ struct System::Impl {
     std::array<u8, 0x20> build_id{};
 
     std::string current_application_filepath;
+    AmberlithCpuTimer amberlith_cpu_timer;
 
     /// Service manager
     std::shared_ptr<Service::SM::ServiceManager> service_manager;
@@ -512,7 +523,28 @@ void System::InitializeDebugger() {
 
 SystemResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::string& filepath,
                                 Service::AM::FrontendAppletParameters& params) {
+    impl->amberlith_cpu_timer.Configure(false);
     return impl->Load(*this, emu_window, filepath, params);
+}
+
+void System::StartAmberlithCpuTimer(const Kernel::KProcess& process) {
+    if (impl->kernel.ApplicationProcess() == &process) {
+        impl->amberlith_cpu_timer.Start(process.GetProcessId());
+    }
+}
+
+void System::CancelAmberlithCpuTimer(const Kernel::KProcess& process) {
+    impl->amberlith_cpu_timer.Cancel(process.GetProcessId());
+}
+
+void System::FinishAmberlithCpuTimer(const Kernel::KProcess& process, std::string_view message) {
+    if (impl->kernel.ApplicationProcess() != &process) {
+        return;
+    }
+    if (const auto elapsed_ns = impl->amberlith_cpu_timer.Finish(process.GetProcessId(), message)) {
+        LOG_INFO(Core, R"({{"type":"amberlith_cpu_execution","elapsed_ns":{},"boundary":"pre_main_thread_run_to_done"}})",
+                 *elapsed_ns);
+    }
 }
 
 bool System::IsPoweredOn() const {

@@ -1032,6 +1032,10 @@ Result KProcess::Run(KernelCore& kernel, s32 priority, size_t stack_size) {
     }
 
     // Run our thread.
+    kernel.System().StartAmberlithCpuTimer(*this);
+    ON_RESULT_FAILURE_2 {
+        kernel.System().CancelAmberlithCpuTimer(*this);
+    };
     R_TRY(main_thread->Run(kernel));
 
     // Open a reference to represent that we're running.

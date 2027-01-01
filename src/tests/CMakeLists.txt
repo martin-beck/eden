@@ -17,6 +17,7 @@ add_executable(tests
     common/scratch_buffer.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp
+    core/amberlith_cpu_timer.cpp
     core/amiibo_crypto.cpp
     core/arm_simd_round_narrow.cpp
     core/arm_simd_round_int.cpp

@@ -5,6 +5,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 
 add_library(core STATIC
+    amberlith_cpu_identity.cpp
+    amberlith_cpu_identity.h
+    amberlith_cpu_timer.h
     arm/arm_interface.cpp
     arm/arm_interface.h
     arm/debug.cpp

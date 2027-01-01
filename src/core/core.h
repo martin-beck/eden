@@ -13,6 +13,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/file_sys/vfs/vfs_types.h"
@@ -212,6 +213,10 @@ public:
     [[nodiscard]] SystemResultStatus Load(Frontend::EmuWindow& emu_window,
                                           const std::string& filepath,
                                           Service::AM::FrontendAppletParameters& params);
+
+    void StartAmberlithCpuTimer(const Kernel::KProcess& process);
+    void CancelAmberlithCpuTimer(const Kernel::KProcess& process);
+    void FinishAmberlithCpuTimer(const Kernel::KProcess& process, std::string_view message);
 
     /**
      * Indicates if the emulated system is powered on (all subsystems initialized and able to run an
