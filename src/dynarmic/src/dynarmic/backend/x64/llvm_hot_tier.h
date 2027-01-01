@@ -552,6 +552,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorAdd16:
     case IR::Opcode::VectorAdd64:
     case IR::Opcode::VectorSub32:
+    case IR::Opcode::VectorSub64:
     case IR::Opcode::VectorMinS32:
     case IR::Opcode::VectorMaxS32:
     case IR::Opcode::VectorMaxU32:
@@ -1344,11 +1345,15 @@ public:
                                              i128, "signed_widened_products");
                     break;
                 }
-                case IR::Opcode::VectorAdd64: {
+                case IR::Opcode::VectorAdd64:
+                case IR::Opcode::VectorSub64: {
                     auto* lanes = LLVMVectorType(i64, 2);
                     auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "add_long_lhs");
                     auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "add_long_rhs");
-                    value = LLVMBuildBitCast(builder, LLVMBuildAdd(builder, lhs, rhs, "add_long_lanes"), i128, "add_long_vector");
+                    auto* result = inst.GetOpcode() == IR::Opcode::VectorAdd64 ?
+                        LLVMBuildAdd(builder, lhs, rhs, "add_long_lanes") :
+                        LLVMBuildSub(builder, lhs, rhs, "subtract_long_lanes");
+                    value = LLVMBuildBitCast(builder, result, i128, "long_vector");
                     break;
                 }
                 case IR::Opcode::VectorAdd16: {
