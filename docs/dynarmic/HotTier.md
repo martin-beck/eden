@@ -5,6 +5,12 @@ integrated LLVM backend. The existing Dynarmic x64 emitter remains the default.
 Do not enable a second tier for users until the
 correctness and performance gates below pass on unprofiled builds.
 
+A separate A64 direct-branch regression is now guarded: backward `B`/`BL`
+edges use a cycle-checked link, while forward links retain the fast terminal.
+A warmed fast forward link may execute one extra block past a small tick budget;
+the next backward edge returns rather than spinning indefinitely. Indirect
+`BR` fast-dispatch and RSB hit loops require separate budget coverage.
+
 ## Evidence and limits
 
 On a Windows x86-64 host (Core i7-1360P), Eden ran Amberlith 1.32.0 in

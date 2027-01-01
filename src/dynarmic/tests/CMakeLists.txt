@@ -53,6 +53,7 @@ if (ARCHITECTURE_x86_64)
     target_link_libraries(dynarmic_tests PRIVATE xbyak::xbyak)
     target_sources(dynarmic_tests PRIVATE
         A64/fp_fused_nan.cpp
+        A64/backward_fast_link.cpp
         A64/fp_to_fixed_flags.cpp
         A64/hot_tier_benchmark.cpp
         A64/precompiled_block_dispatch.cpp
