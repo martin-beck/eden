@@ -8,6 +8,9 @@
 
 #include "dynarmic/backend/x64/a64_emit_x64.h"
 #include "common/performance_profile.h"
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "dynarmic/backend/x64/hot_tier_liveness.h"
+#endif
 
 #include <format>
 #include "common/assert.h"
@@ -102,6 +105,29 @@ CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
 }
 
 void A64EmitX64::EmitNativeTransition(bool precompiled) {
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    if (liveness) {
+        static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
+        auto& counters = liveness->ExecutedBlocks();
+        auto* const entry = precompiled ? &counters.precompiled_entries : &counters.jit_entries;
+        auto* const crossing = precompiled ? &counters.jit_to_precompiled : &counters.precompiled_to_jit;
+        Xbyak::Label no_crossing;
+        code.push(rax);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(entry));
+        code.lock();
+        code.inc(code.qword[rax]);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(&last_liveness_tier));
+        code.cmp(code.qword[rax], precompiled ? 0 : 1);
+        code.jne(no_crossing);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(crossing));
+        code.lock();
+        code.inc(code.qword[rax]);
+        code.L(no_crossing);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(&last_liveness_tier));
+        code.mov(code.qword[rax], precompiled ? 1 : 0);
+        code.pop(rax);
+    }
+#endif
     const auto probe = ::Common::PerformanceProfile::NativeTransitionProbe(profile_session, precompiled);
     if (!probe.counters) return;
     using Counters = ::Common::PerformanceProfile::HotTransitionCounters;

@@ -141,6 +141,7 @@ public:
         if (!prepared_blocks.empty()) {
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
             liveness = HotTier::Liveness::AcquireFromEnv();
+            if (liveness) emitter.SetLiveness(liveness.get());
 #endif
             ::Common::PerformanceProfile::EnableNativeTransitions(emitter.ProfileSession());
         }
@@ -153,6 +154,9 @@ public:
         ASSERT(!is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
         ::Common::PerformanceProfile::ResetTransitionHistory(emitter.ProfileSession());
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        if (liveness) emitter.ResetLivenessTier();
+#endif
         is_executing = true;
         // TODO: Check code alignment
         const CodePtr current_code_ptr = [this] {
@@ -179,6 +183,9 @@ public:
         ASSERT(!is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
         ::Common::PerformanceProfile::ResetTransitionHistory(emitter.ProfileSession());
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        if (liveness) emitter.ResetLivenessTier();
+#endif
         is_executing = true;
         const CodePtr step_ptr = GetCurrentSingleStep();
         const HaltReason hr = [this, step_ptr] {

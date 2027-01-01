@@ -26,6 +26,8 @@
 
 import common.container;
 
+namespace Dynarmic::A64::HotTier { class Liveness; }
+
 namespace Dynarmic::Backend::X64 {
 
 struct A64EmitContext final : public EmitContext {
@@ -55,6 +57,10 @@ public:
                                 void* context);
     void EmitNativeTransition(bool precompiled);
     u64 ProfileSession() const { return profile_session; }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    void SetLiveness(A64::HotTier::Liveness* reporter) noexcept { liveness = reporter; }
+    void ResetLivenessTier() noexcept { last_liveness_tier = 2; }
+#endif
 
     void ClearCache() override;
 
@@ -140,6 +146,11 @@ public:
     FastDispatchEntry& (*fast_dispatch_table_lookup)(u64) = nullptr;
     A64::Jit* jit_interface = nullptr;
     u64 profile_session = 0;
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    A64::HotTier::Liveness* liveness = nullptr;
+    // Each JIT has its own execution history; 2 means no entry yet in this Run/Step.
+    u64 last_liveness_tier = 2;
+#endif
     void (*memory_read_128)() = nullptr;
     void (*memory_write_128)() = nullptr;
     void (*memory_exclusive_write_128)() = nullptr;

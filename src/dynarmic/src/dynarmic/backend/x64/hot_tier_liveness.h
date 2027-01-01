@@ -19,6 +19,13 @@ namespace Dynarmic::A64::HotTier {
 // Diagnostic only. The worker owns all I/O; guest paths touch relaxed atomics only.
 class Liveness final {
 public:
+    struct NativeCounters {
+        std::atomic<std::uint64_t> precompiled_entries{};
+        std::atomic<std::uint64_t> jit_entries{};
+        std::atomic<std::uint64_t> precompiled_to_jit{};
+        std::atomic<std::uint64_t> jit_to_precompiled{};
+    };
+
     static std::shared_ptr<Liveness> AcquireFromEnv() noexcept;
     ~Liveness();
 
@@ -32,6 +39,7 @@ public:
     void ScalarCallbackWrite() noexcept;
     void PageTableHit() noexcept;
     void PageTableFallback() noexcept;
+    NativeCounters& ExecutedBlocks() noexcept { return native_counters; }
 
 private:
     explicit Liveness(const std::filesystem::path& path) noexcept;
@@ -49,6 +57,7 @@ private:
     std::uint64_t sequence{};
     std::atomic<std::uint64_t> selected_dispatches{};
     std::atomic<std::uint64_t> jit_dispatches{};
+    NativeCounters native_counters{};
     std::atomic<std::uint64_t> last_descriptor{};
     std::atomic<std::uint64_t> bridge_entries{};
     std::atomic<std::uint64_t> bridge_exits{};

@@ -174,11 +174,16 @@ bool Liveness::Snapshot(bool final) noexcept {
         const auto dispatch_descriptor = Load(last_descriptor);
         const auto bridge_descriptor = Load(last_bridge_descriptor);
         std::ostringstream line;
-        line << "{\"schema\":1,\"session_start_unix_ms\":" << session_start_unix_ms
+        line << "{\"schema\":2,\"session_start_unix_ms\":" << session_start_unix_ms
              << ",\"seq\":" << sequence++ << ",\"final\":" << (final ? "true" : "false")
              << ",\"dispatch_scope\":\"lookup\",\"sample_consistency\":\"relaxed\""
              << ",\"selected_dispatches\":" << Load(selected_dispatches)
              << ",\"jit_dispatches\":" << Load(jit_dispatches)
+             << ",\"native_scope\":\"executed_block_entry\""
+             << ",\"precompiled_entries\":" << Load(native_counters.precompiled_entries)
+             << ",\"jit_entries\":" << Load(native_counters.jit_entries)
+             << ",\"precompiled_to_jit\":" << Load(native_counters.precompiled_to_jit)
+             << ",\"jit_to_precompiled\":" << Load(native_counters.jit_to_precompiled)
              << ",\"last_descriptor\":\"" << Hex(dispatch_descriptor) << '"'
              << ",\"last_pc\":\"" << Hex(PC(dispatch_descriptor)) << '"'
              << ",\"bridge_entries\":" << Load(bridge_entries)

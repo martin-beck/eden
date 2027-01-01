@@ -89,6 +89,25 @@ struct ScopedMinWords {
     }
 };
 
+struct ScopedLinkExperiment {
+    std::optional<std::string> previous;
+
+    explicit ScopedLinkExperiment(bool enabled) {
+        if (const char* value = std::getenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT")) previous = value;
+        Set(enabled ? "1" : "");
+    }
+    ~ScopedLinkExperiment() { Set(previous ? previous->c_str() : ""); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT", value);
+#else
+        if (*value) setenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT", value, 1);
+        else unsetenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT");
+#endif
+    }
+};
+
 struct TemporaryJsonl {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
         ("eden-hot-liveness-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
@@ -103,6 +122,10 @@ struct Snapshot {
     bool final{};
     std::uint64_t selected_dispatches{};
     std::uint64_t jit_dispatches{};
+    std::uint64_t precompiled_entries{};
+    std::uint64_t jit_entries{};
+    std::uint64_t precompiled_to_jit{};
+    std::uint64_t jit_to_precompiled{};
     std::string last_descriptor;
     std::string last_pc;
     std::uint64_t bridge_entries{};
@@ -159,13 +182,18 @@ std::optional<Snapshot> ParseSnapshot(std::string_view line) {
     std::uint64_t ignored{};
     std::string scope;
     std::string consistency;
-    if (!r.Consume("{\"schema\":") || !r.UInt(ignored) || ignored != 1 ||
+    if (!r.Consume("{\"schema\":") || !r.UInt(ignored) || ignored != 2 ||
         !r.Field("session_start_unix_ms", ignored) || !r.Field("seq", ignored) ||
         !r.Field("final") || !(r.Consume("true") ? (s.final = true) : r.Consume("false")) ||
         !r.Field("dispatch_scope", scope) || scope != "lookup" ||
         !r.Field("sample_consistency", consistency) || consistency != "relaxed" ||
         !r.Field("selected_dispatches", s.selected_dispatches) ||
         !r.Field("jit_dispatches", s.jit_dispatches) ||
+        !r.Field("native_scope", scope) || scope != "executed_block_entry" ||
+        !r.Field("precompiled_entries", s.precompiled_entries) ||
+        !r.Field("jit_entries", s.jit_entries) ||
+        !r.Field("precompiled_to_jit", s.precompiled_to_jit) ||
+        !r.Field("jit_to_precompiled", s.jit_to_precompiled) ||
         !r.Field("last_descriptor", s.last_descriptor) || !r.Field("last_pc", s.last_pc) ||
         !r.Field("bridge_entries", s.bridge_entries) || !r.Field("bridge_exits", s.bridge_exits) ||
         !r.Field("bridge_in_flight", s.bridge_in_flight) ||
@@ -208,6 +236,12 @@ std::string LastLine(const std::filesystem::path& path) {
 void SelectedEntry(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
     ++*static_cast<int*>(context);
     jit.SetPC(0x1044);
+    remaining -= 2;
+}
+
+void AlternateToJit(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    ++*static_cast<int*>(context);
+    jit.SetPC(0x1048);
     remaining -= 2;
 }
 
@@ -410,4 +444,69 @@ TEST_CASE("A64 hot-tier liveness records real prepared scalar bridge calls", "[a
     REQUIRE(snapshot->scalar_callback_writes == 2);
     REQUIRE(snapshot->page_table_hits == 1);
     REQUIRE(snapshot->page_table_fallbacks == 1);
+    REQUIRE(snapshot->precompiled_entries == 2);
+    REQUIRE(snapshot->jit_entries == 0);
+    REQUIRE(snapshot->precompiled_to_jit == 0);
+    REQUIRE(snapshot->jit_to_precompiled == 0);
+}
+
+TEST_CASE("A64 hot-tier liveness measures executed tier edges across dispatch modes", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    for (bool linked : {false, true}) {
+        ScopedLinkExperiment experiment{linked};
+        TemporaryJsonl output;
+        const auto path = output.path.string();
+        ScopedLivenessPath::Set(path.c_str());
+        auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+        REQUIRE(reporter);
+
+        A64TestEnv env;
+        env.code_mem_start_address = 0x1040;
+        env.code_mem = {
+            0x91000400, 0x14000001, // prepared 0x1040 -> 0x1048
+            0x91000421, 0x14000001, // JIT 0x1048 -> 0x1050
+            0xd61f0040,             // JIT indirect 0x1050 -> prepared
+        };
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            0x1040, 0x1040, 0x1000, 0x40, 0x20, {env.code_mem[0], env.code_mem[1]});
+        REQUIRE(candidate);
+        int calls = 0;
+        auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+        prepared->load_base = 0x1000;
+        prepared->blocks.push_back({*candidate, AlternateToJit, &calls, {}});
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.precompiled_blocks = prepared;
+        {
+            Dynarmic::A64::Jit jit{config};
+            jit.SetRegister(2, 0x1040);
+            for (int i = 0; i < 2; ++i) {
+                jit.SetPC(0x1040);
+                env.ticks_left = 10;
+                REQUIRE_FALSE(jit.Run());
+                REQUIRE(jit.GetPC() == 0x1040);
+            }
+            REQUIRE(calls == 4);
+            jit.SetPC(0x1048);
+            env.ticks_left = 2;
+            REQUIRE_FALSE(jit.Run()); // A new Run begins at JIT, not an edge from the last prepared block.
+            jit.SetPC(0x1048);
+            env.ticks_left = 1;
+            REQUIRE(jit.Step() == Dynarmic::HaltReason::Step); // Single-step has its own tier-history boundary.
+        }
+        reporter.reset();
+        INFO("linked=" << linked << " " << path << ": " << LastLine(output.path));
+        const auto final = ParseSnapshot(LastLine(output.path));
+        REQUIRE(final);
+        REQUIRE(final->final);
+        REQUIRE(final->precompiled_entries == 4);
+        // Linked dispatch may enter the terminal JIT block once more before observing exhausted cycles.
+        REQUIRE(final->jit_entries == (linked ? 11 : 10));
+        REQUIRE(final->precompiled_to_jit == 4);
+        REQUIRE(final->jit_to_precompiled == 2);
+        if (linked) {
+            REQUIRE(final->selected_dispatches < final->precompiled_entries);
+            REQUIRE(final->jit_dispatches < final->jit_entries);
+        }
+    }
 }
