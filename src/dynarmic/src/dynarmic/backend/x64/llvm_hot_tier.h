@@ -628,7 +628,9 @@ bool SupportedTerminal(const IR::Block& block) {
         (std::holds_alternative<IR::Term::FastDispatchHint>(*leaf) ||
          std::holds_alternative<IR::Term::PopRSBHint>(*leaf));
     return linked || dynamic ||
-           (exit && loop && A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC()) ||
+           (exit && loop &&
+            (A64::LocationDescriptor{exit->next}.PC() != A64::LocationDescriptor{block.Location()}.PC() ||
+             A64::LocationDescriptor{loop->next}.PC() != A64::LocationDescriptor{block.Location()}.PC())) ||
            (conditional && then_exit && else_exit);
 }
 
@@ -723,7 +725,9 @@ public:
         const auto* loop_exit = check ? std::get_if<IR::Term::LinkBlock>(&check->else_) : nullptr;
         const auto* then_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->then_) : nullptr;
         const auto* else_exit = conditional ? std::get_if<IR::Term::LinkBlock>(&conditional->else_) : nullptr;
-        const bool self_loop = loop_exit && A64::LocationDescriptor{loop_exit->next}.PC() == A64::LocationDescriptor{block.Location()}.PC();
+        const bool then_self_loop = exit && A64::LocationDescriptor{exit->next}.PC() == A64::LocationDescriptor{block.Location()}.PC();
+        const bool else_self_loop = loop_exit && A64::LocationDescriptor{loop_exit->next}.PC() == A64::LocationDescriptor{block.Location()}.PC();
+        const bool self_loop = then_self_loop || else_self_loop;
 
         const auto preparation_start = std::chrono::steady_clock::now();
         if (session) {
@@ -2965,7 +2969,8 @@ public:
                 LLVMBuildStore(builder, next, pc_slot);
                 LLVMBuildRetVoid(builder);
             } else if (self_loop) {
-                LLVMBuildCondBr(builder, check_bit, completed, header);
+                auto* should_exit = then_self_loop ? LLVMBuildNot(builder, check_bit, "exit_on_clear") : check_bit;
+                LLVMBuildCondBr(builder, should_exit, completed, header);
                 LLVMPositionBuilderAtEnd(builder, header);
                 auto* can_continue = LLVMBuildICmp(builder, LLVMIntSGT, after, LLVMConstInt(i64, 0, 0), "can_continue");
                 LLVMBuildCondBr(builder, can_continue, body, exhausted);
@@ -2973,7 +2978,8 @@ public:
                 LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{block.Location()}.PC(), 0), pc_slot);
                 LLVMBuildRetVoid(builder);
                 LLVMPositionBuilderAtEnd(builder, completed);
-                LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{exit->next}.PC(), 0), pc_slot);
+                const auto* completed_target = then_self_loop ? loop_exit : exit;
+                LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{completed_target->next}.PC(), 0), pc_slot);
                 LLVMBuildRetVoid(builder);
             } else {
                 auto* next = LLVMBuildSelect(builder, check_bit,

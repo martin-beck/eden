@@ -1121,6 +1121,84 @@ TEST_CASE("A64: LLVM non-looping check-bit exits", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM true-arm self-loop and exit differential", "[a64][llvm-probe]") {
+    std::mt19937_64 random{0xcb2a641};
+    for (int variant = 0; variant < 3; ++variant) {
+        const bool memory = variant == 1;
+        const bool changing_condition = variant == 2;
+        RecordingA64TestEnv env;
+        A64::UserConfig config{};
+        config.optimizations &= ~OptimizationFlag::BlockLinking;
+        std::vector<std::uint32_t> code;
+        if (memory) {
+            code = {0xf9000040, // str x0, [x2]
+                    0x91000400, // add x0, x0, #1
+                    0xb4ffffc1}; // cbz x1, PC 0
+        } else {
+            code = {changing_condition ? 0xd1000421u : 0x91000400u, // sub x1 or add x0, #1
+                    0xb4ffffe1}; // cbz x1, PC 0
+        }
+        const auto block = MakeLoop(env, config, std::move(code));
+        INFO("variant=" << variant);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == (memory ? 3 : 2));
+        const auto& terminal = std::get<IR::Term::CheckBit>(block.terminal);
+        REQUIRE(A64::LocationDescriptor{std::get<IR::Term::LinkBlock>(terminal.then_).next}.PC() == 0);
+        REQUIRE(A64::LocationDescriptor{std::get<IR::Term::LinkBlock>(terminal.else_).next}.PC() ==
+                block.CycleCount() * 4);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 160; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            state.reg[1] = changing_condition ? trial % 2 :
+                (trial % 2 == 0 ? 0 : (trial % 3 == 0 ? 1 : random() | 1));
+            state.reg[2] = 0x1000 + trial % 16;
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = 0;
+            state.fpsr = static_cast<std::uint32_t>(random() & 0x0800001f);
+            state.ticks = changing_condition ? block.CycleCount() * (state.reg[1] ? 2 : 1) :
+                (state.reg[1] == 0 ? 1 + trial % 23 : block.CycleCount());
+            state.memory_context = &env;
+            state.read_memory = ProbeMemoryRead;
+            state.write_memory = ProbeMemoryWrite;
+            env.modified_memory.clear();
+            env.events.clear();
+            const auto initial = state;
+            probe.Run(&state);
+            const auto probe_memory = env.modified_memory;
+            const auto probe_events = env.events;
+            env.modified_memory.clear();
+            env.events.clear();
+            baseline.Reset();
+            baseline.SetRegisters(initial.reg);
+            baseline.SetVectors(initial.vector);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(initial.fpcr);
+            baseline.SetFpsr(initial.fpsr);
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial << " initial ticks=" << initial.ticks);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            for (std::size_t i = 0; i < state.vector.size(); ++i)
+                REQUIRE(state.vector[i] == baseline.GetVector(i));
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            REQUIRE(env.modified_memory == probe_memory);
+            REQUIRE(env.events == probe_events);
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM three-block memory and branch graph", "[a64][llvm-probe]") {
     RecordingA64TestEnv env;
     env.code_mem = {
