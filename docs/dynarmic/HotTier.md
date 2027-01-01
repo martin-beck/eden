@@ -531,6 +531,17 @@ instances and 34,853 distinct encodings. All passed 12 randomized bridge
 states (12,352,359 assertions); 27 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Carryless 64-bit polynomial vector multiply admits two more pinned blocks.
+The focused lower/high-half and alias differential checks known products with
+an independent two-word polynomial oracle and Dynarmic (18,410 assertions;
+transcript `../../../benchmarks/hot-tier-polynomial-long-multiply-20270102.txt`,
+SHA-256 `cb0a7c21ec2c585c7aeefcb022406881646038982ddbeeb0d2c801c275be3a2e`).
+The combined census prepares 9,975 / 10,000 blocks, covering 56,878,913,659
+historical entries, 418,215,108,763 nominal guest-work units, 73,245 static
+instances and 34,882 distinct encodings. All passed 12 randomized bridge
+states (12,352,675 assertions); 25 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
