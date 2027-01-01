@@ -65,6 +65,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::DmaSyncWait, std::chrono::nanoseconds{1300});
     profile::Record(profile::Metric::DmaFlushCommands, std::chrono::nanoseconds{1400});
     profile::Record(profile::Metric::DmaEndList, std::chrono::nanoseconds{1500});
+    profile::Record(profile::Metric::DmaPullerMethod, std::chrono::nanoseconds{1501});
+    profile::Record(profile::Metric::DmaPullerMultiMethod, std::chrono::nanoseconds{1502});
+    profile::Record(profile::Metric::DmaMethodSink, std::chrono::nanoseconds{1503});
+    profile::Record(profile::Metric::DmaConsumeSink, std::chrono::nanoseconds{1504});
+    profile::Record(profile::Metric::DmaEngineMethod, std::chrono::nanoseconds{1505});
+    profile::Record(profile::Metric::DmaEngineMultiMethod, std::chrono::nanoseconds{1506});
     profile::Record(profile::Metric::Host1xWaitHost, std::chrono::nanoseconds{1125});
     profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
@@ -130,6 +136,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"dma_sync_wait\":{\"count\":1,\"total_ns\":1300,\"max_ns\":1300}") != std::string::npos);
     REQUIRE(report.find("\"dma_flush_commands\":{\"count\":1,\"total_ns\":1400,\"max_ns\":1400}") != std::string::npos);
     REQUIRE(report.find("\"dma_end_list\":{\"count\":1,\"total_ns\":1500,\"max_ns\":1500}") != std::string::npos);
+    REQUIRE(report.find("\"dma_puller_method\":{\"count\":1,\"total_ns\":1501,\"max_ns\":1501}") != std::string::npos);
+    REQUIRE(report.find("\"dma_puller_multi_method\":{\"count\":1,\"total_ns\":1502,\"max_ns\":1502}") != std::string::npos);
+    REQUIRE(report.find("\"dma_method_sink\":{\"count\":1,\"total_ns\":1503,\"max_ns\":1503}") != std::string::npos);
+    REQUIRE(report.find("\"dma_consume_sink\":{\"count\":1,\"total_ns\":1504,\"max_ns\":1504}") != std::string::npos);
+    REQUIRE(report.find("\"dma_engine_method\":{\"count\":1,\"total_ns\":1505,\"max_ns\":1505}") != std::string::npos);
+    REQUIRE(report.find("\"dma_engine_multi_method\":{\"count\":1,\"total_ns\":1506,\"max_ns\":1506}") != std::string::npos);
     REQUIRE(report.find("\"host1x_wait_host\":{\"count\":1,\"total_ns\":1125,\"max_ns\":1125}") != std::string::npos);
     REQUIRE(report.find("\"syncpoint_host_increment_latency\":{\"count\":1,\"total_ns\":1225,\"max_ns\":1225}") != std::string::npos);
     REQUIRE(report.find("\"nv_event_signal_latency\":{\"count\":2,\"total_ns\":1575,\"max_ns\":1325}") != std::string::npos);
