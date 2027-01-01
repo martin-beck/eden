@@ -882,6 +882,43 @@ LLVM/Dynarmic ordering still favored Dynarmic. These callbacks are a synthetic
 test boundary, not Eden's fastmem path; matching page-table, fault and
 invalidation semantics remains necessary before a gameplay throughput claim.
 
+### Test-only mapped memory experiment
+
+The LLVM test lowering now optionally checks a supplied contiguous byte span
+before scalar 8/16/32/64-bit loads and stores, uses unaligned host accesses
+when fully contained, and calls the existing memory callback otherwise. It
+does not map guest pages in Eden or bypass the emulator's production memory
+rules. Null bases, shortened spans, end crossings and addresses near unsigned
+wrap are covered by a three-program differential against Dynarmic. The tests
+compare registers, vector registers, flags, PC, cycles, memory and callback
+events, explicitly verify that in-range scalar operations bypass callbacks,
+and keep 128-bit transfers on callbacks. The three programs include mixed
+scalar/vector accesses and halfword transfers. With the local Amberlith inputs,
+the existing 1,000-block census and differential tests also pass; this new
+memory mapping is not used by that census or by gameplay.
+
+An opt-in four-instruction loop performs 100,000 dependent 64-bit load/add/store
+iterations over the synthetic mapped byte array. Three serial Release process
+runs with five Catch2 samples each gave these means per complete loop:
+
+| Path | Observed range |
+| --- | ---: |
+| Precompiled LLVM with direct mapped access | 0.207-0.251 ms |
+| Precompiled LLVM through callbacks | 12.56-14.74 ms |
+| Dynarmic first Run, including runtime JIT, through callbacks | 16.02-16.56 ms |
+| Warmed Dynarmic through callbacks | 1.23-1.53 ms |
+
+LLVM preparation took 10.9-20.3 ms outside the samples. A repeat with stronger
+pre-timing output checks (X0, final memory value, PC and cycle exhaustion)
+passed and measured 0.208 ms direct LLVM versus 1.289 ms warmed Dynarmic.
+The callback-only LLVM path is far slower in this harness. Crucially, Dynarmic
+uses the synthetic callbacks while LLVM direct access bypasses them, so this
+comparison estimates an upper bound for avoiding callback overhead, not a
+compiler or production fastmem advantage. Page permissions, watched writes,
+faults, code invalidation, 128-bit access and concurrent remapping must be
+modeled before considering an emulator integration; no Amberlith performance
+gain follows from this microbenchmark.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline

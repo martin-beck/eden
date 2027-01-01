@@ -79,6 +79,9 @@ struct ProbeState {
     void (*write_memory128)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
     std::uint64_t tpidrro{};
     std::uint64_t consumed_cycles{};
+    std::uint8_t* mapped_base{};
+    std::uint64_t mapped_start{};
+    std::uint64_t mapped_size{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -94,6 +97,9 @@ static_assert(offsetof(ProbeState, read_memory128) == 104 * sizeof(std::uint64_t
 static_assert(offsetof(ProbeState, write_memory128) == 105 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, tpidrro) == 106 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, consumed_cycles) == 107 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, mapped_base) == 108 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, mapped_start) == 109 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, mapped_size) == 110 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     bool contaminate_host_fp = false;
@@ -130,6 +136,31 @@ struct RecordingA64TestEnv : A64TestEnv {
         }
         A64TestEnv::MemoryWrite(vaddr, value, size);
         if (contaminate_host_fp) _mm_setcsr(_mm_getcsr() | 0x20);
+    }
+};
+
+struct MappedProbeEnv : RecordingA64TestEnv {
+    static constexpr std::uint64_t start = 0x1000;
+    std::array<std::uint8_t, 256> mapped{};
+    std::size_t mapped_reads{};
+    std::size_t mapped_writes{};
+
+    bool Contains(std::uint64_t address, std::size_t size) const {
+        return address >= start && size <= mapped.size() && address - start <= mapped.size() - size;
+    }
+
+    std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+        if (!Contains(address, size)) return RecordingA64TestEnv::MemoryRead(address, size);
+        ++mapped_reads;
+        std::uint64_t result = 0;
+        for (std::size_t i = 0; i < size; ++i) result |= std::uint64_t{mapped[address - start + i]} << (i * 8);
+        return result;
+    }
+
+    void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+        if (!Contains(address, size)) return RecordingA64TestEnv::MemoryWrite(address, value, size);
+        ++mapped_writes;
+        for (std::size_t i = 0; i < size; ++i) mapped[address - start + i] = static_cast<std::uint8_t>(value >> (i * 8));
     }
 };
 
@@ -605,7 +636,8 @@ class LLVMIntegerLoop {
 public:
     using Entry = void (*)(ProbeState*);
 
-    explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr)
+    explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr,
+                             bool mapped_memory = false)
         : shared_session{session} {
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
@@ -719,6 +751,23 @@ public:
                     return LLVMConstInt(type, arg.GetImmediateAsU64(), 0);
                 }
                 return values.at(arg.GetInstRecursive());
+            };
+            auto mapped_access = [&](LLVMValueRef address, std::uint64_t width) {
+                auto* base = LLVMBuildLoad2(builder, pointer, slot(108), "mapped_base");
+                auto* start = LLVMBuildLoad2(builder, i64, slot(109), "mapped_start");
+                auto* size = LLVMBuildLoad2(builder, i64, slot(110), "mapped_size");
+                auto* offset = LLVMBuildSub(builder, address, start, "mapped_offset");
+                auto* enough = LLVMBuildICmp(builder, LLVMIntUGE, size, LLVMConstInt(i64, width, 0), "mapped_size_ok");
+                auto* in_range = LLVMBuildICmp(builder, LLVMIntULE, offset,
+                    LLVMBuildSub(builder, size, LLVMConstInt(i64, width, 0), "mapped_last"), "mapped_in_range");
+                auto* after_start = LLVMBuildICmp(builder, LLVMIntUGE, address, start, "mapped_after_start");
+                auto* has_base = LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildPtrToInt(builder, base, i64, "mapped_base_bits"),
+                    LLVMConstInt(i64, 0, 0), "mapped_has_base");
+                auto* eligible = LLVMBuildAnd(builder, has_base,
+                    LLVMBuildAnd(builder, after_start, LLVMBuildAnd(builder, enough, in_range, "mapped_span"), "mapped_address"),
+                    "mapped_eligible");
+                auto* data = LLVMBuildGEP2(builder, i8, base, &offset, 1, "mapped_data");
+                return std::pair{eligible, data};
             };
             auto vector_load = [&](std::size_t reg, bool full) -> LLVMValueRef {
                 auto* low = LLVMBuildLoad2(builder, i64, slot(38 + 2 * reg), "vector_low");
@@ -834,17 +883,44 @@ public:
                 case IR::Opcode::A64ReadMemory16:
                 case IR::Opcode::A64ReadMemory32:
                 case IR::Opcode::A64ReadMemory64: {
+                    const auto width = inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? 1ULL :
+                                       inst.GetOpcode() == IR::Opcode::A64ReadMemory16 ? 2ULL :
+                                       inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? 4ULL : 8ULL;
                     LLVMTypeRef read_params[] = {pointer, i64, i64};
                     auto* read_type = LLVMFunctionType(i64, read_params, 3, 0);
-                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(35), "read_callback");
-                    LLVMValueRef args[] = {
-                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
-                        resolve(inst.GetArg(1), i64),
-                        LLVMConstInt(i64, inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? 1 :
-                                              inst.GetOpcode() == IR::Opcode::A64ReadMemory16 ? 2 :
-                                              inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? 4 : 8, 0),
+                    auto* address = resolve(inst.GetArg(1), i64);
+                    auto call_read = [&] {
+                        auto* callback = LLVMBuildLoad2(builder, pointer, slot(35), "read_callback");
+                        LLVMValueRef args[] = {
+                            LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                            address, LLVMConstInt(i64, width, 0),
+                        };
+                        return LLVMBuildCall2(builder, read_type, callback, args, 3, "read_memory");
                     };
-                    auto* result = LLVMBuildCall2(builder, read_type, callback, args, 3, "read_memory");
+                    LLVMValueRef result;
+                    if (mapped_memory) {
+                        auto [eligible, data] = mapped_access(address, width);
+                        auto* mapped = LLVMAppendBasicBlockInContext(ctx, function, "mapped_read");
+                        auto* fallback = LLVMAppendBasicBlockInContext(ctx, function, "callback_read");
+                        auto* joined = LLVMAppendBasicBlockInContext(ctx, function, "read_joined");
+                        LLVMBuildCondBr(builder, eligible, mapped, fallback);
+                        LLVMPositionBuilderAtEnd(builder, mapped);
+                        auto* access_type = width == 1 ? i8 : width == 2 ? i16 : width == 4 ? i32 : i64;
+                        auto* loaded = LLVMBuildLoad2(builder, access_type, data, "mapped_value");
+                        LLVMSetAlignment(loaded, 1);
+                        auto* mapped_value = width == 8 ? loaded : LLVMBuildZExt(builder, loaded, i64, "mapped_extended");
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, fallback);
+                        auto* callback_value = call_read();
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, joined);
+                        result = LLVMBuildPhi(builder, i64, "read_value");
+                        LLVMValueRef incoming[] = {mapped_value, callback_value};
+                        LLVMBasicBlockRef blocks[] = {mapped, fallback};
+                        LLVMAddIncoming(result, incoming, blocks, 2);
+                    } else {
+                        result = call_read();
+                    }
                     value = inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? LLVMBuildTrunc(builder, result, i8, "byte") :
                             inst.GetOpcode() == IR::Opcode::A64ReadMemory16 ? LLVMBuildTrunc(builder, result, i16, "half") :
                             inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? LLVMBuildTrunc(builder, result, i32, "word") : result;
@@ -1949,17 +2025,38 @@ public:
                     const auto type = inst.GetOpcode() == IR::Opcode::A64WriteMemory8 ? i8 :
                                       inst.GetOpcode() == IR::Opcode::A64WriteMemory16 ? i16 :
                                       inst.GetOpcode() == IR::Opcode::A64WriteMemory32 ? i32 : i64;
+                    const auto width = type == i8 ? 1ULL : type == i16 ? 2ULL : type == i32 ? 4ULL : 8ULL;
                     LLVMTypeRef write_params[] = {pointer, i64, i64, i64};
                     auto* write_type = LLVMFunctionType(LLVMVoidTypeInContext(ctx), write_params, 4, 0);
-                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(37), "write_callback");
                     auto* written = resolve(inst.GetArg(2), type);
-                    LLVMValueRef args[] = {
-                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
-                        resolve(inst.GetArg(1), i64),
-                        type == i64 ? written : LLVMBuildZExt(builder, written, i64, "write_value"),
-                        LLVMConstInt(i64, type == i8 ? 1 : type == i16 ? 2 : type == i32 ? 4 : 8, 0),
+                    auto* address = resolve(inst.GetArg(1), i64);
+                    auto call_write = [&] {
+                        auto* callback = LLVMBuildLoad2(builder, pointer, slot(37), "write_callback");
+                        LLVMValueRef args[] = {
+                            LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                            address,
+                            type == i64 ? written : LLVMBuildZExt(builder, written, i64, "write_value"),
+                            LLVMConstInt(i64, width, 0),
+                        };
+                        LLVMBuildCall2(builder, write_type, callback, args, 4, "");
                     };
-                    LLVMBuildCall2(builder, write_type, callback, args, 4, "");
+                    if (mapped_memory) {
+                        auto [eligible, data] = mapped_access(address, width);
+                        auto* mapped = LLVMAppendBasicBlockInContext(ctx, function, "mapped_write");
+                        auto* fallback = LLVMAppendBasicBlockInContext(ctx, function, "callback_write");
+                        auto* joined = LLVMAppendBasicBlockInContext(ctx, function, "write_joined");
+                        LLVMBuildCondBr(builder, eligible, mapped, fallback);
+                        LLVMPositionBuilderAtEnd(builder, mapped);
+                        auto* stored = LLVMBuildStore(builder, written, data);
+                        LLVMSetAlignment(stored, 1);
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, fallback);
+                        call_write();
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, joined);
+                    } else {
+                        call_write();
+                    }
                     break;
                 }
                 case IR::Opcode::A64WriteMemory128: {
@@ -7963,6 +8060,137 @@ TEST_CASE("A64: LLVM mixed scalar and vector memory differential", "[a64][llvm-p
     }
 }
 
+TEST_CASE("A64: LLVM mapped scalar memory differential", "[a64][llvm-probe]") {
+    constexpr std::array addresses{
+        std::uint64_t{0x1000}, std::uint64_t{0x1003}, std::uint64_t{0x10f8},
+        std::uint64_t{0x10ff}, std::uint64_t{0x1100}, std::uint64_t{0},
+        std::numeric_limits<std::uint64_t>::max() - 3,
+    };
+    const std::array programs{
+        std::vector<std::uint32_t>{
+            0xfd400020, 0xfd000040, 0xbd400083, 0xbd0000a3,
+            0xf9400107, 0xf9000127, 0x3940016a, 0x3900018a,
+            0x3d4001d0, 0x3d0001f0, 0xb5fffecd,
+        },
+        std::vector<std::uint32_t>{
+            0x79400020, 0x79000040, 0x7d400083, 0x7d0000a3,
+            0x4e1e1e30, 0x0e1e3e12, 0x4e0e1e93, 0x0e0e3e75,
+            0x4e121ef6, 0x0e123ed8, 0xb5fffecd,
+        },
+        std::vector<std::uint32_t>{
+            0x3dc00020, 0x3d800040, 0x0e617883, 0x3d800443,
+            0xb5ffff89,
+        },
+    };
+    std::mt19937_64 random{0xa4b120};
+    for (std::size_t program = 0; program < programs.size(); ++program) {
+        MappedProbeEnv env;
+        A64::UserConfig config{};
+        const auto block = MakeLoop(env, config, programs[program]);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(block.CycleCount() == programs[program].size());
+        LLVMIntegerLoop probe{block, nullptr, true};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 210; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+            state.vector[4][0] = (std::uint64_t{std::bit_cast<std::uint32_t>(1.5f)} << 32) |
+                                 std::bit_cast<std::uint32_t>(0.5f);
+            for (auto& byte : env.mapped) byte = static_cast<std::uint8_t>(random());
+            state.reg[1] = addresses[trial % addresses.size()];
+            state.reg[2] = addresses[(trial / 2) % addresses.size()];
+            state.reg[4] = addresses[(trial / 3) % addresses.size()];
+            state.reg[5] = addresses[(trial / 4) % addresses.size()];
+            state.reg[8] = addresses[(trial / 5) % addresses.size()];
+            state.reg[9] = addresses[(trial / 6) % addresses.size()];
+            state.reg[11] = addresses[(trial / 7) % addresses.size()];
+            state.reg[12] = addresses[(trial / 8) % addresses.size()];
+            state.reg[14] = addresses[(trial / 9) % addresses.size()];
+            state.reg[15] = addresses[(trial / 10) % addresses.size()];
+            if (trial == 3 || trial == 7) {
+                const auto address = trial == 3 ? MappedProbeEnv::start + 8 : MappedProbeEnv::start + env.mapped.size();
+                for (auto index : {1, 2, 4, 5, 8, 9, 11, 12, 14, 15}) state.reg[index] = address;
+            }
+            state.reg[13] = trial % 2;
+            state.ticks = block.CycleCount();
+            state.nzcv = random() & 0xf0000000;
+            state.fpsr = random() & 0x0800001f;
+            state.memory_context = &env;
+            state.read_memory = ProbeMemoryRead;
+            state.write_memory = ProbeMemoryWrite;
+            state.read_memory128 = ProbeMemoryRead128;
+            state.write_memory128 = ProbeMemoryWrite128;
+            state.mapped_base = trial % 4 == 0 ? nullptr : env.mapped.data();
+            state.mapped_start = MappedProbeEnv::start;
+            state.mapped_size = trial % 4 == 1 ? 1 : env.mapped.size();
+            const auto initial = state;
+            const auto initial_mapped = env.mapped;
+            const auto initial_memory = env.modified_memory;
+            env.code_mem_modified_by_guest = false;
+            probe.entry(&state);
+            const auto probe_events = env.events;
+            const auto probe_reads = env.reads;
+            const auto probe_writes = env.writes;
+            const auto probe_mapped = env.mapped;
+            const auto probe_memory = env.modified_memory;
+            const auto probe_code_modified = env.code_mem_modified_by_guest;
+            const auto probe_mapped_reads = env.mapped_reads;
+            const auto probe_mapped_writes = env.mapped_writes;
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.mapped = initial_mapped;
+            env.modified_memory = initial_memory;
+            env.code_mem_modified_by_guest = false;
+            env.mapped_reads = 0;
+            env.mapped_writes = 0;
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(0);
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("program=" << program << " trial=" << trial);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            REQUIRE(env.events == probe_events);
+            REQUIRE(env.reads == probe_reads);
+            REQUIRE(env.writes == probe_writes);
+            REQUIRE(env.mapped == probe_mapped);
+            REQUIRE(env.modified_memory == probe_memory);
+            REQUIRE(env.code_mem_modified_by_guest == probe_code_modified);
+            REQUIRE(env.mapped_reads >= probe_mapped_reads);
+            REQUIRE(env.mapped_writes >= probe_mapped_writes);
+            if (trial == 3 && program != 2) {
+                REQUIRE(env.mapped_reads > probe_mapped_reads);
+                REQUIRE(env.mapped_writes > probe_mapped_writes);
+            }
+            if (trial % 4 == 0 || trial == 7 || program == 2) {
+                REQUIRE(env.mapped_reads == probe_mapped_reads);
+                REQUIRE(env.mapped_writes == probe_mapped_writes);
+            }
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.mapped_reads = 0;
+            env.mapped_writes = 0;
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM 32-bit NZCV differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
@@ -8302,6 +8530,70 @@ TEST_CASE("A64: LLVM Amberlith hot block differential", "[a64][llvm-probe][.ambe
     }
     REQUIRE(taken > 0);
     REQUIRE(not_taken > 0);
+}
+
+TEST_CASE("A64: LLVM mapped memory loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    MappedProbeEnv env;
+    env.record_memory = false;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0xf9400020, // ldr x0, [x1]
+        0x91000400, // add x0, x0, #1
+        0xf9000020, // str x0, [x1]
+        0xb5ffffa2, // cbnz x2, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(block.CycleCount() == 4);
+    LLVMIntegerLoop mapped{block, nullptr, true};
+    LLVMIntegerLoop callback{block};
+    std::cout << "LLVM mapped/callback preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(mapped.preparation_time).count() << "/"
+              << std::chrono::duration<double, std::milli>(callback.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 100'000;
+    auto run_native = [&](LLVMIntegerLoop& probe) {
+        env.mapped.fill(0);
+        ProbeState state{};
+        state.reg[1] = MappedProbeEnv::start + 8;
+        state.reg[2] = 1;
+        state.ticks = iterations * block.CycleCount();
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        state.mapped_base = env.mapped.data();
+        state.mapped_start = MappedProbeEnv::start;
+        state.mapped_size = env.mapped.size();
+        probe.entry(&state);
+        return std::array{state.reg[0], state.pc, state.ticks,
+                          env.MemoryRead(MappedProbeEnv::start + 8, 8)};
+    };
+    A64::Jit baseline{config};
+    auto run_baseline = [&](A64::Jit& jit) {
+        env.mapped.fill(0);
+        jit.SetRegister(1, MappedProbeEnv::start + 8);
+        jit.SetRegister(2, 1);
+        jit.SetPC(0);
+        env.ticks_left = iterations * block.CycleCount();
+        jit.Run();
+        return std::array{jit.GetRegister(0), jit.GetPC(), env.ticks_left,
+                          env.MemoryRead(MappedProbeEnv::start + 8, 8)};
+    };
+    const std::array expected{iterations, std::uint64_t{0}, std::uint64_t{0}, iterations};
+    REQUIRE(run_native(mapped) == expected);
+    REQUIRE(run_native(callback) == expected);
+    REQUIRE(run_baseline(baseline) == expected);
+    BENCHMARK("LLVM mapped memory precompiled x64") {
+        return run_native(mapped)[0];
+    };
+    BENCHMARK("LLVM callback memory precompiled x64") {
+        return run_native(callback)[0];
+    };
+    BENCHMARK("Dynarmic fresh JIT plus first Run mapped callbacks") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh)[0];
+    };
+    BENCHMARK("Dynarmic warmed x64 mapped callbacks") {
+        return run_baseline(baseline)[0];
+    };
 }
 
 TEST_CASE("A64: LLVM integer loop benchmark", "[a64][llvm-probe][.benchmark]") {
