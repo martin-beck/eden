@@ -22,6 +22,7 @@ add_executable(tests
     core/arm_simd_round_int.cpp
     core/arm_simd_rsqrt_estimate.cpp
     core/arm_simd_saturating_doubling_multiply.cpp
+    core/arm_simd_saturating_rounding_shift.cpp
     core/core_timing.cpp
     core/file_sys/nca_metadata.cpp
     core/file_sys/program_metadata.cpp
