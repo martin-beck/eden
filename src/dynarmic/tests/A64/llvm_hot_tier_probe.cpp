@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <random>
 #include <set>
 #include <sstream>
@@ -8830,7 +8831,10 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     }
 
     if (prepared.size() == candidates.size()) {
-        RecordingA64TestEnv env;
+        struct CensusEnv : RecordingA64TestEnv {
+            std::size_t compiles{};
+            void CompileBegin() override { ++compiles; }
+        } env;
         env.events.reserve(4096);
         env.reads.reserve(4096);
         env.writes.reserve(4096);
@@ -8927,6 +8931,91 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         }
         REQUIRE(dispatched == 1000);
         std::cout << "Amberlith prepared dispatcher entries=" << dispatched << '\n';
+
+        for (auto& bridge : bridges) bridge->entries = 0;
+        std::mt19937_64 mixed_random{0xa4b116};
+        std::size_t distinct_prepared_followups = 0;
+        std::size_t compiled_fallback_followups = 0;
+        std::size_t unclassified_followups = 0;
+        for (std::size_t rank = 0; rank < candidates.size() &&
+                                   (distinct_prepared_followups < 10 || compiled_fallback_followups < 10); ++rank) {
+            const auto& candidate = candidates[rank];
+            std::array<std::uint64_t, 31> regs{};
+            for (auto& reg : regs) reg = 0x1000 + mixed_random() % 96;
+            std::array<std::array<std::uint64_t, 2>, 32> vectors{};
+            for (auto& vec : vectors) for (auto& lane : vec) lane = mixed_random();
+            const auto nzcv = static_cast<std::uint32_t>(mixed_random()) & 0xf0000000U;
+            auto initialize = [&](A64::Jit& jit) {
+                jit.SetRegisters(regs);
+                jit.SetSP(0x1040);
+                jit.SetPC(candidate.pc);
+                jit.SetPstate(nzcv);
+                jit.SetFpcr(0);
+                jit.SetFpsr(0);
+                for (std::size_t i = 0; i < vectors.size(); ++i) jit.SetVector(i, vectors[i]);
+            };
+            const auto initial_memory = env.modified_memory;
+            const auto before_entries = std::accumulate(bridges.begin(), bridges.end(), std::size_t{0},
+                [](std::size_t total, const auto& bridge) { return total + bridge->entries; });
+            std::vector<std::size_t> entry_counts;
+            entry_counts.reserve(bridges.size());
+            for (const auto& bridge : bridges) entry_counts.push_back(bridge->entries);
+            const auto before_compiles = env.compiles;
+            env.code_mem_modified_by_guest = false;
+            initialize(tier);
+            env.ticks_left = candidate.cycles + 1;
+            const auto tier_reason = tier.Run();
+            const auto tier_ticks = env.ticks_left;
+            const auto tier_events = env.events;
+            const auto tier_memory = env.modified_memory;
+            const auto tier_code_modified = env.code_mem_modified_by_guest;
+            const auto after_entries = std::accumulate(bridges.begin(), bridges.end(), std::size_t{0},
+                [](std::size_t total, const auto& bridge) { return total + bridge->entries; });
+            const auto compiled_fallback = env.compiles > before_compiles;
+            bool distinct_prepared = false;
+            for (std::size_t i = 0; i < bridges.size(); ++i) {
+                if (i != rank && bridges[i]->entries > entry_counts[i]) distinct_prepared = true;
+            }
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.modified_memory = initial_memory;
+            env.code_mem_modified_by_guest = false;
+            initialize(baseline);
+            env.ticks_left = candidate.cycles + 1;
+            const auto baseline_reason = baseline.Run();
+            INFO("mixed dispatcher rank=" << rank << " pc=" << candidate.pc);
+            REQUIRE(tier_reason == baseline_reason);
+            REQUIRE(after_entries > before_entries);
+            REQUIRE(bridges[rank]->entries > entry_counts[rank]);
+            REQUIRE(tier_ticks == 0);
+            REQUIRE(tier.GetRegisters() == baseline.GetRegisters());
+            REQUIRE(tier.GetSP() == baseline.GetSP());
+            REQUIRE(tier.GetPC() == baseline.GetPC());
+            REQUIRE(tier.GetPstate() == baseline.GetPstate());
+            REQUIRE(tier.GetFpcr() == baseline.GetFpcr());
+            REQUIRE(tier.GetFpsr() == baseline.GetFpsr());
+            for (std::size_t i = 0; i < vectors.size(); ++i) {
+                INFO("vector=" << i);
+                REQUIRE(tier.GetVector(i) == baseline.GetVector(i));
+            }
+            REQUIRE(tier_ticks == env.ticks_left);
+            REQUIRE(tier_events == env.events);
+            REQUIRE(tier_memory == env.modified_memory);
+            REQUIRE(tier_code_modified == env.code_mem_modified_by_guest);
+            if (distinct_prepared) ++distinct_prepared_followups;
+            if (compiled_fallback) ++compiled_fallback_followups;
+            if (!distinct_prepared && !compiled_fallback) ++unclassified_followups;
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.modified_memory = initial_memory;
+        }
+        REQUIRE(distinct_prepared_followups >= 10);
+        REQUIRE(compiled_fallback_followups >= 10);
+        std::cout << "Amberlith mixed dispatcher distinct_prepared=" << distinct_prepared_followups
+                  << " compiled_fallback=" << compiled_fallback_followups
+                  << " unclassified=" << unclassified_followups << '\n';
     }
 
     std::uint64_t selected_work = 0;
