@@ -8,11 +8,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/deferred_instance.h"
 #include "video_core/host.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
-#include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 
 namespace {
 
@@ -206,12 +206,12 @@ TEST_CASE("Maxwell immediate vertex array instances stay separate", "[video_core
                                                                 {false, 1, 1, 12, 6, 0, false}});
 }
 
-TEST_CASE("Vulkan deferred instance shift requires compatible shader and divisors",
+TEST_CASE("Deferred instance shift requires compatible shader and divisors",
           "[video_core]") {
     std::array<Shader::Info, Maxwell::Regs::MaxShaderStage> infos{};
     Maxwell::Regs regs{};
     auto can_shift = [&] {
-        return Vulkan::GraphicsPipeline::CanAdvanceDeferredInstance(infos, regs);
+        return VideoCommon::CanAdvanceDeferredInstance(infos, regs);
     };
 
     REQUIRE(can_shift());
