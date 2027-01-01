@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 944 / 1,000 |
-| Share of full-profile guest-work proxy for those 944 blocks | 96.4987% |
+| Eligible and isolated differential-tested at optimized-IR level | 954 / 1,000 |
+| Share of full-profile guest-work proxy for those 954 blocks | 96.9569% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -428,6 +428,29 @@ It compares full register/vector state, PC, ticks, NZCV, FPCR and FPSR
 three hidden cases). These are isolated correctness and coverage observations;
 no production routing, memory-fault semantics or Amberlith speedup is shown.
 
+For `FPDoubleToFixedS64`, the probe admits only zero-scale, toward-zero IR.
+It emits a constrained native x86 signed conversion for inputs in [-2^63,
+2^63), with a software-model fallback for NaNs and out-of-range values. The
+fallback follows the observed x64 backend at positive overflow and quiet NaN:
+those return `INT64_MAX` and zero respectively without setting IOC; the
+architectural software model alone would set it. A two-conversion linked-loop
+differential covers 1,424 input pairs and randomized bit patterns, including
+negative overflow, signaling NaNs, subnormals, FZ/DN, existing FPSR bits and
+all FPCR rounding fields. It compares all registers, vector lanes, FPSR, FPCR,
+PC, NZCV, ticks and host MXCSR to the x64 baseline (98,260 assertions). The
+fixed Amberlith census now admits 954 / 1,000 blocks, 96.9569% of the full
+guest-work proxy, and passes 10,004,194 hidden assertions. One recorded
+tie-away-from-zero instance remains unsupported by this lowering; support is
+not inferred for nonzero scale or other rounding modes.
+
+An opt-in two-million-iteration signed conversion loop was measured in three
+paired runs with five samples each. LLVM precompiled means were 1.80, 1.78,
+and 2.84 ms; fresh Dynarmic JIT plus first-run means were 16.75, 15.96, and
+17.50 ms; warmed Dynarmic means were 2.52, 2.74, and 2.66 ms. LLVM
+preparation was 8.57-9.14 ms outside the stipulated runtime comparison. The
+warmed distributions overlap in the third run; this isolated loop does not
+establish a stable speedup or a production Amberlith benefit.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -444,8 +467,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 944 isolated
-differential blocks represent 96.4987%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 954 isolated
+differential blocks represent 96.9569%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -465,10 +488,10 @@ left shift unlocked 29; signed 32-bit fixed-to-double unlocked seven; masked
 conversion unlocked 22 more; FP32 division with zero-scale U32-to-single
 unlocked another three, including rank zero; nearest-even D-to-S conversion
 unlocked two; callback-backed vector128 memory and zero initialization
-unlocked five more; integer near-miss lowerings unlocked 33 more. The leading
-remaining near miss is `FPDoubleToFixedS64`
-(10 blocks, 0.46%). Next prioritize exact signed conversion and vector
-arithmetic, then memory fault
+unlocked five more; integer near-miss lowerings unlocked 33 more; zero-scale
+signed FP64-to-S64 toward-zero conversion unlocked ten more. The leading
+remaining near misses are vector arithmetic and flag selection. Next prioritize
+those and the remaining signed rounding mode, then memory fault
 semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
 be admitted by IR-level differential tests and real block exit tests before
