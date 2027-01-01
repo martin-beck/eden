@@ -340,8 +340,15 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     };
     PrepareDraw(is_indexed, [this, is_indexed, instance_count] {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        const u32 num_instances{instance_count};
-        const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
+        DrawParams draw_params{MakeDrawParams(draw_state, instance_count, is_indexed)};
+        if (draw_state.deferred_instance_draw &&
+            pipeline_cache.CurrentGraphicsPipeline()->CanAdvanceDeferredInstance(maxwell3d->regs)) {
+            // The first instance was submitted before the remaining instances were known.
+            // Keep the original range when shaders observe instance built-ins or a non-unit
+            // attribute divisor makes a shifted firstInstance fetch different vertex data.
+            --draw_params.num_instances;
+            ++draw_params.base_instance;
+        }
 
         const auto record_draw = [this](const DrawParams& params) {
             scheduler.Record([params](vk::CommandBuffer cmdbuf) {
