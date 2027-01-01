@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)] [string] $Nro,
     [Parameter(Mandatory = $true)] [string] $OutputDirectory,
     [ValidateRange(1, 20)] [int] $Runs = 3,
-    [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900
+    [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900,
+    [switch] $Profile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,6 +95,7 @@ $manifest = [ordered]@{
     executable_sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
     nro = $nroPath
     nro_sha256 = (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash
+    profiled = [bool]$Profile
     mode = $mode
     settings = $settings
     runs = @()
@@ -129,7 +131,13 @@ for ($i = 1; $i -le $Runs; ++$i) {
         Move-Item -LiteralPath $logPath -Destination (Join-Path $outputPath ('previous-{0:D2}.log' -f $i))
     }
 
-    $process = Start-Process -FilePath $exePath -ArgumentList ('"{0}"' -f $nroPath) -WorkingDirectory $portable -PassThru -WindowStyle Hidden
+    $profilePath = Join-Path $outputPath ('run-{0:D2}-profile.json' -f $i)
+    $arguments = if ($Profile) {
+        '--profile-output "{0}" "{1}"' -f $profilePath, $nroPath
+    } else {
+        '"{0}"' -f $nroPath
+    }
+    $process = Start-Process -FilePath $exePath -ArgumentList $arguments -WorkingDirectory $portable -PassThru -WindowStyle Hidden
     try {
         $finished = $process.WaitForExit($TimeoutSeconds * 1000)
     } finally {
@@ -144,6 +152,20 @@ for ($i = 1; $i -le $Runs; ++$i) {
         throw "Run $i did not write a fresh Eden log."
     }
     Copy-Item -LiteralPath $logPath -Destination $savedLog
+    $profileError = $null
+    $profileHash = $null
+    if ($Profile) {
+        try {
+            if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+                throw "Profile file missing: $profilePath"
+            }
+            $profileData = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $profileData.metrics) { throw 'Profile has no metrics object.' }
+            $profileHash = (Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash
+        } catch {
+            $profileError = $_.Exception.Message
+        }
+    }
 
     $malformedRecords = @()
     $lineNumber = 0
@@ -207,6 +229,7 @@ for ($i = 1; $i -le $Runs; ++$i) {
         $null -ne $summary -and
         $summary.crashed -eq 0 -and $null -ne $frames -and $frames.result -eq 'pass' -and
         $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged -and
+        $null -eq $profileError -and
         $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged
     $result = [ordered]@{
         index = $i
@@ -219,6 +242,9 @@ for ($i = 1; $i -le $Runs; ++$i) {
         sdmc_unchanged = $sdmcUnchanged
         post_run_settings_error = $postRunSettingsError
         log = Split-Path -Leaf $savedLog
+        profile = if ($profileHash) { Split-Path -Leaf $profilePath } else { $null }
+        profile_sha256 = $profileHash
+        profile_error = $profileError
         summary = $summary
         frames = $frames
         judged = $judged
