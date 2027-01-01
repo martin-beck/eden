@@ -624,3 +624,88 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
         REQUIRE(final->jit_dispatches == (std::string_view{rsb_setting} == "1" ? 8 : 9));
     }
 }
+
+TEST_CASE("A64 LLVM and JIT linked RSB routing survives invalidation", "[a64][hot-block][liveness][llvm]") {
+    ScopedLivenessPath setting;
+    ScopedMinWords min_words;
+    ScopedLinkExperiment linking{true};
+    ScopedRsbExperiment rsb{"1"};
+    TemporaryJsonl output;
+    const auto path = output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(reporter);
+
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x91000400, 0x14000001, // LLVM: ADD X0, X0, #1; B 0x1048
+        0x94000004,             // JIT: BL 0x1058, return target 0x104c
+        0x14000005,             // JIT: B 0x1060
+        0xd503201f, 0xd503201f, // padding
+        0x91000421, 0xd65f03c0, // JIT: ADD X1, X1, #1; RET X30
+        0xd61f0040,             // JIT: BR X2 to LLVM 0x1040
+    };
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x40, {env.code_mem[0], env.code_mem[1]});
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, 0x1000, config);
+    REQUIRE(batch.blocks->blocks.size() == 1);
+    config.precompiled_blocks = batch.blocks;
+    {
+        Dynarmic::A64::Jit jit{config};
+        jit.SetRegister(2, 0x1040);
+        auto two_loops = [&] {
+            jit.SetPC(0x1040);
+            env.ticks_left = 14;
+            for (int attempts = 0; attempts < 32 && env.ticks_left; ++attempts) {
+                REQUIRE_FALSE(jit.Run());
+            }
+            REQUIRE(env.ticks_left == 0);
+            REQUIRE(jit.GetPC() == 0x1040);
+        };
+
+        two_loops();
+        REQUIRE(jit.GetRegister(0) == 2);
+        REQUIRE(jit.GetRegister(1) == 2);
+
+        env.code_mem[6] = 0x91000c21; // JIT ADD X1, X1, #3
+        jit.InvalidateCacheRange(0x1058, 4);
+        two_loops();
+        REQUIRE(jit.GetRegister(0) == 4);
+        REQUIRE(jit.GetRegister(1) == 8);
+
+        env.code_mem[0] = 0x91000800; // Revoke LLVM; JIT fallback adds two.
+        jit.InvalidateCacheRange(0x1040, 4);
+        two_loops();
+        REQUIRE(jit.GetRegister(0) == 8);
+        REQUIRE(jit.GetRegister(1) == 14);
+
+        jit.ClearCache(); // The changed candidate must not reinstall.
+        two_loops();
+        REQUIRE(jit.GetRegister(0) == 12);
+        REQUIRE(jit.GetRegister(1) == 20);
+
+        env.code_mem[0] = 0x91000400;
+        env.code_mem[6] = 0x91000421;
+        jit.ClearCache(); // The original LLVM candidate can be revalidated.
+        two_loops();
+        REQUIRE(jit.GetRegister(0) == 14);
+        REQUIRE(jit.GetRegister(1) == 22);
+    }
+    config.precompiled_blocks.reset();
+    batch.blocks.reset();
+    reporter.reset();
+    INFO(path << ": " << LastLine(output.path));
+    const auto final = ParseSnapshot(LastLine(output.path));
+    REQUIRE(final);
+    REQUIRE(final->final);
+    REQUIRE(final->precompiled_entries == 6);
+    REQUIRE(final->bridge_entries == final->precompiled_entries);
+    REQUIRE(final->bridge_exits == final->bridge_entries);
+    REQUIRE(final->jit_entries > final->jit_dispatches); // Native entries include dispatch bypasses.
+    REQUIRE(final->precompiled_to_jit > 0);
+    REQUIRE(final->jit_to_precompiled > 0);
+}
