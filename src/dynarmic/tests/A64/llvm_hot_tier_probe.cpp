@@ -41,6 +41,8 @@
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
+#include "dynarmic/common/fp/info.h"
+#include "dynarmic/common/fp/util.h"
 #include "dynarmic/common/fp/op/FPMulAdd.h"
 #include "dynarmic/common/fp/op/FPConvert.h"
 #include "dynarmic/common/fp/op/FPToFixed.h"
@@ -156,6 +158,30 @@ std::uint64_t ProbeFmaFallback(std::uint64_t addend, std::uint64_t lhs, std::uin
                                    FP::FPMulAdd<std::uint64_t>(addend, lhs, rhs, fpcr, fpsr);
     state->fpsr = fpsr.Value();
     return result;
+}
+
+thread_local std::uint64_t vector_fma_corrections{};
+
+std::uint64_t ProbeVectorFmaFallback(std::uint64_t addend, std::uint64_t lhs, std::uint64_t rhs,
+                                     std::uint64_t native_result, ProbeState* state) {
+    ++vector_fma_corrections;
+    FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
+    const FP::FPCR fpcr{static_cast<std::uint32_t>(state->fpcr)};
+    constexpr std::uint64_t non_sign_mask = 0x7fffffffffffffffULL;
+    if (fpcr.FZ() && (native_result & non_sign_mask) == 0x0010000000000000ULL) {
+        native_result = FP::FPMulAdd<std::uint64_t>(addend, lhs, rhs, fpcr, fpsr);
+    } else if (FP::IsNaN(native_result)) {
+        if (fpcr.DN() || (FP::IsQNaN(addend) &&
+            ((FP::IsZero(lhs, fpcr) && FP::IsInf(rhs)) || (FP::IsInf(lhs) && FP::IsZero(rhs, fpcr))))) {
+            native_result = FP::FPInfo<std::uint64_t>::DefaultNaN();
+        } else if (auto processed = FP::ProcessNaNs(addend, lhs, rhs)) {
+            native_result = *processed;
+        } else {
+            native_result = FP::FPInfo<std::uint64_t>::DefaultNaN();
+        }
+    }
+    state->fpsr = fpsr.Value();
+    return native_result;
 }
 
 std::uint64_t ProbeSingleToDoubleFallback(std::uint32_t bits, ProbeState* state, std::uint64_t rounding) {
@@ -286,6 +312,8 @@ bool SupportedOperation(const IR::Inst& inst) {
         return inst.GetArg(2).IsImmediate();
     case IR::Opcode::FPVectorGreater64:
         return inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
+    case IR::Opcode::FPVectorMulAdd64:
+        return inst.GetArg(3).IsImmediate() && inst.GetArg(3).GetImmediateAsU64() == 1;
     case IR::Opcode::FPAbs32:
     case IR::Opcode::FPAbs64:
     case IR::Opcode::FPNeg32:
@@ -467,6 +495,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPDiv32 || inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
+                   inst.GetOpcode() == IR::Opcode::FPVectorMulAdd64 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 ||
@@ -747,6 +776,71 @@ public:
                             LLVMConstInt(i128, 64, 0), "greater_high_mask");
                         value = LLVMBuildOr(builder, value, extended, "greater_vector");
                     }
+                    break;
+                }
+                case IR::Opcode::FPVectorMulAdd64: {
+                    auto* float_vector = LLVMVectorType(LLVMDoubleTypeInContext(ctx), 2);
+                    auto* int_vector = LLVMVectorType(i64, 2);
+                    auto* addend = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), int_vector, "fma_addend_bits");
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), int_vector, "fma_lhs_bits");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(2), i128), int_vector, "fma_rhs_bits");
+                    auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
+                    auto* fz = LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 24, 0), "fz_bit"),
+                        LLVMConstInt(i64, 0, 0), "fma_flush_to_zero");
+                    LLVMTypeRef params[] = {float_vector, float_vector, float_vector,
+                                            LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(float_vector, params, 5, 0);
+                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.fma.v2f64");
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.fma.v2f64", intrinsic_type);
+                    LLVMValueRef args[] = {
+                        LLVMBuildBitCast(builder, lhs, float_vector, "fma_lhs"),
+                        LLVMBuildBitCast(builder, rhs, float_vector, "fma_rhs"),
+                        LLVMBuildBitCast(builder, addend, float_vector, "fma_addend"),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                    };
+                    auto* computed = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 5, "vector_fma");
+                    LLVMAddCallSiteAttribute(computed, LLVMAttributeFunctionIndex, strictfp);
+                    auto* native_lanes = LLVMBuildBitCast(builder, computed, int_vector, "vector_fma_bits");
+                    LLVMTypeRef fallback_params[] = {i64, i64, i64, i64, pointer};
+                    auto* fallback_type = LLVMFunctionType(i64, fallback_params, 5, 0);
+                    auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                        reinterpret_cast<std::uintptr_t>(&ProbeVectorFmaFallback), 0), pointer);
+                    auto* result_lanes = native_lanes;
+                    for (unsigned lane = 0; lane < 2; ++lane) {
+                        auto* index = LLVMConstInt(i32, lane, 0);
+                        auto* native_bits = LLVMBuildExtractElement(builder, native_lanes, index, "fma_native_lane");
+                        auto* nan = LLVMBuildAnd(builder, native_bits,
+                            LLVMConstInt(i64, 0x7fffffffffffffffULL, 0), "fma_magnitude");
+                        auto* is_nan = LLVMBuildICmp(builder, LLVMIntUGT, nan,
+                            LLVMConstInt(i64, 0x7ff0000000000000ULL, 0), "fma_nan");
+                        auto* smallest_normal = LLVMBuildICmp(builder, LLVMIntEQ, nan,
+                            LLVMConstInt(i64, 0x0010000000000000ULL, 0), "fma_smallest_normal");
+                        auto* needs_correction = LLVMBuildOr(builder, is_nan,
+                            LLVMBuildAnd(builder, fz, smallest_normal, "fma_rounding_correction"), "fma_correction");
+                        auto* fix = LLVMAppendBasicBlockInContext(ctx, function, "vector_fma_fix");
+                        auto* normal = LLVMAppendBasicBlockInContext(ctx, function, "vector_fma_normal");
+                        auto* joined = LLVMAppendBasicBlockInContext(ctx, function, "vector_fma_joined");
+                        LLVMBuildCondBr(builder, needs_correction, fix, normal);
+                        LLVMPositionBuilderAtEnd(builder, fix);
+                        LLVMValueRef fallback_args[] = {
+                            LLVMBuildExtractElement(builder, addend, index, "fma_addend_lane"),
+                            LLVMBuildExtractElement(builder, lhs, index, "fma_lhs_lane"),
+                            LLVMBuildExtractElement(builder, rhs, index, "fma_rhs_lane"), native_bits, state,
+                        };
+                        auto* fixed = LLVMBuildCall2(builder, fallback_type, callback, fallback_args, 5, "corrected_fma_lane");
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, normal);
+                        LLVMBuildBr(builder, joined);
+                        LLVMPositionBuilderAtEnd(builder, joined);
+                        auto* lane_value = LLVMBuildPhi(builder, i64, "fma_lane_result");
+                        LLVMValueRef incoming[] = {fixed, native_bits};
+                        LLVMBasicBlockRef blocks[] = {fix, normal};
+                        LLVMAddIncoming(lane_value, incoming, blocks, 2);
+                        result_lanes = LLVMBuildInsertElement(builder, result_lanes, lane_value, index, "fma_result_lanes");
+                    }
+                    value = LLVMBuildBitCast(builder, result_lanes, i128, "vector_fma_result");
                     break;
                 }
                 case IR::Opcode::VectorBroadcast64:
@@ -5130,6 +5224,182 @@ TEST_CASE("A64: LLVM FP64 vector greater-than linked loop benchmark", "[a64][llv
         return run_baseline(fresh)[0];
     };
     BENCHMARK("Dynarmic warmed FP64 vector compare linked x64") {
+        return run_baseline(warmed)[0];
+    };
+}
+
+TEST_CASE("A64: LLVM FP64 vector fused multiply-add differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4e62cc20, // fmla v0.2d, v1.2d, v2.2d
+        0x4e65cc83, // fmla v3.2d, v4.2d, v5.2d
+        0xd1000529, // sub x9, x9, #1
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPVectorMulAdd64 &&
+               inst.GetArg(3).IsImmediate() && inst.GetArg(3).GetImmediateAsU64() == 1;
+    }));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::uint64_t{0x0010000000000000ULL}, std::bit_cast<std::uint64_t>(0.5),
+        std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(2.0),
+        std::bit_cast<std::uint64_t>(-1.0), std::bit_cast<std::uint64_t>(-2.0),
+        std::uint64_t{0x7fefffffffffffffULL}, std::uint64_t{0xffefffffffffffffULL},
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0xfff8000000000001ULL},
+        std::uint64_t{0x7ff0000000000001ULL}, std::uint64_t{0xfff0000000000001ULL},
+    };
+    std::mt19937_64 random{0xf6a643};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    constexpr std::array directed{
+        std::array<std::uint64_t, 3>{0x7ff8000000000001ULL, 0, 0x7ff0000000000000ULL},
+        std::array<std::uint64_t, 3>{0x7ff8000000000001ULL, 0x7ff0000000000000ULL, 0},
+        std::array<std::uint64_t, 3>{0, 0x0010000000000000ULL, 0x3fefffffffffffffULL},
+        std::array<std::uint64_t, 3>{0, 0x8010000000000000ULL, 0x3fefffffffffffffULL},
+        std::array<std::uint64_t, 3>{0x0010000000000000ULL, 0x8010000000000000ULL, 0x3ca0000000000000ULL},
+        std::array<std::uint64_t, 3>{0, 0x0010000000000000ULL, std::bit_cast<std::uint64_t>(1.0)},
+    };
+    constexpr auto directed_start = matrix_size * 16 + 256;
+    for (std::size_t trial = 0; trial < directed_start + directed.size() * 16; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            state.vector[0] = {patterns[(pair / 3) % patterns.size()], patterns[(pair / 7) % patterns.size()]};
+            state.vector[1] = {patterns[pair / patterns.size()], patterns[(pair / 11) % patterns.size()]};
+            state.vector[2] = {patterns[pair % patterns.size()], patterns[(pair / 13) % patterns.size()]};
+            state.vector[3] = {patterns[(pair / 17) % patterns.size()], patterns[(pair / 19) % patterns.size()]};
+            state.vector[4] = {patterns[(pair / 23) % patterns.size()], patterns[(pair / 29) % patterns.size()]};
+            state.vector[5] = {patterns[(pair / 31) % patterns.size()], patterns[(pair / 37) % patterns.size()]};
+        } else if (trial >= directed_start) {
+            const auto& operands = directed[(trial - directed_start) / 16];
+            state.vector[0] = {operands[0], 0};
+            state.vector[1] = {operands[1], std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[2] = {operands[2], std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[3] = {0, 0};
+            state.vector[4] = {std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(1.0)};
+            state.vector[5] = {std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(1.0)};
+        }
+        state.reg[9] = trial >= directed_start ? 1 : 1 + trial % 3;
+        state.ticks = block.CycleCount() * state.reg[9];
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = trial >= directed_start ? (trial - directed_start) % 16 : (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = trial >= directed_start ? 0 : trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        if (trial >= directed_start) vector_fma_corrections = 0;
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        if (trial >= directed_start && trial < directed_start + 2 * 16) {
+            REQUIRE((state.fpsr & 1) == 0);
+        }
+        if (trial >= directed_start + 2 * 16 && trial < directed_start + 3 * 16 && (mode / 4) % 2) {
+            REQUIRE(state.vector[0][0] == 0);
+        }
+        if (trial >= directed_start + 5 * 16 && (mode / 4) % 2) {
+            REQUIRE(state.vector[0][0] == 0x0010000000000000ULL);
+            REQUIRE(vector_fma_corrections != 0);
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM FP64 vector fused multiply-add linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4e62cc20, // fmla v0.2d, v1.2d, v2.2d
+        0xd1000463, // sub x3, x3, #1
+        0xb5ffffc3, // cbnz x3, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    std::cout << "FP64 vector FMA LLVM preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(probe.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 2'000'000;
+    const std::array<std::uint64_t, 2> addend{std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(-2.0)};
+    const std::array<std::uint64_t, 2> lhs{std::bit_cast<std::uint64_t>(0.5), std::bit_cast<std::uint64_t>(-1.0)};
+    const std::array<std::uint64_t, 2> rhs{std::bit_cast<std::uint64_t>(2.0), std::bit_cast<std::uint64_t>(0.5)};
+    auto run_probe = [&] {
+        ProbeState state{};
+        state.vector[0] = addend;
+        state.vector[1] = lhs;
+        state.vector[2] = rhs;
+        state.reg[3] = iterations;
+        state.ticks = iterations * 3;
+        probe.Run(&state);
+        return state;
+    };
+    auto run_baseline = [&](A64::Jit& jit) {
+        jit.SetVector(0, addend);
+        jit.SetVector(1, lhs);
+        jit.SetVector(2, rhs);
+        jit.SetRegister(3, iterations);
+        jit.SetPC(0);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = iterations * 3;
+        jit.Run();
+        return jit.GetVector(0);
+    };
+    const auto probe_result = run_probe();
+    REQUIRE(probe_result.vector[0] == (std::array<std::uint64_t, 2>{
+        std::bit_cast<std::uint64_t>(2'000'001.0), std::bit_cast<std::uint64_t>(-1'000'002.0)}));
+    REQUIRE(probe_result.reg[3] == 0);
+    REQUIRE(probe_result.fpsr == 0);
+    REQUIRE(probe_result.pc == 12);
+    REQUIRE(probe_result.ticks == 0);
+    A64::Jit warmed{config};
+    REQUIRE(run_baseline(warmed) == probe_result.vector[0]);
+    REQUIRE(warmed.GetFpsr() == probe_result.fpsr);
+    REQUIRE(warmed.GetRegister(3) == 0);
+    REQUIRE(warmed.GetPC() == probe_result.pc);
+    REQUIRE(env.ticks_left == 0);
+    BENCHMARK("LLVM O2 precompiled FP64 vector FMA trace") {
+        return run_probe().vector[0][0];
+    };
+    BENCHMARK("Dynarmic fresh FP64 vector FMA JIT plus first Run") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh)[0];
+    };
+    BENCHMARK("Dynarmic warmed FP64 vector FMA linked x64") {
         return run_baseline(warmed)[0];
     };
 }
