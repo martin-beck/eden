@@ -28,7 +28,11 @@ bool TranslatorVisitor::B_uncond(Imm<26> imm26) {
         ir.SetTerm(IR::Term::LinkBlock{ir.current_location->SetPC(target)});
         return false;
     }
-    ir.SetTerm(IR::Term::LinkBlockFast{ir.current_location->SetPC(target)});
+    if (offset < 0) {
+        ir.SetTerm(IR::Term::LinkBlock{ir.current_location->SetPC(target)});
+    } else {
+        ir.SetTerm(IR::Term::LinkBlockFast{ir.current_location->SetPC(target)});
+    }
     return false;
 }
 
@@ -39,7 +43,11 @@ bool TranslatorVisitor::BL(Imm<26> imm26) {
     ir.PushRSB(ir.current_location->AdvancePC(4));
 
     const u64 target = ir.PC() + offset;
-    ir.SetTerm(IR::Term::LinkBlockFast{ir.current_location->SetPC(target)});
+    if (offset <= 0) {
+        ir.SetTerm(IR::Term::LinkBlock{ir.current_location->SetPC(target)});
+    } else {
+        ir.SetTerm(IR::Term::LinkBlockFast{ir.current_location->SetPC(target)});
+    }
     return false;
 }
 

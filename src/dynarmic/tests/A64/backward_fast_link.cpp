@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "dynarmic/frontend/A64/a64_location_descriptor.h"
+#include "dynarmic/frontend/A64/translate/a64_translate.h"
+#include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/ir/basic_block.h"
+#include "dynarmic/ir/terminal.h"
+#include "dynarmic/tests/A64/testenv.h"
+
+TEST_CASE("A64 backward direct branch observes cycle budget", "[a64][link-budget]") {
+    struct CountingEnv : A64TestEnv {
+        std::uint64_t consumed{};
+        void AddTicks(std::uint64_t ticks) override {
+            consumed += ticks;
+            A64TestEnv::AddTicks(ticks);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x91000400, // ADD X0, X0, #1
+        0x14000002, // B 0x104c
+        0xd503201f, // NOP
+        0x91000800, // ADD X0, X0, #2
+        0x17fffffc, // B 0x1040
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+    for (std::uint64_t budget : {8ULL, 16ULL, 0ULL, 1ULL, 2ULL}) {
+        jit.SetPC(0x1040);
+        jit.SetRegister(0, 0);
+        env.ticks_left = budget;
+        env.consumed = 0;
+        REQUIRE(!jit.Run());
+        // A warmed fast forward link may consume one extra block before the
+        // backward edge tests the budget; it must still return to the host.
+        const auto blocks = budget <= 2 ? 2ULL : budget / 2;
+        const auto hot_blocks = (blocks + 1) / 2;
+        const auto baseline_blocks = blocks / 2;
+        REQUIRE(jit.GetRegister(0) == hot_blocks + 2 * baseline_blocks);
+        REQUIRE(jit.GetPC() == (blocks % 2 ? 0x104c : 0x1040));
+        REQUIRE(env.ticks_left == 0);
+        REQUIRE(env.consumed == blocks * 2);
+    }
+}
+
+TEST_CASE("A64 backward BL translates to a guarded link", "[a64][link-budget]") {
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x97fffffe}; // BL 0x1038
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    const Dynarmic::A64::LocationDescriptor location{0x1040, {}};
+    Dynarmic::IR::Block block{location};
+    Dynarmic::A64::Translate(block, location, config);
+    const auto* leaf = std::get_if<Dynarmic::IR::Term::LeafTerminal>(&block.terminal);
+    REQUIRE(leaf);
+    const auto* link = std::get_if<Dynarmic::IR::Term::LinkBlock>(leaf);
+    REQUIRE(link);
+    REQUIRE(Dynarmic::A64::LocationDescriptor{link->next}.PC() == 0x1038);
+}
