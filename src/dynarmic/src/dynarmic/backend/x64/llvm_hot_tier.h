@@ -432,6 +432,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                inst.GetArg(2).IsImmediate();
     case IR::Opcode::FPFixedS64ToSingle:
     case IR::Opcode::FPFixedS64ToDouble:
+    case IR::Opcode::FPFixedU64ToDouble:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
                inst.GetArg(2).GetImmediateAsU64() <= static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero);
@@ -672,6 +673,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPFixedS64ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPFixedS64ToDouble ||
+                   inst.GetOpcode() == IR::Opcode::FPFixedU64ToDouble ||
                    inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
                    inst.GetOpcode() == IR::Opcode::FPRoundInt32 || inst.GetOpcode() == IR::Opcode::FPRoundInt64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
@@ -1883,11 +1885,14 @@ public:
                     break;
                 }
                 case IR::Opcode::FPFixedS64ToSingle:
-                case IR::Opcode::FPFixedS64ToDouble: {
+                case IR::Opcode::FPFixedS64ToDouble:
+                case IR::Opcode::FPFixedU64ToDouble: {
                     const bool single = inst.GetOpcode() == IR::Opcode::FPFixedS64ToSingle;
+                    const bool unsigned_long = inst.GetOpcode() == IR::Opcode::FPFixedU64ToDouble;
                     auto* float_type = single ? LLVMFloatTypeInContext(ctx) : LLVMDoubleTypeInContext(ctx);
-                    const char* intrinsic_name = single ? "llvm.experimental.constrained.sitofp.f32.i64" :
-                        "llvm.experimental.constrained.sitofp.f64.i64";
+                    const char* intrinsic_name = unsigned_long ? "llvm.experimental.constrained.uitofp.f64.i64" :
+                        single ? "llvm.experimental.constrained.sitofp.f32.i64" :
+                                 "llvm.experimental.constrained.sitofp.f64.i64";
                     auto* intrinsic = LLVMGetNamedFunction(module, intrinsic_name);
                     LLVMTypeRef params[] = {i64, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
                     auto* intrinsic_type = LLVMFunctionType(float_type, params, 3, 0);
@@ -1897,9 +1902,9 @@ public:
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
                     };
-                    auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "signed_long_to_fp");
+                    auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "long_to_fp");
                     LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
-                    value = LLVMBuildBitCast(builder, converted, single ? i32 : i64, "signed_long_fp_bits");
+                    value = LLVMBuildBitCast(builder, converted, single ? i32 : i64, "long_fp_bits");
                     break;
                 }
                 case IR::Opcode::FPDoubleToFixedU32: {

@@ -6562,6 +6562,120 @@ TEST_CASE("A64: LLVM scaled signed long-to-FP remains unsupported", "[a64][llvm-
     REQUIRE_FALSE(SupportedOperations(block));
 }
 
+TEST_CASE("A64: LLVM unscaled unsigned long-to-double differential", "[a64][llvm-probe]") {
+    constexpr std::array code{
+        0x9e630020U, // ucvtf d0, x1
+        0x9e630062U, // ucvtf d2, x3
+        0x9e6300a4U, // ucvtf d4, x5
+        0x9e6300e6U, // ucvtf d6, x7
+        0xb5ffff89U, // cbnz x9, start
+    };
+    constexpr std::array patterns{
+        0ULL, 1ULL, 2ULL, 3ULL,
+        (1ULL << 52) - 1, (1ULL << 52), (1ULL << 52) + 1,
+        (1ULL << 53) - 3, (1ULL << 53) - 2, (1ULL << 53) - 1,
+        (1ULL << 53), (1ULL << 53) + 1, (1ULL << 53) + 2, (1ULL << 53) + 3,
+        (1ULL << 54) - 2, (1ULL << 54) - 1, (1ULL << 54), (1ULL << 54) + 1,
+        (1ULL << 63) - 2, (1ULL << 63) - 1, (1ULL << 63), (1ULL << 63) + 1,
+        (1ULL << 63) + 1024, (1ULL << 63) + 2048,
+        ~0ULL - 4097, ~0ULL - 4096, ~0ULL - 4095, ~0ULL - 2048,
+        ~0ULL - 1024, ~0ULL - 1023, ~0ULL - 1022,
+        ~0ULL - 1, ~0ULL,
+    };
+    std::mt19937_64 random{0x64d0f11};
+    for (std::uint32_t setting = 0; setting < 16; ++setting) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        env.code_mem.assign(code.begin(), code.end());
+        config.callbacks = &env;
+        const auto mode = setting % 4;
+        const auto fpcr = (mode << 22) | (((setting / 4) & 1) << 24) | (((setting / 8) & 1) << 25);
+        const A64::LocationDescriptor location{0, FP::FPCR{fpcr}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == code.size());
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPFixedU64ToDouble &&
+                   inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
+                   inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == mode;
+        }) == 4);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < patterns.size() * 4 + 512; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            if (trial < patterns.size() * 4) {
+                state.reg[1] = patterns[trial / 4];
+                state.reg[3] = patterns[(trial / 4 + 7) % patterns.size()];
+                state.reg[5] = patterns[(trial / 4 + 13) % patterns.size()];
+                state.reg[7] = patterns[(trial / 4 + 19) % patterns.size()];
+            }
+            state.reg[9] = trial % 2;
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = fpcr;
+            constexpr std::array<std::uint32_t, 4> initial_fpsr{0, 0x10, 0x08000000, 0x81};
+            state.fpsr = initial_fpsr[trial % initial_fpsr.size()];
+            state.ticks = block.CycleCount();
+            const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+            {
+                struct RestoreMxcsr {
+                    std::uint32_t value = _mm_getcsr();
+                    ~RestoreMxcsr() { _mm_setcsr(value); }
+                } restore;
+                _mm_setcsr(0x1f80 | 0x2000 | 0x20);
+                const auto host_mxcsr = _mm_getcsr();
+                probe.Run(&state);
+                REQUIRE(_mm_getcsr() == host_mxcsr);
+            }
+#else
+            probe.Run(&state);
+#endif
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(fpcr);
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("mode=" << mode << " trial=" << trial);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM scaled unsigned long-to-double remains unsupported", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x9e43fc20, // ucvtf d0, x1, #1
+        0xb5ffffc9, // cbnz x9, start
+    });
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPFixedU64ToDouble &&
+               inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 1 &&
+               !SupportedOperation(inst);
+    }) == 1);
+    REQUIRE_FALSE(SupportedOperations(block));
+}
+
 TEST_CASE("A64: LLVM FP32 numeric max/min differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
