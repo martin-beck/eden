@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eden A64 to x86 translation status</title>
+<style>
+:root{font-family:Segoe UI,Arial,sans-serif;color:#202b2b;background:#f6f7f5;font-size:15px}
+*{box-sizing:border-box}body{margin:0}header{background:#fff;border-bottom:1px solid #cdd7d4;padding:24px max(20px,calc((100vw - 1100px)/2))}
+h1{font-size:23px;margin:0 0 7px}h2{font-size:18px;margin:0 0 14px}p{line-height:1.55;margin:6px 0 0;color:#425354}
+main{max-width:1140px;margin:auto;padding:24px 20px 50px}section{margin-bottom:28px}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:0 18px;margin:0;border-top:1px solid #cdd7d4}
+dl div{padding:14px 0;border-bottom:1px solid #cdd7d4}dt{font-weight:600;color:#405452;font-size:13px}dd{font-size:22px;font-weight:650;margin:5px 0 0}small{display:block;color:#546765;font-size:12px;font-weight:400;margin-top:3px}
+table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #dfe7e4;vertical-align:top}thead{background:#e8f0ed}th{font-weight:600}
+.notice{border-left:3px solid #b65b38;padding:8px 14px;background:#fff}.meta{font-size:13px;overflow-wrap:anywhere}a{color:#006e65}a:hover{color:#a84929}
+@media(max-width:600px){main{padding:18px 16px}header{padding:20px 16px}table{font-size:13px}th,td{padding:8px 6px}}
+</style></head><body>
+<header><h1>A64 to x86 translation status</h1><p>Amberlith 1.32.0, quick cpu unban, one recorded NRO text profile on Windows x86-64. Experimental LLVM O2 lowering lives in a test-only probe; production Eden still executes Dynarmic JIT code.</p></header>
+<main><section><h2>Verified corpus coverage</h2><dl>
+<div><dt>Fully prepared and differential-tested blocks</dt><dd>1,000 / 41,125<small>2.4316% of distinct profiled blocks</small></dd></div>
+<div><dt>Instruction instances in those blocks</dt><dd>8,608<small>Static instances; 24 randomized states per selected block</small></dd></div>
+<div><dt>Distinct A64 encoded words in those blocks</dt><dd>5,440 / 82,475<small>6.5959% of encodings observed in profiled NRO text</small></dd></div>
+<div><dt>Instruction families fully certified</dt><dd>0<small>5 broad categories observed in passing blocks; no entire family proven</small></dd></div>
+<div><dt>Recorded block entries in selected blocks</dt><dd>98.7657%<small>56,177,240,896 / 56,879,258,005 recorded entries</small></dd></div>
+<div><dt>Recorded guest-work proxy covered</dt><dd>99.3558%<small>Entries times nominal guest ticks, not host CPU time</small></dd></div>
+<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>No production routing or recorded edge trace</small></dd></div>
+</dl></section>
+<section><h2>Instruction families</h2><p>5 broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected 1,000, not complete architectural coverage of any family.</p>
+<table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody><tr><th scope="row">Integer</th><td>29.35%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
+<tr><th scope="row">FP / SIMD</th><td>29.98%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
+<tr><th scope="row">Memory</th><td>25.71%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
+<tr><th scope="row">Control flow</th><td>13.51%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
+<tr><th scope="row">Other</th><td>1.45%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr></tbody></table>
+<p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
+<section><h2>Runtime boundary</h2><p class="notice">The remaining 702,017,109 recorded entries (1.2342%) lie outside the selected blocks. This is potential fallback volume under the recorded profile, <strong>not</strong> a count of transitions. Per-edge traces and an integrated precompiled dispatcher are needed to measure actual LLVM-to-JIT crossings.</p>
+<p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned 1,000 blocks. 8 forced-exit blocks were separately sampled. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p></section>
+<section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba</code><br>Profile SHA-256: <code>2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5</code><br>Manifest FNV-1a: <code>0x121d239c1e9eede1</code>; load base <code>0x80171000</code>.</p>
+<p>See <a href="dynarmic/HotTier.md">HotTier evidence and limitations</a>, <a href="a64-to-x86-translation-results.json">structured status</a>, and <a href="performance-result.html">performance experiments</a>. With the matching local benchmark inputs, run <code>node tools/performance/render-translation-results.mjs --refresh-profile</code>; then run it without arguments to render, and <code>--check</code> to verify. Review new correctness and routing evidence before updating these statuses.</p></section></main></body></html>

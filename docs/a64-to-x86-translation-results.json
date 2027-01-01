@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "scope": "Amberlith 1.32.0, quick cpu unban, one recorded NRO text profile on Windows x86-64",
+  "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
+  "profile_sha256": "2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5",
+  "candidate_manifest_fnv1a64": "0x121d239c1e9eede1",
+  "load_base": "0x80171000",
+  "profiled_blocks": 41125,
+  "candidate_blocks": 1000,
+  "selected_instruction_instances": 8608,
+  "selected_distinct_encoded_words": 5440,
+  "profiled_distinct_encoded_words": 82475,
+  "profiled_entries": "56879258005",
+  "selected_entries": "56177240896",
+  "profiled_guest_work": "418216379757",
+  "selected_guest_work": "415522334812",
+  "validation": {
+    "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
+    "profile_sha256": "2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5",
+    "candidate_manifest_fnv1a64": "0x121d239c1e9eede1",
+    "tested_blocks": 1000,
+    "randomized_states_per_block": 24,
+    "forced_exit_blocks_sampled": 8,
+    "evidence": "dynarmic/HotTier.md"
+  },
+  "families": [
+    {
+      "name": "Integer",
+      "weighted_share_pct_approx": 29.35
+    },
+    {
+      "name": "FP / SIMD",
+      "weighted_share_pct_approx": 29.98
+    },
+    {
+      "name": "Memory",
+      "weighted_share_pct_approx": 25.71
+    },
+    {
+      "name": "Control flow",
+      "weighted_share_pct_approx": 13.51
+    },
+    {
+      "name": "Other",
+      "weighted_share_pct_approx": 1.45
+    }
+  ],
+  "actual_precompiled_to_jit_transitions": null,
+  "production_routing": false,
+  "evidence": "dynarmic/HotTier.md"
+}

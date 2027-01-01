@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import {createHash} from 'node:crypto';
+import {readFile, writeFile} from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const dataPath = path.join(root, 'docs/a64-to-x86-translation-results.json');
+const htmlPath = path.join(root, 'docs/a64-to-x86-translation-result.html');
+const data = JSON.parse(await readFile(dataPath, 'utf8'));
+let refreshed = false;
+
+if (process.argv.includes('--refresh-profile')) {
+    const benchmarkRoot = path.resolve(root, '../benchmarks');
+    const profileBytes = await readFile(path.join(benchmarkRoot, 'p2/cpu-profile.json'));
+    const image = await readFile(path.join(benchmarkRoot, 'amberlith-1.32.0-dbbecac.nro'));
+    const manifestBytes = await readFile(path.join(benchmarkRoot, 'p2/ir-candidates.txt'));
+    const lines = manifestBytes.toString('utf8').trim().split(/\r?\n/);
+    let fnv = 0xcbf29ce484222325n;
+    for (const byte of manifestBytes) fnv = BigInt.asUintN(64, (fnv ^ BigInt(byte)) * 0x100000001b3n);
+    if (`0x${fnv.toString(16)}` !== data.candidate_manifest_fnv1a64) {
+        throw new Error('Candidate manifest checksum differs; review the new corpus before updating status');
+    }
+    const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+    if (sha(profileBytes) !== data.profile_sha256 || sha(image) !== data.nro_sha256) {
+        throw new Error('Profile or NRO hash differs; review the new corpus before updating status');
+    }
+    const header = lines.shift().split(' ');
+    if (header[0] !== 'EDEN_A64_IR_CANDIDATES' || header[1] !== '3' ||
+        header[2] !== data.load_base || header[7] !== data.profile_sha256 ||
+        Number(header[6]) !== lines.length) throw new Error('Candidate manifest header mismatch');
+    const profile = JSON.parse(profileBytes.toString('utf8'));
+    const loadBase = BigInt(data.load_base);
+    const textStart = Number(header[4]), textEnd = textStart + Number(header[5]);
+    const allWords = new Set(), selectedWords = new Set();
+    let entries = 0n, work = 0n, selectedEntries = 0n, selectedWork = 0n, instances = 0;
+    const byDescriptor = new Map();
+    for (const block of profile.blocks) {
+        const offset = Number(BigInt(block.guest_pc) - loadBase);
+        const cycles = block.guest_cycles;
+        if (!Number.isSafeInteger(cycles) || cycles < 1 || offset < textStart || offset + cycles * 4 > textEnd) continue;
+        byDescriptor.set(block.location_descriptor, block);
+        const count = BigInt(block.executions);
+        entries += count;
+        work += count * BigInt(cycles);
+        for (let i = 0; i < cycles; i++) allWords.add(image.readUInt32LE(offset + i * 4));
+    }
+    const seen = new Set();
+    for (const line of lines) {
+        const [pc, descriptor, cyclesText, executionsText, ...words] = line.split(' ');
+        const block = byDescriptor.get(descriptor), cycles = Number(cyclesText);
+        const offset = Number(BigInt(pc) - loadBase);
+        if (!block || block.guest_pc !== pc || seen.has(descriptor) ||
+            block.guest_cycles !== cycles || String(block.executions) !== executionsText || words.length !== cycles) {
+            throw new Error(`Candidate identity mismatch: ${descriptor}`);
+        }
+        seen.add(descriptor);
+        instances += cycles;
+        selectedEntries += BigInt(block.executions);
+        selectedWork += BigInt(block.executions) * BigInt(cycles);
+        for (let i = 0; i < cycles; i++) {
+            const word = Number(words[i]);
+            if (word !== image.readUInt32LE(offset + i * 4)) throw new Error(`Code word mismatch: ${descriptor}`);
+            selectedWords.add(word);
+        }
+    }
+    Object.assign(data, {
+        profiled_blocks: byDescriptor.size, candidate_blocks: lines.length,
+        selected_instruction_instances: instances, selected_distinct_encoded_words: selectedWords.size,
+        profiled_distinct_encoded_words: allWords.size, profiled_entries: String(entries),
+        selected_entries: String(selectedEntries), profiled_guest_work: String(work),
+        selected_guest_work: String(selectedWork),
+    });
+    refreshed = true;
+    console.log(`Refreshed corpus counts from ${lines.length} pinned candidates`);
+}
+
+const integer = value => BigInt(value).toLocaleString('en-US');
+const pct = (part, total) => (Number(BigInt(part) * 1000000n / BigInt(total)) / 10000).toFixed(4) + '%';
+const difference = (total, part) => BigInt(total) - BigInt(part);
+const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
+const validation = data.validation;
+if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
+    validation.profile_sha256 !== data.profile_sha256 ||
+    validation.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
+    validation.tested_blocks !== data.candidate_blocks ||
+    validation.evidence !== data.evidence ||
+    !Number.isSafeInteger(data.candidate_blocks) || data.candidate_blocks > data.profiled_blocks ||
+    data.selected_distinct_encoded_words > data.profiled_distinct_encoded_words ||
+    BigInt(data.selected_entries) > BigInt(data.profiled_entries) ||
+    BigInt(data.selected_guest_work) > BigInt(data.profiled_guest_work) ||
+    data.production_routing !== false || data.actual_precompiled_to_jit_transitions !== null ||
+    data.evidence !== 'dynarmic/HotTier.md') throw new Error('Invalid or unsupported translation status');
+if (refreshed) await writeFile(dataPath, JSON.stringify(data, null, 2) + '\n');
+const families = data.families.map(family => `<tr><th scope="row">${escape(family.name)}</th><td>${family.weighted_share_pct_approx.toFixed(2)}%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>`).join('\n');
+const html = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eden A64 to x86 translation status</title>
+<style>
+:root{font-family:Segoe UI,Arial,sans-serif;color:#202b2b;background:#f6f7f5;font-size:15px}
+*{box-sizing:border-box}body{margin:0}header{background:#fff;border-bottom:1px solid #cdd7d4;padding:24px max(20px,calc((100vw - 1100px)/2))}
+h1{font-size:23px;margin:0 0 7px}h2{font-size:18px;margin:0 0 14px}p{line-height:1.55;margin:6px 0 0;color:#425354}
+main{max-width:1140px;margin:auto;padding:24px 20px 50px}section{margin-bottom:28px}dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:0 18px;margin:0;border-top:1px solid #cdd7d4}
+dl div{padding:14px 0;border-bottom:1px solid #cdd7d4}dt{font-weight:600;color:#405452;font-size:13px}dd{font-size:22px;font-weight:650;margin:5px 0 0}small{display:block;color:#546765;font-size:12px;font-weight:400;margin-top:3px}
+table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;padding:10px 12px;border-bottom:1px solid #dfe7e4;vertical-align:top}thead{background:#e8f0ed}th{font-weight:600}
+.notice{border-left:3px solid #b65b38;padding:8px 14px;background:#fff}.meta{font-size:13px;overflow-wrap:anywhere}a{color:#006e65}a:hover{color:#a84929}
+@media(max-width:600px){main{padding:18px 16px}header{padding:20px 16px}table{font-size:13px}th,td{padding:8px 6px}}
+</style></head><body>
+<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. Experimental LLVM O2 lowering lives in a test-only probe; production Eden still executes Dynarmic JIT code.</p></header>
+<main><section><h2>Verified corpus coverage</h2><dl>
+<div><dt>Fully prepared and differential-tested blocks</dt><dd>${integer(validation.tested_blocks)} / ${integer(data.profiled_blocks)}<small>${pct(validation.tested_blocks, data.profiled_blocks)} of distinct profiled blocks</small></dd></div>
+<div><dt>Instruction instances in those blocks</dt><dd>${integer(data.selected_instruction_instances)}<small>Static instances; ${validation.randomized_states_per_block} randomized states per selected block</small></dd></div>
+<div><dt>Distinct A64 encoded words in those blocks</dt><dd>${integer(data.selected_distinct_encoded_words)} / ${integer(data.profiled_distinct_encoded_words)}<small>${pct(data.selected_distinct_encoded_words, data.profiled_distinct_encoded_words)} of encodings observed in profiled NRO text</small></dd></div>
+<div><dt>Instruction families fully certified</dt><dd>0<small>${data.families.length} broad categories observed in passing blocks; no entire family proven</small></dd></div>
+<div><dt>Recorded block entries in selected blocks</dt><dd>${pct(data.selected_entries, data.profiled_entries)}<small>${integer(data.selected_entries)} / ${integer(data.profiled_entries)} recorded entries</small></dd></div>
+<div><dt>Recorded guest-work proxy covered</dt><dd>${pct(data.selected_guest_work, data.profiled_guest_work)}<small>Entries times nominal guest ticks, not host CPU time</small></dd></div>
+<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>No production routing or recorded edge trace</small></dd></div>
+</dl></section>
+<section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
+<table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
+<p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
+<section><h2>Runtime boundary</h2><p class="notice">The remaining ${integer(difference(data.profiled_entries, data.selected_entries))} recorded entries (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}) lie outside the selected blocks. This is potential fallback volume under the recorded profile, <strong>not</strong> a count of transitions. Per-edge traces and an integrated precompiled dispatcher are needed to measure actual LLVM-to-JIT crossings.</p>
+<p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p></section>
+<section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
+<p>See <a href="${escape(data.evidence)}">HotTier evidence and limitations</a>, <a href="a64-to-x86-translation-results.json">structured status</a>, and <a href="performance-result.html">performance experiments</a>. With the matching local benchmark inputs, run <code>node tools/performance/render-translation-results.mjs --refresh-profile</code>; then run it without arguments to render, and <code>--check</code> to verify. Review new correctness and routing evidence before updating these statuses.</p></section></main></body></html>
+`;
+if (process.argv.includes('--check')) {
+    if ((await readFile(htmlPath, 'utf8')).replaceAll('\r\n', '\n') !== html) throw new Error('a64-to-x86-translation-result.html is stale; regenerate it');
+    console.log('Checked A64 translation status');
+} else {
+    await writeFile(htmlPath, html);
+    console.log(`Rendered A64 translation status to ${htmlPath}`);
+}
