@@ -122,6 +122,28 @@ bool RoundingShiftLeft(TranslatorVisitor& v, bool Q, Imm<2> size, Vec Vm, Vec Vn
     return true;
 }
 
+bool SaturatingRoundingShiftLeft(TranslatorVisitor& v, bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd, SignednessSTS sign) {
+    if (size == 0b11 && !Q) {
+        return v.ReservedValue();
+    }
+
+    const size_t esize = 8 << size.ZeroExtend();
+    const size_t datasize = Q ? 128 : 64;
+    const IR::U128 value = v.V(datasize, Vn);
+    const IR::U128 shift = v.V(datasize, Vm);
+    const IR::U128 saturated = sign == SignednessSTS::Signed
+                                   ? v.ir.VectorSignedSaturatedShiftLeft(esize, value, shift)
+                                   : v.ir.VectorUnsignedSaturatedShiftLeft(esize, value, shift);
+    const IR::U128 rounded = sign == SignednessSTS::Signed
+                                 ? v.ir.VectorRoundingShiftLeftSigned(esize, value, shift)
+                                 : v.ir.VectorRoundingShiftLeftUnsigned(esize, value, shift);
+    const IR::U128 sign_bit = v.ir.VectorAnd(shift, v.ir.VectorBroadcast(esize, v.I(esize, 0x80)));
+    const IR::U128 left_mask = v.ir.VectorEqual(esize, sign_bit, v.ir.ZeroVector());
+    const IR::U128 result = v.ir.VectorOr(v.ir.VectorAnd(saturated, left_mask), v.ir.VectorAndNot(rounded, left_mask));
+    v.V(datasize, Vd, result);
+    return true;
+}
+
 enum class ComparisonTypeSTS {
     EQ,
     GE,
@@ -834,6 +856,10 @@ bool TranslatorVisitor::SRSHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
     return RoundingShiftLeft(*this, Q, size, Vm, Vn, Vd, SignednessSTS::Signed);
 }
 
+bool TranslatorVisitor::SQRSHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return SaturatingRoundingShiftLeft(*this, Q, size, Vm, Vn, Vd, SignednessSTS::Signed);
+}
+
 bool TranslatorVisitor::SSHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
     if (size == 0b11 && !Q) {
         return ReservedValue();
@@ -856,6 +882,10 @@ bool TranslatorVisitor::UQSHL_reg_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd)
 
 bool TranslatorVisitor::URSHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
     return RoundingShiftLeft(*this, Q, size, Vm, Vn, Vd, SignednessSTS::Unsigned);
+}
+
+bool TranslatorVisitor::UQRSHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return SaturatingRoundingShiftLeft(*this, Q, size, Vm, Vn, Vd, SignednessSTS::Unsigned);
 }
 
 bool TranslatorVisitor::USHL_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
