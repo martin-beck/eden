@@ -144,21 +144,43 @@ bool TranslatorVisitor::SQRDMULH_elt_1(Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> V
     return true;
 }
 
-bool TranslatorVisitor::SQDMULL_elt_1(Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> Vmlo, Imm<1> H, Vec Vn, Vec Vd) {
+static bool ScalarSaturatingDoublingMultiplyByElement(TranslatorVisitor& v, Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> Vmlo, Imm<1> H, Vec Vn, Vec Vd, ExtraBehavior behavior) {
     if (size == 0b00 || size == 0b11) {
-        return ReservedValue();
+        return v.ReservedValue();
     }
 
     const size_t esize = 8 << size.ZeroExtend();
     const auto [index, Vm] = CombineScalar(size, H, L, M, Vmlo);
 
-    const IR::U128 operand1 = ir.ZeroExtendToQuad(ir.VectorGetElement(esize, V(128, Vn), 0));
-    const IR::U128 operand2 = V(128, Vm);
-    const IR::U128 broadcast = ir.VectorBroadcastElement(esize, operand2, index);
-    const IR::U128 result = ir.VectorSignedSaturatedDoublingMultiplyLong(esize, operand1, broadcast);
+    const IR::U128 operand1 = v.ir.ZeroExtendToQuad(v.ir.VectorGetElement(esize, v.V(128, Vn), 0));
+    const IR::U128 operand2 = v.V(128, Vm);
+    const IR::U128 broadcast = v.ir.VectorBroadcastElement(esize, operand2, index);
+    const IR::U128 product = v.ir.VectorSignedSaturatedDoublingMultiplyLong(esize, operand1, broadcast);
+    const IR::UAny scalar_product = v.ir.VectorGetElement(2 * esize, product, 0);
+    const IR::UAny result = [&] {
+        if (behavior == ExtraBehavior::Accumulate) {
+            return v.ir.SignedSaturatedAdd(v.V_scalar(2 * esize, Vd), scalar_product);
+        }
+        if (behavior == ExtraBehavior::Subtract) {
+            return v.ir.SignedSaturatedSub(v.V_scalar(2 * esize, Vd), scalar_product);
+        }
+        return scalar_product;
+    }();
 
-    V(128, Vd, result);
+    v.V_scalar(2 * esize, Vd, result);
     return true;
+}
+
+bool TranslatorVisitor::SQDMLAL_elt_1(Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> Vmlo, Imm<1> H, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyByElement(*this, size, L, M, Vmlo, H, Vn, Vd, ExtraBehavior::Accumulate);
+}
+
+bool TranslatorVisitor::SQDMLSL_elt_1(Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> Vmlo, Imm<1> H, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyByElement(*this, size, L, M, Vmlo, H, Vn, Vd, ExtraBehavior::Subtract);
+}
+
+bool TranslatorVisitor::SQDMULL_elt_1(Imm<2> size, Imm<1> L, Imm<1> M, Imm<4> Vmlo, Imm<1> H, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyByElement(*this, size, L, M, Vmlo, H, Vn, Vd, ExtraBehavior::None);
 }
 
 }  // namespace Dynarmic::A64

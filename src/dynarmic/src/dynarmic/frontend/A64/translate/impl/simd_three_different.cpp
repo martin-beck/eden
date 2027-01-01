@@ -45,6 +45,59 @@ enum class MultiplyLongBehavior {
     Subtract
 };
 
+enum class DoublingMultiplyBehaviorSTD {
+    None,
+    Accumulate,
+    Subtract,
+};
+
+bool SaturatingDoublingMultiplyLong(TranslatorVisitor& v, bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd, DoublingMultiplyBehaviorSTD behavior) {
+    if (size == 0b00 || size == 0b11) {
+        return v.ReservedValue();
+    }
+
+    const size_t esize = 8 << size.ZeroExtend();
+    const IR::U128 operand1 = v.Vpart(64, Vn, Q);
+    const IR::U128 operand2 = v.Vpart(64, Vm, Q);
+    const IR::U128 product = v.ir.VectorSignedSaturatedDoublingMultiplyLong(esize, operand1, operand2);
+    const IR::U128 result = [&] {
+        if (behavior == DoublingMultiplyBehaviorSTD::Accumulate) {
+            return v.ir.VectorSignedSaturatedAdd(2 * esize, v.V(128, Vd), product);
+        }
+        if (behavior == DoublingMultiplyBehaviorSTD::Subtract) {
+            return v.ir.VectorSignedSaturatedSub(2 * esize, v.V(128, Vd), product);
+        }
+        return product;
+    }();
+
+    v.V(128, Vd, result);
+    return true;
+}
+
+bool ScalarSaturatingDoublingMultiplyLong(TranslatorVisitor& v, Imm<2> size, Vec Vm, Vec Vn, Vec Vd, DoublingMultiplyBehaviorSTD behavior) {
+    if (size == 0b00 || size == 0b11) {
+        return v.ReservedValue();
+    }
+
+    const size_t esize = 8 << size.ZeroExtend();
+    const IR::U128 operand1 = v.ir.ZeroExtendToQuad(v.ir.VectorGetElement(esize, v.V(128, Vn), 0));
+    const IR::U128 operand2 = v.ir.ZeroExtendToQuad(v.ir.VectorGetElement(esize, v.V(128, Vm), 0));
+    const IR::U128 product = v.ir.VectorSignedSaturatedDoublingMultiplyLong(esize, operand1, operand2);
+    const IR::UAny scalar_product = v.ir.VectorGetElement(2 * esize, product, 0);
+    const IR::UAny result = [&] {
+        if (behavior == DoublingMultiplyBehaviorSTD::Accumulate) {
+            return v.ir.SignedSaturatedAdd(v.V_scalar(2 * esize, Vd), scalar_product);
+        }
+        if (behavior == DoublingMultiplyBehaviorSTD::Subtract) {
+            return v.ir.SignedSaturatedSub(v.V_scalar(2 * esize, Vd), scalar_product);
+        }
+        return scalar_product;
+    }();
+
+    v.V_scalar(2 * esize, Vd, result);
+    return true;
+}
+
 bool MultiplyLong(TranslatorVisitor& v, bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd, MultiplyLongBehavior behavior, SignednessSTD sign) {
     if (size == 0b11) {
         return v.ReservedValue();
@@ -237,20 +290,28 @@ bool TranslatorVisitor::USUBL(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
     return LongOperation(*this, Q, size, Vm, Vn, Vd, LongOperationBehavior::Subtraction, SignednessSTD::Unsigned);
 }
 
+bool TranslatorVisitor::SQDMLAL_vec_1(Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyLong(*this, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::Accumulate);
+}
+
+bool TranslatorVisitor::SQDMLSL_vec_1(Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyLong(*this, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::Subtract);
+}
+
+bool TranslatorVisitor::SQDMULL_vec_1(Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return ScalarSaturatingDoublingMultiplyLong(*this, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::None);
+}
+
+bool TranslatorVisitor::SQDMLAL_vec_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return SaturatingDoublingMultiplyLong(*this, Q, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::Accumulate);
+}
+
+bool TranslatorVisitor::SQDMLSL_vec_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
+    return SaturatingDoublingMultiplyLong(*this, Q, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::Subtract);
+}
+
 bool TranslatorVisitor::SQDMULL_vec_2(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
-    if (size == 0b00 || size == 0b11) {
-        return ReservedValue();
-    }
-
-    const size_t esize = 8 << size.ZeroExtend();
-    const size_t part = Q ? 1 : 0;
-
-    const IR::U128 operand1 = Vpart(64, Vn, part);
-    const IR::U128 operand2 = Vpart(64, Vm, part);
-    const IR::U128 result = ir.VectorSignedSaturatedDoublingMultiplyLong(esize, operand1, operand2);
-
-    V(128, Vd, result);
-    return true;
+    return SaturatingDoublingMultiplyLong(*this, Q, size, Vm, Vn, Vd, DoublingMultiplyBehaviorSTD::None);
 }
 
 }  // namespace Dynarmic::A64
