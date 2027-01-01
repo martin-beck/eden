@@ -7,6 +7,7 @@
 #include <cstring>
 #include <optional>
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -201,6 +202,8 @@ bool Maxwell3D::IsMethodExecutable(u32 method) {
 }
 
 void Maxwell3D::ProcessMacro(VideoCore::Host& system, u32 method, const u32* base_start, u32 amount, bool is_last_call) {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::MaxwellProcessMacro};
     if (executing_macro == 0) {
         // A macro call must begin by writing the macro method's register, not its argument.
         ASSERT((method % 2) == 0 && "Can't start macro execution by writing to the ARGS register");
@@ -409,8 +412,16 @@ void Maxwell3D::CallMacroMethod(VideoCore::Host& system, u32 method, const std::
         ((method - MacroRegistersStart) >> 1) % static_cast<u32>(macro_positions.size());
 
     // Execute the current macro.
-    macro_engine.Execute(system, *this, macro_positions[entry], parameters);
-    draw_manager.DrawDeferred(*this);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::MaxwellMacroExecute};
+        macro_engine.Execute(system, *this, macro_positions[entry], parameters);
+    }
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::MaxwellDrawDeferred};
+        draw_manager.DrawDeferred(*this);
+    }
 }
 
 void Maxwell3D::CallMethod(VideoCore::Host& system, u32 method, u32 method_argument, bool is_last_call) {
@@ -430,6 +441,8 @@ void Maxwell3D::CallMethod(VideoCore::Host& system, u32 method, u32 method_argum
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register, increase the size of the Regs structure");
     const u32 argument = ProcessShadowRam(method, method_argument);
     ProcessDirtyRegisters(method, argument);
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::MaxwellProcessMethodCall};
     ProcessMethodCall(method, argument, method_argument, is_last_call);
 }
 
@@ -457,11 +470,19 @@ void Maxwell3D::CallMultiMethod(VideoCore::Host& system, u32 method, const u32* 
     case MAXWELL3D_REG_INDEX(const_buffer.buffer) + 13:
     case MAXWELL3D_REG_INDEX(const_buffer.buffer) + 14:
     case MAXWELL3D_REG_INDEX(const_buffer.buffer) + 15:
-        ProcessCBMultiData(base_start, amount);
+        {
+            Common::PerformanceProfile::ScopedTimer timer{
+                Common::PerformanceProfile::Metric::MaxwellCBMultiData};
+            ProcessCBMultiData(base_start, amount);
+        }
         break;
     case MAXWELL3D_REG_INDEX(inline_data): {
         ASSERT(methods_pending == amount);
-        upload_state.ProcessData(base_start, amount);
+        {
+            Common::PerformanceProfile::ScopedTimer timer{
+                Common::PerformanceProfile::Metric::MaxwellUploadData};
+            upload_state.ProcessData(base_start, amount);
+        }
         return;
     }
     case MAXWELL3D_REG_INDEX(draw_inline_index):

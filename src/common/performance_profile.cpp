@@ -38,7 +38,9 @@ constexpr std::array names{
     "gpu_thread_submit", "gpu_thread_tick", "dma_step", "dma_process_commands",
     "dma_sync_wait", "dma_flush_commands", "dma_end_list", "dma_puller_method",
     "dma_puller_multi_method", "dma_method_sink", "dma_consume_sink",
-    "dma_engine_method", "dma_engine_multi_method", "host1x_wait_host",
+    "dma_engine_method", "dma_engine_multi_method", "maxwell_process_macro",
+    "maxwell_macro_execute", "maxwell_draw_deferred", "maxwell_process_method_call",
+    "maxwell_cb_multi_data", "maxwell_upload_data", "host1x_wait_host",
     "syncpoint_host_increment_latency", "nv_event_signal_latency",
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
