@@ -43,6 +43,7 @@ static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
 struct Totals {
     std::atomic<std::uint64_t> count{0};
     std::atomic<std::uint64_t> nanoseconds{0};
+    std::atomic<std::uint64_t> maximum{0};
 };
 struct Block {
     std::uint64_t guest_pc{0};
@@ -241,8 +242,12 @@ void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept {
         return;
     }
     auto& total = GetState().totals.at(static_cast<std::size_t>(metric));
+    const auto value = static_cast<std::uint64_t>(elapsed.count());
     total.count.fetch_add(1, std::memory_order_relaxed);
-    total.nanoseconds.fetch_add(static_cast<std::uint64_t>(elapsed.count()), std::memory_order_relaxed);
+    total.nanoseconds.fetch_add(value, std::memory_order_relaxed);
+    auto maximum = total.maximum.load(std::memory_order_relaxed);
+    while (value > maximum &&
+           !total.maximum.compare_exchange_weak(maximum, value, std::memory_order_relaxed)) {}
 }
 
 std::uint64_t NewJitSession() noexcept {
@@ -325,9 +330,10 @@ void WriteReport() {
         if (i != 0) {
             out << ",\n";
         }
-        out << std::format("\"{}\":{{\"count\":{},\"total_ns\":{}}}", names[i],
+        out << std::format("\"{}\":{{\"count\":{},\"total_ns\":{},\"max_ns\":{}}}", names[i],
                            state.totals[i].count.load(std::memory_order_relaxed),
-                           state.totals[i].nanoseconds.load(std::memory_order_relaxed));
+                           state.totals[i].nanoseconds.load(std::memory_order_relaxed),
+                           state.totals[i].maximum.load(std::memory_order_relaxed));
     }
     out << "},\"blocks\":[\n";
     std::vector<std::pair<std::pair<std::uint64_t, std::uint64_t>, const Block*>> blocks;
