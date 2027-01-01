@@ -6940,6 +6940,89 @@ TEST_CASE("A64: LLVM FP32 numeric max/min differential", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM FP64 numeric maximum differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e626820, // fmaxnm d0, d1, d2
+        0x1e6668a4, // fmaxnm d4, d5, d6
+        0x7e70c907, // fmaxnmp d7, v8.2d
+        0xd1000529, // sub x9, x9, #1
+        0xb5ffff89, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPMaxNumeric64;
+    }) == 3);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::uint64_t{0x0010000000000000ULL}, std::uint64_t{0x8010000000000000ULL},
+        std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(-1.0),
+        std::uint64_t{0x7fefffffffffffffULL}, std::uint64_t{0xffefffffffffffffULL},
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0xfff8000000000002ULL},
+        std::uint64_t{0x7ff0000000000001ULL}, std::uint64_t{0xfff0000000000002ULL},
+    };
+    std::mt19937_64 random{0xf64a11};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            const auto lhs = patterns[pair / patterns.size()];
+            const auto rhs = patterns[pair % patterns.size()];
+            state.vector[1][0] = lhs;
+            state.vector[2][0] = rhs;
+            state.vector[5][0] = rhs;
+            state.vector[6][0] = lhs;
+            state.vector[8] = {lhs, rhs};
+        }
+        state.reg[9] = 1 + trial % 3;
+        state.ticks = block.CycleCount() * state.reg[9];
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = std::array<std::uint64_t, 4>{0, 1, 0x80, 0x0800001f}[trial % 4];
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
 TEST_CASE("A64: LLVM single-to-unsigned-word floor differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};

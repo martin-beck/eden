@@ -421,6 +421,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::FPMulAdd32:
     case IR::Opcode::FPMulSub32:
     case IR::Opcode::FPMaxNumeric32:
+    case IR::Opcode::FPMaxNumeric64:
     case IR::Opcode::FPMinNumeric32:
         break;
     case IR::Opcode::FPSingleToDouble:
@@ -685,7 +686,8 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPVectorMul32 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd32 || inst.GetOpcode() == IR::Opcode::FPMulSub32 ||
-                   inst.GetOpcode() == IR::Opcode::FPMaxNumeric32 || inst.GetOpcode() == IR::Opcode::FPMinNumeric32 ||
+                   inst.GetOpcode() == IR::Opcode::FPMaxNumeric32 || inst.GetOpcode() == IR::Opcode::FPMaxNumeric64 ||
+                   inst.GetOpcode() == IR::Opcode::FPMinNumeric32 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToFixedU32 ||
@@ -2319,8 +2321,11 @@ public:
                     break;
                 }
                 case IR::Opcode::FPMaxNumeric32:
+                case IR::Opcode::FPMaxNumeric64:
                 case IR::Opcode::FPMinNumeric32: {
-                    const bool maximum = inst.GetOpcode() == IR::Opcode::FPMaxNumeric32;
+                    const bool word = inst.GetOpcode() != IR::Opcode::FPMaxNumeric64;
+                    const bool maximum = inst.GetOpcode() != IR::Opcode::FPMinNumeric32;
+                    auto* integer_type = word ? i32 : i64;
                     auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
                     auto* fz = LLVMBuildICmp(builder, LLVMIntNE,
                         LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 24, 0), "fz_bit"),
@@ -2328,31 +2333,34 @@ public:
                     auto* dn = LLVMBuildICmp(builder, LLVMIntNE,
                         LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 25, 0), "dn_bit"),
                         LLVMConstInt(i64, 0, 0), "minmax_dn");
-                    auto* sign = LLVMConstInt(i32, 0x80000000, 0);
-                    auto* magnitude_mask = LLVMConstInt(i32, 0x7fffffff, 0);
-                    auto* zero = LLVMConstInt(i32, 0, 0);
+                    auto* sign = LLVMConstInt(integer_type, word ? 0x80000000ULL : 0x8000000000000000ULL, 0);
+                    auto* magnitude_mask = LLVMConstInt(integer_type, word ? 0x7fffffffULL : 0x7fffffffffffffffULL, 0);
+                    auto* zero = LLVMConstInt(integer_type, 0, 0);
                     auto flush = [&](LLVMValueRef bits) {
                         auto* magnitude = LLVMBuildAnd(builder, bits, magnitude_mask, "operand_magnitude");
                         auto* subnormal = LLVMBuildAnd(builder,
                             LLVMBuildICmp(builder, LLVMIntNE, magnitude, zero, "nonzero_operand"),
                             LLVMBuildICmp(builder, LLVMIntULT, magnitude,
-                                LLVMConstInt(i32, 0x00800000, 0), "subnormal_operand"), "subnormal");
+                                LLVMConstInt(integer_type, word ? 0x00800000ULL : 0x0010000000000000ULL, 0),
+                                "subnormal_operand"), "subnormal");
                         return LLVMBuildSelect(builder, LLVMBuildAnd(builder, fz, subnormal, "flush_operand"),
                             LLVMBuildAnd(builder, bits, sign, "signed_zero"), bits, "minmax_operand");
                     };
-                    auto* lhs = flush(resolve(inst.GetArg(0), i32));
-                    auto* rhs = flush(resolve(inst.GetArg(1), i32));
+                    auto* lhs = flush(resolve(inst.GetArg(0), integer_type));
+                    auto* rhs = flush(resolve(inst.GetArg(1), integer_type));
                     auto classify = [&](LLVMValueRef bits) {
                         auto* magnitude = LLVMBuildAnd(builder, bits, magnitude_mask, "nan_magnitude");
                         return LLVMBuildICmp(builder, LLVMIntUGT, magnitude,
-                            LLVMConstInt(i32, 0x7f800000, 0), "is_nan");
+                            LLVMConstInt(integer_type, word ? 0x7f800000ULL : 0x7ff0000000000000ULL, 0), "is_nan");
                     };
                     auto* lhs_nan = classify(lhs);
                     auto* rhs_nan = classify(rhs);
                     auto* lhs_snan = LLVMBuildAnd(builder, lhs_nan, LLVMBuildICmp(builder, LLVMIntEQ,
-                        LLVMBuildAnd(builder, lhs, LLVMConstInt(i32, 0x00400000, 0), "lhs_quiet"), zero, "lhs_signaling"), "lhs_snan");
+                        LLVMBuildAnd(builder, lhs, LLVMConstInt(integer_type,
+                            word ? 0x00400000ULL : 0x0008000000000000ULL, 0), "lhs_quiet"), zero, "lhs_signaling"), "lhs_snan");
                     auto* rhs_snan = LLVMBuildAnd(builder, rhs_nan, LLVMBuildICmp(builder, LLVMIntEQ,
-                        LLVMBuildAnd(builder, rhs, LLVMConstInt(i32, 0x00400000, 0), "rhs_quiet"), zero, "rhs_signaling"), "rhs_snan");
+                        LLVMBuildAnd(builder, rhs, LLVMConstInt(integer_type,
+                            word ? 0x00400000ULL : 0x0008000000000000ULL, 0), "rhs_quiet"), zero, "rhs_signaling"), "rhs_snan");
                     auto* invalid = LLVMBuildOr(builder, lhs_snan, rhs_snan, "minmax_invalid");
                     LLVMBuildStore(builder, LLVMBuildOr(builder,
                         LLVMBuildLoad2(builder, i64, fpsr_slot, "minmax_fpsr"),
@@ -2376,9 +2384,11 @@ public:
                         maximum ? LLVMBuildAnd(builder, lhs, rhs, "positive_zero") :
                                   LLVMBuildOr(builder, lhs, rhs, "negative_zero"), chosen, "numeric_minmax");
                     auto* selected_nan = LLVMBuildSelect(builder, lhs_snan,
-                        LLVMBuildOr(builder, lhs, LLVMConstInt(i32, 0x00400000, 0), "quiet_lhs"),
+                            LLVMBuildOr(builder, lhs, LLVMConstInt(integer_type,
+                                word ? 0x00400000ULL : 0x0008000000000000ULL, 0), "quiet_lhs"),
                         LLVMBuildSelect(builder, rhs_snan,
-                            LLVMBuildOr(builder, rhs, LLVMConstInt(i32, 0x00400000, 0), "quiet_rhs"),
+                            LLVMBuildOr(builder, rhs, LLVMConstInt(integer_type,
+                                word ? 0x00400000ULL : 0x0008000000000000ULL, 0), "quiet_rhs"),
                             LLVMBuildSelect(builder, lhs_nan,
                                 LLVMBuildSelect(builder, rhs_nan, lhs, rhs, "first_or_numeric"), lhs, "numeric_or_nan"),
                             "rhs_nan_priority"), "lhs_nan_priority");
@@ -2387,7 +2397,8 @@ public:
                         LLVMBuildOr(builder, invalid, LLVMBuildAnd(builder, lhs_nan, rhs_nan, "two_nan"),
                             "default_nan_needed"), "dn_nan");
                     value = LLVMBuildSelect(builder, nan_case,
-                        LLVMBuildSelect(builder, default_nan, LLVMConstInt(i32, 0x7fc00000, 0),
+                        LLVMBuildSelect(builder, default_nan, LLVMConstInt(integer_type,
+                            word ? 0x7fc00000ULL : 0x7ff8000000000000ULL, 0),
                             selected_nan, "nan_minmax"), numeric, "minmax_result");
                     break;
                 }
