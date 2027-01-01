@@ -2,6 +2,22 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-hot-tier-e06-timed-baseline-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed reference",
+      "experiment": "Amberlith Dynarmic-only run with opt-in guest execution timer",
+      "workload": "quick game level=3 frames=120; one unprofiled run; zero prepared blocks",
+      "candidate": "428.873 s from before guest main-thread Run to AMBERLITH DONE; present-to-present mean 16.051 ms",
+      "baseline": "Executable SHA-256 0A9F0D921AA2FFCF...; no completed matched hybrid run",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Completed by 17:21 CET, before the reported concurrent-game interval. The timer includes guest game and graphics work and runtime Dynarmic JIT, not isolated CPU execution. One descriptive reference only; no speedup or dispersion claim.",
+      "review": "Reviewed independently; descriptive baseline only",
+      "source_sha256": "294b71235be763ce5a1c976d8a7587eba6a7cca783665a91508db354b2a61ef2",
+      "source": {
+        "path": "../../benchmarks/hot-tier-e06-baseline/manifest.json",
+        "label": "hot-tier-e06-baseline/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-e06-linked-contaminated-20270101",
       "domain": "CPU",
       "kind": "Excluded workstation run",
