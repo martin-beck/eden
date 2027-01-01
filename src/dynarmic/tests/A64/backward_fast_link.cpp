@@ -62,3 +62,137 @@ TEST_CASE("A64 backward BL translates to a guarded link", "[a64][link-budget]") 
     REQUIRE(link);
     REQUIRE(Dynarmic::A64::LocationDescriptor{link->next}.PC() == 0x1038);
 }
+
+TEST_CASE("A64 indirect branch fast dispatch observes cycle budget", "[a64][link-budget]") {
+    struct CountingEnv : A64TestEnv {
+        std::uint64_t consumed{};
+        void AddTicks(std::uint64_t ticks) override {
+            consumed += ticks;
+            A64TestEnv::AddTicks(ticks);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0xd61f0000}; // BR X0
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+
+    for (std::uint64_t budget : {1ULL, 8ULL, 0ULL, 2ULL}) {
+        jit.SetPC(0x1040);
+        jit.SetRegister(0, 0x1040);
+        env.ticks_left = budget;
+        env.consumed = 0;
+        REQUIRE(!jit.Run());
+        REQUIRE(jit.GetPC() == 0x1040);
+        REQUIRE(jit.GetRegister(0) == 0x1040);
+        REQUIRE(env.consumed == (budget == 0 ? 1 : budget));
+        REQUIRE(env.ticks_left == 0);
+    }
+}
+
+TEST_CASE("A64 return stack hit observes cycle budget", "[a64][link-budget]") {
+    struct CountingEnv : A64TestEnv {
+        std::uint64_t consumed{};
+        void AddTicks(std::uint64_t ticks) override {
+            consumed += ticks;
+            A64TestEnv::AddTicks(ticks);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x94000002, // BL 0x1048
+        0x14000000, // B .
+        0xd65f03c0, // RET X30
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+
+    for (std::uint64_t budget : {8ULL, 1ULL, 2ULL, 0ULL}) {
+        jit.SetPC(0x1040);
+        env.ticks_left = budget;
+        env.consumed = 0;
+        REQUIRE(!jit.Run());
+        REQUIRE(jit.GetPC() == 0x1044);
+        REQUIRE(jit.GetRegister(30) == 0x1044);
+        REQUIRE(env.consumed == (budget <= 2 ? 2 : budget));
+        REQUIRE(env.ticks_left == 0);
+    }
+}
+
+TEST_CASE("A64 fast dispatch observes a halt requested by a memory callback", "[a64][link-budget]") {
+    struct HaltingEnv : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        bool halt{};
+        unsigned reads{};
+        u64 MemoryRead(u64 address, size_t size) override {
+            if (address == 0x3000) {
+                ++reads;
+                if (halt) jit->HaltExecution();
+            }
+            return A64TestEnv::MemoryRead(address, size);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x39400041, // LDRB W1, [X2]
+        0xd61f0000, // BR X0
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    jit.SetRegister(0, 0x1040);
+    jit.SetRegister(2, 0x3000);
+    jit.SetPC(0x1040);
+    env.ticks_left = 8;
+    REQUIRE(!jit.Run()); // Populate the fast-dispatch entry.
+
+    env.halt = true;
+    env.reads = 0;
+    env.ticks_left = 20;
+    jit.SetPC(0x1040);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(env.reads == 1);
+    REQUIRE(jit.GetPC() == 0x1040);
+    REQUIRE(env.ticks_left == 18);
+}
+
+TEST_CASE("A64 return stack hit observes a halt requested by a memory callback", "[a64][link-budget]") {
+    struct HaltingEnv : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        bool halt{};
+        unsigned reads{};
+        u64 MemoryRead(u64 address, size_t size) override {
+            if (address == 0x3000) {
+                ++reads;
+                if (halt) jit->HaltExecution();
+            }
+            return A64TestEnv::MemoryRead(address, size);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x94000002, // BL 0x1048
+        0x14000000, // B .
+        0x39400041, // LDRB W1, [X2]
+        0xd65f03c0, // RET X30
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    jit.SetRegister(2, 0x3000);
+    jit.SetPC(0x1040);
+    env.ticks_left = 8;
+    REQUIRE(!jit.Run()); // Compile the return target for the RSB hit.
+
+    env.halt = true;
+    env.reads = 0;
+    env.ticks_left = 20;
+    jit.SetPC(0x1040);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(env.reads == 1);
+    REQUIRE(jit.GetPC() == 0x1044);
+    REQUIRE(env.ticks_left == 17);
+}
