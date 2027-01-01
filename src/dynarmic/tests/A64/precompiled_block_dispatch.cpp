@@ -100,11 +100,122 @@ struct ScopedPageTableReads {
 #endif
     }
 };
+
+struct ScopedSkipWrites {
+    std::optional<std::string> previous;
+
+    ScopedSkipWrites() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_SKIP_WRITES")) previous = value;
+    }
+    ~ScopedSkipWrites() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_SKIP_WRITES", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_SKIP_WRITES", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_SKIP_WRITES");
+#endif
+    }
+};
 #endif
 
 }  // namespace
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM skip-writes opt-in keeps stores on JIT fallback", "[a64][hot-block][llvm]") {
+    ScopedSkipWrites setting;
+    ScopedMinWords min_words;
+    ScopedMinWords::Set(nullptr);
+    constexpr std::uint64_t load_base = 0x1000;
+    constexpr std::uint64_t first_pc = 0x1040;
+    constexpr std::uint64_t store_address = 0x2000;
+    // LDR X3, [X1]; STRB/STRH/STR W/STR X to [X1]; STR Q0 to [X2].
+    const std::vector<std::uint32_t> operations{
+        0xf9400023, 0x39000020, 0x79000020, 0xb9000020, 0xf9000020, 0x3d800040,
+    };
+    A64TestEnv env;
+    env.code_mem_start_address = first_pc;
+    std::vector<Dynarmic::A64::HotBlockCandidate> candidates;
+    for (std::size_t i = 0; i < operations.size(); ++i) {
+        const auto pc = first_pc + i * 8;
+        env.code_mem.push_back(operations[i]);
+        env.code_mem.push_back(0x14000000); // B .
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            pc, pc, load_base, pc - load_base, 0x100, {operations[i], 0x14000000});
+        REQUIRE(candidate);
+        candidates.push_back(*candidate);
+    }
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+
+    for (const char* off : {static_cast<const char*>(nullptr), "0"}) {
+        ScopedSkipWrites::Set(off);
+        const auto batch = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+        REQUIRE(batch.blocks->blocks.size() == candidates.size());
+        REQUIRE(batch.rejected == 0);
+        auto native_config = config;
+        native_config.precompiled_blocks = batch.blocks;
+        Dynarmic::A64::Jit native{native_config};
+        native.SetPC(first_pc + 5 * 8);
+        native.SetRegister(2, store_address);
+        native.SetVector(0, {0x1122334455667788, 0x99aabbccddeeff00});
+        env.modified_memory.clear();
+        env.ticks_left = 2;
+        REQUIRE_FALSE(native.Run());
+        REQUIRE(env.modified_memory.size() == 16);
+        REQUIRE(env.MemoryRead(store_address + 15, 1) == 0x99);
+    }
+
+    ScopedSkipWrites::Set("1");
+    const auto filtered = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+    REQUIRE(filtered.blocks->blocks.size() == 1);
+    REQUIRE(filtered.blocks->blocks[0].candidate.ImageOffset() == candidates[0].ImageOffset());
+    REQUIRE(filtered.rejected == operations.size() - 1);
+    config.precompiled_blocks = filtered.blocks;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetRegister(0, 0x1122334455667788);
+    jit.SetRegister(1, store_address);
+    jit.SetRegister(2, store_address);
+    jit.SetVector(0, {0x1122334455667788, 0x99aabbccddeeff00});
+
+    jit.SetPC(first_pc);
+    env.ticks_left = 2;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(jit.GetRegister(3) == env.MemoryRead(store_address, 8));
+
+    for (std::size_t i = 1; i < operations.size(); ++i) {
+        env.modified_memory.clear();
+        jit.SetPC(first_pc + i * 8);
+        env.ticks_left = 2;
+        REQUIRE_FALSE(jit.Run());
+        const auto size = i == operations.size() - 1 ? 16 : std::size_t{1} << (i - 1);
+        REQUIRE(env.modified_memory.size() == size);
+        REQUIRE(env.MemoryRead(store_address, 1) == 0x88);
+        REQUIRE(env.MemoryRead(store_address + size - 1, 1) ==
+                (size == 16 ? 0x99 : (0x1122334455667788ULL >> (8 * (size - 1))) & 0xff));
+    }
+
+    for (const char* invalid : {"2", "true", " 1", "1x", "-1"}) {
+        ScopedSkipWrites::Set(invalid);
+        const auto batch = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+        INFO(invalid);
+        REQUIRE(batch.blocks->blocks.empty());
+        REQUIRE(batch.rejected == candidates.size());
+        auto fallback_config = config;
+        fallback_config.precompiled_blocks = batch.blocks;
+        Dynarmic::A64::Jit fallback{fallback_config};
+        fallback.SetPC(first_pc + 8);
+        fallback.SetRegister(0, 0x88);
+        fallback.SetRegister(1, store_address);
+        env.modified_memory.clear();
+        env.ticks_left = 2;
+        REQUIRE_FALSE(fallback.Run());
+        REQUIRE(env.modified_memory.size() == 1);
+        REQUIRE(env.MemoryRead(store_address, 1) == 0x88);
+    }
+}
+
 TEST_CASE("A64 LLVM page-table read opt-in preserves fallback and abort", "[a64][hot-block][llvm]") {
     struct ReadEnv : A64TestEnv {
         int direct_reads{};

@@ -16,6 +16,26 @@
 namespace Dynarmic::A64::HotTier {
 namespace {
 
+bool HasGuestMemoryWrite(const IR::Block& block) {
+    return std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+        switch (inst.GetOpcode()) {
+        case IR::Opcode::A64WriteMemory8:
+        case IR::Opcode::A64WriteMemory16:
+        case IR::Opcode::A64WriteMemory32:
+        case IR::Opcode::A64WriteMemory64:
+        case IR::Opcode::A64WriteMemory128:
+        case IR::Opcode::A64ExclusiveWriteMemory8:
+        case IR::Opcode::A64ExclusiveWriteMemory16:
+        case IR::Opcode::A64ExclusiveWriteMemory32:
+        case IR::Opcode::A64ExclusiveWriteMemory64:
+        case IR::Opcode::A64ExclusiveWriteMemory128:
+            return true;
+        default:
+            return false;
+        }
+    });
+}
+
 struct Bridge {
     std::shared_ptr<LLVMCompileSession> session;
     std::shared_ptr<LLVMIntegerLoop> compiled;
@@ -163,6 +183,11 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     const char* page_table_reads_env = std::getenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
     const bool page_table_reads = page_table_reads_env && std::strcmp(page_table_reads_env, "1") == 0;
     const auto liveness = Liveness::AcquireFromEnv();
+    const char* skip_writes_env = std::getenv("EDEN_A64_HOT_TIER_SKIP_WRITES");
+    const bool skip_writes = skip_writes_env && std::strcmp(skip_writes_env, "1") == 0;
+    if (skip_writes_env && !skip_writes && std::strcmp(skip_writes_env, "0") != 0) {
+        return {blocks, candidates.size()};
+    }
     std::uint32_t min_words = 0;
     if (const char* text = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) {
         const char* end = text + std::strlen(text);
@@ -193,6 +218,10 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 continue;
             }
             Optimization::Optimize(block, config, {});
+            if (skip_writes && HasGuestMemoryWrite(block)) {
+                ++rejected;
+                continue;
+            }
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
                                                                config.check_halt_on_memory_access);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
