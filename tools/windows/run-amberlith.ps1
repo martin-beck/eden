@@ -1,0 +1,215 @@
+# SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)] [string] $Executable,
+    [Parameter(Mandatory = $true)] [string] $Nro,
+    [Parameter(Mandatory = $true)] [string] $OutputDirectory,
+    [ValidateRange(1, 20)] [int] $Runs = 3,
+    [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Get-IniValue {
+    param([string[]] $Lines, [string] $Section, [string] $Key)
+
+    $currentSection = ''
+    foreach ($line in $Lines) {
+        if ($line -match '^\[(.+)\]$') {
+            $currentSection = $Matches[1]
+        } elseif ($currentSection -eq $Section -and
+                  $line.StartsWith("$Key=", [StringComparison]::Ordinal)) {
+            return $line.Substring($Key.Length + 1)
+        }
+    }
+    return ''
+}
+
+function Get-ReplaySettings {
+    param([string[]] $Lines)
+
+    return [ordered]@{
+        backend = Get-IniValue $Lines 'Renderer' 'backend'
+        debug = Get-IniValue $Lines 'Renderer' 'debug'
+        vulkan_device = Get-IniValue $Lines 'Renderer' 'vulkan_device'
+        gpu_accuracy = Get-IniValue $Lines 'Renderer' 'gpu_accuracy'
+        resolution_setup = Get-IniValue $Lines 'Renderer' 'resolution_setup'
+        use_vsync = Get-IniValue $Lines 'Renderer' 'use_vsync'
+        fast_gpu_time = Get-IniValue $Lines 'System' 'fast_gpu_time'
+    }
+}
+
+$exePath = (Resolve-Path -LiteralPath $Executable).ProviderPath
+$nroPath = (Resolve-Path -LiteralPath $Nro).ProviderPath
+$portable = Split-Path -Parent $exePath
+$user = Join-Path $portable 'user'
+$configPath = Join-Path $user 'config\qt-config.ini'
+$logPath = Join-Path $user 'log\eden_log.txt'
+$sdmc = Join-Path $user 'sdmc'
+$modePath = Join-Path $sdmc 'amberlith\mode'
+
+if (-not (Test-Path -LiteralPath $configPath -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $modePath -PathType Leaf)) {
+    throw 'The executable must be in a portable Eden directory with user/config/qt-config.ini and user/sdmc/amberlith/mode.'
+}
+
+$configLines = @(Get-Content -LiteralPath $configPath)
+$configuredSdmc = Get-IniValue $configLines 'Data%20Storage' 'sdmc_directory'
+if ($configuredSdmc) {
+    $configuredPath = [IO.Path]::GetFullPath($configuredSdmc.Replace('/', '\'))
+    $expectedPath = [IO.Path]::GetFullPath($sdmc)
+    if (-not [StringComparer]::OrdinalIgnoreCase.Equals($configuredPath.TrimEnd('\'),
+                                                       $expectedPath.TrimEnd('\'))) {
+        throw "The configured SD-card directory is $configuredPath, not $expectedPath. Use an isolated portable configuration."
+    }
+}
+
+$mode = (Get-Content -LiteralPath $modePath -Raw).Trim()
+if ($mode -notmatch '(^|\s)quick(\s|$)' -or $mode -notmatch '(^|\s)game(\s|$)' -or
+    $mode -notmatch '(^|\s)level=3(\s|$)' -or $mode -notmatch '(^|\s)frames=120(\s|$)') {
+    throw 'The mode must be a quick game run with level=3 and frames=120.'
+}
+
+$settings = Get-ReplaySettings $configLines
+$settingsJson = $settings | ConvertTo-Json -Compress
+
+$outputPath = [IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $outputPath) {
+    throw "Output directory already exists: $outputPath"
+}
+New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
+$manifestPath = Join-Path $outputPath 'manifest.json'
+$manifest = [ordered]@{
+    requested_runs = $Runs
+    status = 'running'
+    error = $null
+    executable = $exePath
+    executable_sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
+    nro = $nroPath
+    nro_sha256 = (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash
+    mode = $mode
+    settings = $settings
+    runs = @()
+}
+$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+
+$firstFailures = $null
+try {
+for ($i = 1; $i -le $Runs; ++$i) {
+    if ((Get-Content -LiteralPath $modePath -Raw).Trim() -ne $mode -or
+        ((Get-ReplaySettings @(Get-Content -LiteralPath $configPath) |
+            ConvertTo-Json -Compress) -ne $settingsJson)) {
+        throw 'The replay mode or renderer settings changed between runs.'
+    }
+    if ((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -ne $manifest.executable_sha256 -or
+        (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash -ne $manifest.nro_sha256) {
+        throw 'The executable or NRO changed between runs.'
+    }
+
+    $otherProcesses = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'eden%.exe'" |
+        Where-Object { $_.ExecutablePath -and
+            [StringComparer]::OrdinalIgnoreCase.Equals(
+                [IO.Path]::GetDirectoryName($_.ExecutablePath), $portable) })
+    if ($otherProcesses.Count -ne 0) {
+        throw "Another Eden process is using $portable. Run the replay alone."
+    }
+
+    if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+        Move-Item -LiteralPath $logPath -Destination (Join-Path $outputPath ('previous-{0:D2}.log' -f $i))
+    }
+
+    $process = Start-Process -FilePath $exePath -ArgumentList ('"{0}"' -f $nroPath) -WorkingDirectory $portable -PassThru -WindowStyle Hidden
+    try {
+        $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+    } finally {
+        if (-not $process.HasExited) {
+            Stop-Process -Id $process.Id
+            $process.WaitForExit()
+        }
+    }
+
+    $savedLog = Join-Path $outputPath ('run-{0:D2}.log' -f $i)
+    if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) {
+        throw "Run $i did not write a fresh Eden log."
+    }
+    Copy-Item -LiteralPath $logPath -Destination $savedLog
+
+    $records = @(foreach ($line in Get-Content -LiteralPath $savedLog) {
+        $marker = 'OutputDebugString: {'
+        $offset = $line.IndexOf($marker, [StringComparison]::Ordinal)
+        if ($offset -ge 0) {
+            $line.Substring($offset + 'OutputDebugString: '.Length) | ConvertFrom-Json
+        }
+    })
+    $summary = $records | Where-Object type -eq 'summary' | Select-Object -Last 1
+    $cases = @($records | Where-Object type -eq 'case')
+    $frames = $cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -eq 'level 3: 120 frames are drawn and presented' } | Select-Object -Last 1
+    $judged = @($cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -match '^level 3, frame \d+ of 120 is what the processor works out$' } |
+        ForEach-Object { [ordered]@{ name = $_.name; result = $_.result; detail = $_.detail } })
+    $expectedFrames = @(0, 29, 59, 89, 119 | ForEach-Object {
+        "level 3, frame $_ of 120 is what the processor works out"
+    })
+    $judgedValid = $judged.Count -eq $expectedFrames.Count
+    for ($j = 0; $judgedValid -and $j -lt $expectedFrames.Count; ++$j) {
+        $judgedValid = $judged[$j].name -eq $expectedFrames[$j] -and
+            $judged[$j].result -in @('pass', 'fail')
+    }
+    $failures = @($cases | Where-Object result -eq 'fail' |
+        ForEach-Object { [ordered]@{ suite = $_.suite; name = $_.name; detail = $_.detail } })
+    $failureSignature = (@($failures | ForEach-Object { "$($_.suite)`t$($_.name)`t$($_.detail)" }) -join "`n")
+    $timings = [ordered]@{}
+    foreach ($case in $cases) {
+        if ($case.suite -eq 'wimsy' -and $case.name -like 'level 3, 120 frames,*' -and
+            $null -ne $case.PSObject.Properties['us']) {
+            $timings[$case.name] = $case.us
+        }
+    }
+    $renderMean = "level 3, 120 frames, the render thread's part, the graphics unit's in it: the mean"
+    $hashesUnchanged = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -eq $manifest.executable_sha256 -and
+        (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash -eq $manifest.nro_sha256
+
+    $valid = $finished -and $process.ExitCode -eq 0 -and $null -ne $summary -and
+        $summary.crashed -eq 0 -and $null -ne $frames -and $frames.result -eq 'pass' -and
+        $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged
+    $result = [ordered]@{
+        index = $i
+        status = if ($valid) { 'complete' } else { 'failed' }
+        exit_code = $process.ExitCode
+        timed_out = -not $finished
+        log = Split-Path -Leaf $savedLog
+        summary = $summary
+        frames = $frames
+        judged = $judged
+        failures = $failures
+        timings_us = $timings
+    }
+    $manifest.runs += $result
+    $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+
+    if (-not $valid) {
+        throw "Run $i did not complete the level-3 workload; inspect $savedLog."
+    }
+    if ($null -ne $firstFailures -and $failureSignature -ne $firstFailures) {
+        throw "Run $i has different failed cases from run 1; inspect $manifestPath."
+    }
+    $firstFailures = $failureSignature
+    Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; render mean {4} us" -f
+        $i, $summary.passed, $summary.failed, $summary.skipped,
+        $timings[$renderMean])
+}
+$manifest.status = 'complete'
+$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+} catch {
+    $manifest.status = 'failed'
+    $manifest.error = $_.Exception.Message
+    $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    throw
+}
+
+if ($manifest.runs[0].summary.failed -gt 0) {
+    Write-Warning "Amberlith reported $($manifest.runs[0].summary.failed) failed cases in every run; inspect the manifest before accepting a change."
+}
+Write-Host "Replay saved to $manifestPath"
