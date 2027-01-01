@@ -2339,6 +2339,8 @@ private:
 struct PreparedProbeBridge {
     std::shared_ptr<LLVMCompileSession> session;
     std::shared_ptr<LLVMIntegerLoop> compiled;
+    RecordingA64TestEnv* memory{};
+    std::uint64_t tpidrro{};
     std::uint64_t entries{};
 };
 
@@ -2355,11 +2357,25 @@ void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context)
     state.pc = jit.GetPC();
     state.nzcv = jit.GetPstate();
     state.ticks = remaining > 0 ? static_cast<std::uint64_t>(remaining) : 0;
+    state.fpcr = jit.GetFpcr();
+    state.fpsr = jit.GetFpsr();
+    state.tpidrro = bridge.tpidrro;
+    for (std::size_t i = 0; i < state.vector.size(); ++i) state.vector[i] = jit.GetVector(i);
+    if (bridge.memory) {
+        state.memory_context = bridge.memory;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        state.read_memory128 = ProbeMemoryRead128;
+        state.write_memory128 = ProbeMemoryWrite128;
+    }
     bridge.compiled->Run(&state);
     jit.SetRegisters(state.reg);
     jit.SetSP(state.sp);
     jit.SetPC(state.pc);
     jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
+    jit.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
+    jit.SetFpsr(static_cast<std::uint32_t>(state.fpsr));
+    for (std::size_t i = 0; i < state.vector.size(); ++i) jit.SetVector(i, state.vector[i]);
     remaining -= static_cast<std::int64_t>(state.consumed_cycles);
 }
 
@@ -8562,13 +8578,13 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     REQUIRE_FALSE(static_cast<bool>(manifest >> trailing));
     REQUIRE(full_work > 0);
 
-    std::optional<LLVMCompileSession> compile_session;
-    std::vector<std::unique_ptr<LLVMIntegerLoop>> prepared;
+    std::shared_ptr<LLVMCompileSession> compile_session;
+    std::vector<std::shared_ptr<LLVMIntegerLoop>> prepared;
     if (const char* batch = std::getenv("EDEN_AMBERLITH_PRECOMPILE_COUNT")) {
         const auto batch_count = std::stoull(batch);
         REQUIRE(batch_count <= candidates.size());
         const auto start = std::chrono::steady_clock::now();
-        compile_session.emplace();
+        compile_session = std::make_shared<LLVMCompileSession>();
         for (std::size_t i = 0; i < batch_count; ++i) {
             const auto& candidate = candidates[i];
             RecordingA64TestEnv env;
@@ -8590,11 +8606,103 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             REQUIRE(block.CycleCount() == candidate.cycles);
             REQUIRE(SupportedOperations(block));
             REQUIRE(SupportedTerminal(block));
-            prepared.emplace_back(std::make_unique<LLVMIntegerLoop>(block, &*compile_session));
+            prepared.emplace_back(std::make_shared<LLVMIntegerLoop>(block, compile_session.get()));
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;
         std::cout << "Amberlith pre-run prepared=" << prepared.size() << " elapsed_ms="
                   << std::chrono::duration<double, std::milli>(elapsed).count() << '\n';
+    }
+
+    if (prepared.size() >= 3) {
+        std::mt19937_64 bridge_random{0xa4b114};
+        for (std::size_t rank = 0; rank < 3; ++rank) {
+            const auto& candidate = candidates[rank];
+            RecordingA64TestEnv env;
+            env.code_mem_start_address = load_base + candidate.identity.ImageOffset();
+            const auto offset = static_cast<std::size_t>(candidate.identity.ImageOffset());
+            for (std::size_t i = 0; i < candidate.cycles; ++i) {
+                env.code_mem.push_back(word(offset + i * 4));
+            }
+            for (std::uint64_t i = 0; i < 128; ++i) {
+                env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 37 + 11);
+            }
+            const auto location = candidate.identity.Validate(env, load_base);
+            REQUIRE(location);
+            A64::UserConfig config{};
+            config.callbacks = &env;
+            config.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                                      OptimizationFlag::ReturnStackBuffer);
+            IR::Block block{*location};
+            A64::Translate(block, *location, config);
+            Optimization::Optimize(block, config, {});
+            REQUIRE(block.CycleCount() == candidate.cycles);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            auto bridge = std::make_shared<PreparedProbeBridge>();
+            bridge->session = compile_session;
+            bridge->compiled = prepared[rank];
+            bridge->memory = &env;
+            auto blocks = std::make_shared<A64::PrecompiledBlockSet>();
+            blocks->load_base = load_base;
+            blocks->blocks.push_back({candidate.identity, ExecutePreparedProbe, bridge.get(), bridge});
+            config.precompiled_blocks = blocks;
+            A64::Jit tier{config};
+            config.precompiled_blocks.reset();
+            A64::Jit baseline{config};
+
+            for (int trial = 0; trial < 12; ++trial) {
+                std::array<std::uint64_t, 31> regs{};
+                for (auto& reg : regs) reg = trial % 3 == 0 ? 0x1000 + bridge_random() % 96 : bridge_random();
+                std::array<std::array<std::uint64_t, 2>, 32> vectors{};
+                for (auto& vec : vectors) for (auto& lane : vec) lane = bridge_random();
+                const auto sp = trial % 3 == 0 ? 0x1000 + trial * 8 : bridge_random();
+                const auto nzcv = static_cast<std::uint32_t>(bridge_random()) & 0xf0000000U;
+                const auto fpsr = std::array<std::uint32_t, 3>{1, 0x10, 0x08000000}[trial % 3];
+                auto initialize = [&](A64::Jit& jit) {
+                    jit.SetRegisters(regs);
+                    jit.SetSP(sp);
+                    jit.SetPC(location->PC());
+                    jit.SetPstate(nzcv);
+                    jit.SetFpcr(0);
+                    jit.SetFpsr(fpsr);
+                    for (std::size_t i = 0; i < vectors.size(); ++i) jit.SetVector(i, vectors[i]);
+                };
+                const auto initial_memory = env.modified_memory;
+                bridge->entries = 0;
+                initialize(tier);
+                env.ticks_left = candidate.cycles;
+                REQUIRE(!tier.Run());
+                const auto tier_ticks = env.ticks_left;
+                const auto tier_events = env.events;
+                const auto tier_memory = env.modified_memory;
+                env.events.clear();
+                env.reads.clear();
+                env.writes.clear();
+                env.modified_memory = initial_memory;
+                initialize(baseline);
+                env.ticks_left = candidate.cycles;
+                REQUIRE(!baseline.Run());
+                INFO("prepared bridge rank=" << rank << " trial=" << trial);
+                REQUIRE(bridge->entries == 1);
+                REQUIRE(tier.GetRegisters() == baseline.GetRegisters());
+                REQUIRE(tier.GetSP() == baseline.GetSP());
+                REQUIRE(tier.GetPC() == baseline.GetPC());
+                REQUIRE(tier.GetPstate() == baseline.GetPstate());
+                REQUIRE(tier.GetFpcr() == baseline.GetFpcr());
+                REQUIRE(tier.GetFpsr() == baseline.GetFpsr());
+                for (std::size_t i = 0; i < vectors.size(); ++i) {
+                    INFO("vector=" << i);
+                    REQUIRE(tier.GetVector(i) == baseline.GetVector(i));
+                }
+                REQUIRE(tier_ticks == env.ticks_left);
+                REQUIRE(tier_events == env.events);
+                REQUIRE(tier_memory == env.modified_memory);
+                env.events.clear();
+                env.reads.clear();
+                env.writes.clear();
+                env.modified_memory = initial_memory;
+            }
+        }
     }
 
     std::uint64_t selected_work = 0;

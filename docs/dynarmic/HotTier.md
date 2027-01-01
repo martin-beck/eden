@@ -1,15 +1,15 @@
 # Amberlith hot-tier feasibility (proposal)
 
-This is an experimental design with a test-only LLVM integer-loop probe, not an
+This is an experimental design with a test-only LLVM A64 IR probe, not an
 integrated LLVM backend. The existing Dynarmic x64 emitter remains the default.
 Do not enable a second tier for users until the
 correctness and performance gates below pass on unprofiled builds.
 
-A separate A64 direct-branch regression is now guarded: backward `B`/`BL`
-edges use a cycle-checked link, while forward links retain the fast terminal.
-A warmed fast forward link may execute one extra block past a small tick budget;
-the next backward edge returns rather than spinning indefinitely. Indirect
-`BR` fast-dispatch and RSB hit loops require separate budget coverage.
+A64 backward `B`/`BL` edges now use a cycle-checked link; forward fast links
+retain their existing one-block budget overshoot but observe pending halts.
+Indirect fast-dispatch and return-stack shortcuts check both halt and cycle
+budget before entering another block. Bounded-loop and callback-driven halt
+regressions cover all three paths under default optimizations.
 
 ## Evidence and limits
 
@@ -782,8 +782,12 @@ baseline dispatch settings. `Step()` remains on Dynarmic. Tests prove
 LLVM -> Dynarmic -> LLVM execution for a pure-integer linked loop, including
 zero/sub-block tick budgets, and independently exercise stale code, range/full
 invalidation, owner lifetime and halt. The public handler ABI is no-throw and
-cycle-counted; the initial integration tests use only pure integer code, and
-memory/FP callback semantics remain unvalidated. Wall-clock configurations do
+cycle-counted. The test bridge now routes the top three entries from the retained
+1,000-block batch through Dynarmic, carrying all vector and FP registers and
+memory callbacks. Twelve
+randomized states per block compare registers, PC, flags, ticks, callback events
+and memory effects with Dynarmic. This does not validate production callback
+lifetime, FP mode transitions, or all possible exits. Wall-clock configurations do
 not install entries. LLVM lowering is
 still linked only into tests, and Eden does not configure this table. The test
 bridge copies register state for each entry, so it is not a performance result
