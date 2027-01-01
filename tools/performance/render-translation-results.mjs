@@ -88,6 +88,7 @@ const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '
 const validation = data.validation;
 const boundary = data.dynarmic_boundary_proxy;
 const runtime = data.runtime_preparation;
+const filtered = data.runtime_filtered_run;
 const expanded = data.expanded_corpus;
 if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     validation.profile_sha256 !== data.profile_sha256 ||
@@ -98,8 +99,25 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     data.selected_distinct_encoded_words > data.profiled_distinct_encoded_words ||
     BigInt(data.selected_entries) > BigInt(data.profiled_entries) ||
     BigInt(data.selected_guest_work) > BigInt(data.profiled_guest_work) ||
-    data.production_routing !== false || data.actual_precompiled_to_jit_transitions !== null ||
+    data.production_routing !== 'filtered_opt_in' || data.actual_precompiled_to_jit_transitions !== null ||
     data.evidence !== 'dynarmic/HotTier.md') throw new Error('Invalid or unsupported translation status');
+if (!filtered || filtered.status !== 'complete' ||
+    filtered.source !== '../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json' ||
+    !/^[0-9a-f]{64}$/.test(filtered.manifest_sha256) ||
+    filtered.candidate_blocks !== expanded.candidate_blocks ||
+    !Number.isSafeInteger(filtered.prepared_blocks) || filtered.prepared_blocks < 1 ||
+    filtered.prepared_blocks > expanded.prepared_blocks ||
+    filtered.min_words !== 16 || filtered.skip_writes !== true ||
+    filtered.page_table_reads !== true || filtered.instrumented !== true ||
+    filtered.passed !== 969 || filtered.failed !== 0 || filtered.skipped !== 20 ||
+    filtered.crashed !== 0 || filtered.frames_passed !== 120 ||
+    filtered.judged_frames_passed !== 5 ||
+    !/^[1-9][0-9]*$/.test(filtered.selected_lookup_dispatches) ||
+    !/^[1-9][0-9]*$/.test(filtered.jit_lookup_dispatches) ||
+    !/^[1-9][0-9]*$/.test(filtered.page_table_hits) ||
+    filtered.actual_precompiled_to_jit_transitions !== null) {
+    throw new Error('Invalid filtered ROM diagnostic');
+}
 if (!runtime || runtime.nro_sha256 !== data.nro_sha256 ||
     runtime.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
     !Number.isSafeInteger(runtime.prepared_blocks) || runtime.prepared_blocks < 0 ||
@@ -158,7 +176,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 .notice{border-left:3px solid #b65b38;padding:8px 14px;background:#fff}.meta{font-size:13px;overflow-wrap:anywhere}a{color:#006e65}a:hover{color:#a84929}
 @media(max-width:600px){main{padding:18px 16px}header{padding:20px 16px}table{font-size:13px}th,td{padding:8px 6px}}
 </style></head><body>
-<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. The draft opt-in x64 build can install prepared NRO blocks. Full hybrid ROM compatibility and matched workstation performance remain unvalidated.</p></header>
+<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. One filtered opt-in hybrid ROM run completed; full-corpus compatibility and matched workstation performance remain unvalidated.</p></header>
 <main><section><h2>Verified corpus coverage</h2><dl>
 <div><dt>Probe-prepared and differential-tested blocks</dt><dd>${integer(validation.tested_blocks)} / ${integer(data.profiled_blocks)}<small>${pct(validation.tested_blocks, data.profiled_blocks)} of distinct profiled blocks; not production-bridge coverage</small></dd></div>
 <div><dt>Instruction instances in those blocks</dt><dd>${integer(data.selected_instruction_instances)}<small>Static instances; ${validation.randomized_states_per_block} randomized states per selected block</small></dd></div>
@@ -167,8 +185,8 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Recorded block entries in selected blocks</dt><dd>${pct(data.selected_entries, data.profiled_entries)}<small>${integer(data.selected_entries)} / ${integer(data.profiled_entries)} recorded entries</small></dd></div>
 <div><dt>Recorded guest-work proxy covered</dt><dd>${pct(data.selected_guest_work, data.profiled_guest_work)}<small>Entries times nominal guest ticks, not host CPU time</small></dd></div>
 <div><dt>Dynarmic top-1,000 selected-to-other boundaries</dt><dd>${integer(boundary.selected_to_other)}<small>${integer(boundary.other_to_selected)} in the other direction; within Jit::Run segments</small></dd></div>
-<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>No production routing or recorded edge trace</small></dd></div>
-<div><dt>Blocks prepared by guarded runtime</dt><dd>${integer(runtime.prepared_blocks)} / ${integer(data.candidate_blocks)}<small>Opt-in test diagnostic; ${integer(runtime.rejected_blocks)} rejected; ROM installation unmeasured</small></dd></div>
+<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>Filtered routing observed, but no native/JIT edge trace</small></dd></div>
+<div><dt>Blocks prepared by guarded runtime</dt><dd>${integer(runtime.prepared_blocks)} / ${integer(data.candidate_blocks)}<small>Opt-in top-1,000 test diagnostic; ${integer(runtime.rejected_blocks)} rejected</small></dd></div>
 <div><dt>Production bridge differential</dt><dd>${integer(runtime.production_bridge_randomized_states_per_block)} states per block<small>Compared with Dynarmic in a test harness; not ROM-level execution</small></dd></div>
 <div><dt>Encodings in runtime-prepared blocks</dt><dd>${integer(runtime.distinct_encoded_words)}<small>${integer(runtime.static_instruction_instances)} static instances; no full instruction-family certification</small></dd></div>
 <div><dt>Historical entries in prepared subset</dt><dd>${pct(runtime.recorded_entries, data.profiled_entries)}<small>${integer(runtime.recorded_entries)} profiled Dynarmic entries; not LLVM executions</small></dd></div>
@@ -181,10 +199,17 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Prepared block entries</dt><dd>${pct(expanded.prepared_entries, data.profiled_entries)}<small>${integer(expanded.prepared_entries)} recorded Dynarmic entries, not LLVM executions</small></dd></div>
 <div><dt>Static encoded instruction instances</dt><dd>${integer(expanded.prepared_instruction_instances)} / ${integer(expanded.static_instruction_instances)}<small>${integer(expanded.prepared_distinct_encoded_words)} distinct encodings in prepared blocks</small></dd></div>
 </dl><p class="meta">${escape(expanded.evidence)}. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+<section><h2>Filtered workstation ROM run</h2><dl>
+<div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>
+<div><dt>Amberlith verdict</dt><dd>${integer(filtered.passed)} passed<small>${integer(filtered.failed)} failed, ${integer(filtered.skipped)} skipped, ${integer(filtered.crashed)} crashed; ${integer(filtered.frames_passed)}-frame case and ${integer(filtered.judged_frames_passed)} judged frames passed</small></dd></div>
+<div><dt>Selected-block lookup dispatches</dt><dd>${integer(filtered.selected_lookup_dispatches)}<small>Instrumented lookup counter, not a native-to-JIT edge count</small></dd></div>
+<div><dt>JIT lookup dispatches</dt><dd>${integer(filtered.jit_lookup_dispatches)}<small>Instrumented lookup counter; selected and JIT paths both exercised</small></dd></div>
+<div><dt>Guarded page-table read hits</dt><dd>${integer(filtered.page_table_hits)}<small>Opt-in diagnostic path, not a speedup measurement</small></dd></div>
+</dl><p class="meta">${escape(filtered.evidence)}. <a href="${escape(filtered.source)}">Archived workstation manifest</a> SHA-256 <code>${escape(filtered.manifest_sha256)}</code>. Runtime filters leave ${integer(filtered.candidate_blocks - filtered.prepared_blocks)} candidates unprepared; this does not establish how many were executed. The full prepared corpus has not passed this ROM test.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
-<section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate, reviewed Amberlith run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected Dynarmic descriptor boundaries, with ${pct(boundary.selected_entries, BigInt(boundary.selected_entries) + BigInt(boundary.other_entries))} of block entries in the selected set. These are <strong>not</strong> actual LLVM-to-JIT transitions or a speed comparison; opt-in ROM routing is not yet validated.</p>
+<section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate, reviewed Amberlith run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected Dynarmic descriptor boundaries, with ${pct(boundary.selected_entries, BigInt(boundary.selected_entries) + BigInt(boundary.other_entries))} of block entries in the selected set. These are <strong>not</strong> actual LLVM-to-JIT transitions or a speed comparison. The filtered ROM run verifies routing activity but does not count tier-to-tier edges.</p>
 <p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. The opt-in production bridge prepares callback-backed memory blocks and returns after each native block to observe halt requests. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p></section>
 <section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
 <p>Reviewed boundary diagnostic: <a href="${escape(boundary.source)}">local profile JSON</a>, SHA-256 <code>${escape(boundary.profile_sha256)}</code>, runtime load base <code>${escape(boundary.runtime_load_base)}</code>. ${integer(boundary.observed_selected_descriptors)} / ${integer(boundary.selected_descriptors)} selected descriptors observed; Amberlith ${boundary.amberlith_passed} passed, ${boundary.amberlith_failed} failed, ${boundary.amberlith_skipped} skipped.</p>

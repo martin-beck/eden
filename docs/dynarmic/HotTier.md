@@ -354,7 +354,8 @@ not treat 100% matching here as a general guarantee for other processes or
 load bases. All 1,000 recorded blocks are eligible in this test-only probe,
 but some lowerings still call software or memory callbacks. The draft opt-in
 NRO loader can install prepared blocks into Eden's Dynarmic dispatcher, but
-full-game workstation ROM-level correctness has not yet been verified.
+the full prepared corpus has not yet passed a workstation ROM run. A narrower
+filtered run is recorded below.
 
 A separate pinned 10,000-row manifest from the same NRO and profile has
 SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
@@ -436,6 +437,19 @@ the pinned 10,000-block production-bridge census prepares 9,950 blocks,
 representing 56,878,825,172 recorded entries and 418,214,296,293 nominal
 guest-work units; 12 states per block passed (12,348,725 assertions). These
 are offline correctness and coverage results, not a measured game speedup.
+
+A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
+with a 16-word minimum, guarded page-table reads and a conservative guest-write
+filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
+the 120-frame and five judged graphics cases passed. Liveness snapshots counted
+532,384,636 selected-block lookups, 4,149,713,593 JIT lookups and
+1,604,336,266 page-table read hits. Both routing paths were exercised, but
+these are lookup totals, **not** precompiled-to-JIT transition counts.
+Instrumentation affects the 673.835-second guest wall time; no matched
+unprofiled speedup or full 9,950-block ROM compatibility is established.
+The archived manifest is
+`../../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json`
+(SHA-256 `c27f1fb6fe7fd4cd535a515da9e43207bbad2eb466e96cd6e7f4ae47ca9b580e`).
 
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
@@ -854,8 +868,10 @@ lifetime, FP mode transition, or possible exit. Wall-clock configurations have a
 separate guarded dispatch test. LLVM lowering can now be linked into the x64 backend with
 `DYNARMIC_LLVM_HOT_TIER_RUNTIME=ON` and exposed through
 `A64::HotTier::Prepare`. On this draft branch, a matching opt-in NRO manifest
-configures this table for a loaded game; actual workstation ROM routing is
-still unverified. The runtime preparation validates the entire translated instruction
+configures this table for a loaded game. The original 1,000-block batch was
+test-routed only; the narrower 167-block workstation ROM run is documented
+above, while full-corpus ROM routing remains unverified. The runtime
+preparation validates the entire translated instruction
 span and bounds native self-loops to one block per dispatch so halt and cache
 invalidation remain observable. Before callback-backed memory support was
 added, a narrower accepted set was checked against the pinned Amberlith manifest
