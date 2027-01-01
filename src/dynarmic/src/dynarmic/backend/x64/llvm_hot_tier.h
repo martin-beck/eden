@@ -400,6 +400,8 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
         return inst.GetArg(3).IsImmediate() && inst.GetArg(3).GetImmediateAsU64() == 1;
     case IR::Opcode::FPVectorSub64:
         return inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
+    case IR::Opcode::FPVectorMul32:
+        return inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
     case IR::Opcode::FPAbs32:
     case IR::Opcode::FPAbs64:
     case IR::Opcode::FPNeg32:
@@ -680,6 +682,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorMulAdd64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorSub64 ||
+                   inst.GetOpcode() == IR::Opcode::FPVectorMul32 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd32 || inst.GetOpcode() == IR::Opcode::FPMulSub32 ||
                    inst.GetOpcode() == IR::Opcode::FPMaxNumeric32 || inst.GetOpcode() == IR::Opcode::FPMinNumeric32 ||
@@ -1479,6 +1482,68 @@ public:
                         result_bits = LLVMBuildInsertElement(builder, result_bits, corrected, index, "sub_corrected_vector");
                     }
                     value = LLVMBuildBitCast(builder, result_bits, i128, "vector_sub_result");
+                    break;
+                }
+                case IR::Opcode::FPVectorMul32: {
+                    auto* float_vector = LLVMVectorType(LLVMFloatTypeInContext(ctx), 4);
+                    auto* int_vector = LLVMVectorType(i32, 4);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), float_vector, "mul_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), float_vector, "mul_rhs");
+                    LLVMTypeRef params[] = {float_vector, float_vector,
+                                            LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(float_vector, params, 4, 0);
+                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.fmul.v4f32");
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.fmul.v4f32", intrinsic_type);
+                    LLVMValueRef args[] = {
+                        lhs, rhs,
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                    };
+                    auto* computed = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 4, "vector_mul");
+                    LLVMAddCallSiteAttribute(computed, LLVMAttributeFunctionIndex, strictfp);
+                    auto* left_bits = LLVMBuildBitCast(builder, lhs, int_vector, "mul_left_bits");
+                    auto* right_bits = LLVMBuildBitCast(builder, rhs, int_vector, "mul_right_bits");
+                    auto* result_bits = LLVMBuildBitCast(builder, computed, int_vector, "mul_result_bits");
+                    auto* exponent = LLVMConstInt(i32, 0x7f800000, 0);
+                    auto* fraction = LLVMConstInt(i32, 0x007fffff, 0);
+                    auto* quiet = LLVMConstInt(i32, 0x00400000, 0);
+                    auto* zero = LLVMConstInt(i32, 0, 0);
+                    auto is_nan = [&](LLVMValueRef bits) {
+                        return LLVMBuildAnd(builder,
+                            LLVMBuildICmp(builder, LLVMIntEQ,
+                                LLVMBuildAnd(builder, bits, exponent, "mul_exponent"), exponent, "mul_max_exponent"),
+                            LLVMBuildICmp(builder, LLVMIntNE,
+                                LLVMBuildAnd(builder, bits, fraction, "mul_fraction"), zero, "mul_nonzero_fraction"), "mul_nan");
+                    };
+                    auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
+                    auto* default_nan = LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 25, 0), "dn_bit"),
+                        LLVMConstInt(i64, 0, 0), "mul_default_nan");
+                    for (unsigned lane = 0; lane < 4; ++lane) {
+                        auto* index = LLVMConstInt(i32, lane, 0);
+                        auto* left = LLVMBuildExtractElement(builder, left_bits, index, "mul_left_lane");
+                        auto* right = LLVMBuildExtractElement(builder, right_bits, index, "mul_right_lane");
+                        auto* result = LLVMBuildExtractElement(builder, result_bits, index, "mul_result_lane");
+                        auto* left_nan = is_nan(left);
+                        auto* right_nan = is_nan(right);
+                        auto* left_signaling = LLVMBuildAnd(builder, left_nan,
+                            LLVMBuildICmp(builder, LLVMIntEQ,
+                                LLVMBuildAnd(builder, left, quiet, "mul_left_quiet"), zero, "mul_left_snan"), "mul_left_signal");
+                        auto* right_signaling = LLVMBuildAnd(builder, right_nan,
+                            LLVMBuildICmp(builder, LLVMIntEQ,
+                                LLVMBuildAnd(builder, right, quiet, "mul_right_quiet"), zero, "mul_right_snan"), "mul_right_signal");
+                        auto* selected = LLVMBuildSelect(builder, left_signaling, left,
+                            LLVMBuildSelect(builder, right_signaling, right,
+                                LLVMBuildSelect(builder, left_nan, left, right, "mul_first_nan"), "mul_second_snan"), "mul_first_snan");
+                        auto* propagated = LLVMBuildSelect(builder, LLVMBuildOr(builder, left_nan, right_nan, "mul_input_nan"),
+                            LLVMBuildOr(builder, selected, quiet, "mul_quiet_nan"),
+                            LLVMConstInt(i32, 0x7fc00000, 0), "mul_nan_value");
+                        auto* corrected = LLVMBuildSelect(builder, is_nan(result),
+                            LLVMBuildSelect(builder, default_nan, LLVMConstInt(i32, 0x7fc00000, 0),
+                                propagated, "mul_nan_mode"), result, "mul_corrected_lane");
+                        result_bits = LLVMBuildInsertElement(builder, result_bits, corrected, index, "mul_corrected_vector");
+                    }
+                    value = LLVMBuildBitCast(builder, result_bits, i128, "vector_mul_result");
                     break;
                 }
                 case IR::Opcode::FPVectorMulAdd64: {

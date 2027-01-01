@@ -6019,6 +6019,102 @@ TEST_CASE("A64: LLVM FP64 vector subtract differential", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM FP32 vector multiply Q and D differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x6e22dc20, // fmul v0.4s, v1.4s, v2.4s
+        0x2e25dc83, // fmul v3.2s, v4.2s, v5.2s
+        0x6e28dce6, // fmul v6.4s, v7.4s, v8.4s
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPVectorMul32 &&
+               inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
+    }) == 3);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint32_t{0}, std::uint32_t{0x80000000},
+        std::uint32_t{1}, std::uint32_t{0x80000001},
+        std::uint32_t{0x007fffff}, std::uint32_t{0x00800000},
+        std::bit_cast<std::uint32_t>(0.5f), std::bit_cast<std::uint32_t>(1.0f),
+        std::bit_cast<std::uint32_t>(2.0f), std::bit_cast<std::uint32_t>(-1.0f),
+        std::uint32_t{0x7f7fffff}, std::uint32_t{0xff7fffff},
+        std::uint32_t{0x7f800000}, std::uint32_t{0xff800000},
+        std::uint32_t{0x7fc00001}, std::uint32_t{0xffc00002},
+        std::uint32_t{0x7f800001}, std::uint32_t{0xff800002},
+        std::uint32_t{0x3f800001}, std::uint32_t{0x3f7fffff},
+    };
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    std::mt19937_64 random{0xf32a011};
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            auto lanes = [&](std::size_t offset, bool right) {
+                const auto p0 = patterns[((right ? pair : pair / patterns.size()) + offset) % patterns.size()];
+                const auto p1 = patterns[((right ? pair / 7 : pair / 11) + offset) % patterns.size()];
+                const auto p2 = patterns[((right ? pair / 13 : pair / 17) + offset) % patterns.size()];
+                const auto p3 = patterns[((right ? pair / 19 : pair / 23) + offset) % patterns.size()];
+                return std::array<std::uint64_t, 2>{
+                    std::uint64_t{p0} | (std::uint64_t{p1} << 32),
+                    std::uint64_t{p2} | (std::uint64_t{p3} << 32),
+                };
+            };
+            state.vector[1] = lanes(0, false);
+            state.vector[2] = lanes(0, true);
+            state.vector[4] = lanes(5, false);
+            state.vector[5] = lanes(5, true);
+            state.vector[7] = lanes(12, false);
+            state.vector[8] = lanes(12, true);
+        }
+        state.reg[9] = 1 + trial % 3;
+        state.sp = random();
+        state.ticks = block.CycleCount() * state.reg[9];
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = trial < matrix_size * 16 ? trial / matrix_size : trial % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        constexpr std::array<std::uint32_t, 4> initial_fpsr{0, 0x10, 0x08000000, 0x81};
+        state.fpsr = initial_fpsr[trial % initial_fpsr.size()];
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE_FALSE(env.code_mem_modified_by_guest);
+    }
+}
+
 TEST_CASE("A64: LLVM scalar FP32 add subtract multiply differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
