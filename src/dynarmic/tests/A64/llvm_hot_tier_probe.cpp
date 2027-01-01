@@ -294,6 +294,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::FPMul64:
     case IR::Opcode::FPDiv64:
     case IR::Opcode::FPDiv32:
+    case IR::Opcode::FPSqrt64:
     case IR::Opcode::FPMulAdd64:
     case IR::Opcode::FPMulSub64:
         break;
@@ -462,6 +463,7 @@ public:
             return inst.GetOpcode() == IR::Opcode::FPAdd64 || inst.GetOpcode() == IR::Opcode::FPSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPMul64 || inst.GetOpcode() == IR::Opcode::FPDiv64 ||
                    inst.GetOpcode() == IR::Opcode::FPDiv32 || inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle ||
+                   inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 ||
@@ -910,6 +912,42 @@ public:
                                 LLVMConstInt(integer_type, word ? 0x7fc00000ULL : 0x7ff8000000000000ULL, 0),
                                 "propagated_nan"), "nan_mode"),
                         bits, "fp_result");
+                    break;
+                }
+                case IR::Opcode::FPSqrt64: {
+                    auto* source = resolve(inst.GetArg(0), i64);
+                    auto* float_type = LLVMDoubleTypeInContext(ctx);
+                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.sqrt.f64");
+                    LLVMTypeRef params[] = {float_type, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(float_type, params, 3, 0);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.sqrt.f64", intrinsic_type);
+                    LLVMValueRef args[] = {
+                        LLVMBuildBitCast(builder, source, float_type, "sqrt_input"),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                    };
+                    auto* computed = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "fp_sqrt");
+                    LLVMAddCallSiteAttribute(computed, LLVMAttributeFunctionIndex, strictfp);
+                    auto* bits = LLVMBuildBitCast(builder, computed, i64, "sqrt_bits");
+                    auto* exponent = LLVMConstInt(i64, 0x7ff0000000000000ULL, 0);
+                    auto* fraction = LLVMConstInt(i64, 0x000fffffffffffffULL, 0);
+                    auto* quiet = LLVMConstInt(i64, 0x0008000000000000ULL, 0);
+                    auto is_nan = [&](LLVMValueRef input) {
+                        return LLVMBuildAnd(builder,
+                            LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildAnd(builder, input, exponent, "sqrt_exponent"),
+                                exponent, "sqrt_max_exponent"),
+                            LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildAnd(builder, input, fraction, "sqrt_fraction"),
+                                LLVMConstInt(i64, 0, 0), "sqrt_fraction_nonzero"), "sqrt_is_nan");
+                    };
+                    auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
+                    auto* default_nan = LLVMBuildICmp(builder, LLVMIntNE,
+                        LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 25, 0), "sqrt_dn_bit"),
+                        LLVMConstInt(i64, 0, 0), "sqrt_default_nan");
+                    value = LLVMBuildSelect(builder, is_nan(bits),
+                        LLVMBuildSelect(builder, default_nan, LLVMConstInt(i64, 0x7ff8000000000000ULL, 0),
+                            LLVMBuildSelect(builder, is_nan(source), LLVMBuildOr(builder, source, quiet, "sqrt_quiet_nan"),
+                                LLVMConstInt(i64, 0x7ff8000000000000ULL, 0), "sqrt_nan_input"), "sqrt_nan_mode"),
+                        bits, "sqrt_result");
                     break;
                 }
                 case IR::Opcode::FPFixedU32ToDouble:
@@ -2946,6 +2984,84 @@ TEST_CASE("A64: LLVM FP64 fused FZ fallback matches the software FP model", "[a6
     }
 }
 
+TEST_CASE("A64: LLVM FP64 square root linked differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e61c020, // fsqrt d0, d1
+        0x1e61c002, // fsqrt d2, d0
+        0x1e61c083, // fsqrt d3, d4
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPSqrt64;
+    }));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::uint64_t{0x0010000000000000ULL}, std::bit_cast<std::uint64_t>(0.5),
+        std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(2.0),
+        std::bit_cast<std::uint64_t>(4.0), std::bit_cast<std::uint64_t>(-1.0),
+        std::bit_cast<std::uint64_t>(-4.0), std::uint64_t{0x7fefffffffffffffULL},
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0xfff8000000000001ULL},
+        std::uint64_t{0x7ff0000000000001ULL}, std::uint64_t{0xfff0000000000001ULL},
+    };
+    std::mt19937_64 random{0xf5a474};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 256; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < matrix_size * 16) {
+            state.vector[1][0] = patterns[(trial % matrix_size) / patterns.size()];
+            state.vector[4][0] = patterns[(trial % matrix_size) % patterns.size()];
+        }
+        state.reg[9] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[9] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr << " source=0x" << std::hex << initial.vector[1][0]);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
 TEST_CASE("A64: LLVM double-to-unsigned-word conversion and callback isolation differential", "[a64][llvm-probe]") {
     RecordingA64TestEnv env;
     A64::UserConfig config{};
@@ -3023,6 +3139,62 @@ TEST_CASE("A64: LLVM double-to-unsigned-word conversion and callback isolation d
         REQUIRE(env.events == probe_events);
         REQUIRE(env.modified_memory == probe_memory);
     }
+}
+
+TEST_CASE("A64: LLVM FP64 square root linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e61c020, // fsqrt d0, d1
+        0xd1000442, // sub x2, x2, #1
+        0xb5ffffc2, // cbnz x2, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    std::cout << "FP64 sqrt LLVM preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(probe.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 2'000'000;
+    constexpr auto input = std::bit_cast<std::uint64_t>(2.0);
+    auto run_probe = [&] {
+        ProbeState state{};
+        state.vector[1][0] = input;
+        state.reg[2] = iterations;
+        state.ticks = iterations * 3;
+        probe.Run(&state);
+        return state;
+    };
+    auto run_baseline = [&](A64::Jit& jit) {
+        jit.SetVector(1, {input, 0});
+        jit.SetRegister(2, iterations);
+        jit.SetPC(0);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = iterations * 3;
+        jit.Run();
+        return jit.GetVector(0);
+    };
+    const auto probe_result = run_probe();
+    REQUIRE(probe_result.reg[2] == 0);
+    REQUIRE(probe_result.fpsr == 0x10);
+    REQUIRE(probe_result.pc == 12);
+    REQUIRE(probe_result.ticks == 0);
+    A64::Jit warmed{config};
+    REQUIRE(run_baseline(warmed) == probe_result.vector[0]);
+    REQUIRE(warmed.GetFpsr() == probe_result.fpsr);
+    REQUIRE(warmed.GetRegister(2) == 0);
+    REQUIRE(warmed.GetPC() == probe_result.pc);
+    REQUIRE(env.ticks_left == 0);
+    BENCHMARK("LLVM O2 precompiled FP64 sqrt trace") {
+        return run_probe().vector[0][0];
+    };
+    BENCHMARK("Dynarmic fresh FP64 sqrt JIT plus first Run") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh)[0];
+    };
+    BENCHMARK("Dynarmic warmed FP64 sqrt linked x64") {
+        return run_baseline(warmed)[0];
+    };
 }
 
 TEST_CASE("A64: LLVM double-to-signed-long conversion differential", "[a64][llvm-probe]") {
