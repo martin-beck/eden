@@ -138,6 +138,8 @@ if (!runtime || runtime.nro_sha256 !== data.nro_sha256 ||
 }
 if (!expanded || expanded.candidate_blocks !== 10000 ||
     !/^[0-9a-f]{64}$/.test(expanded.manifest_sha256) ||
+    expanded.census_source !== '../../benchmarks/hot-tier-census-9952-20270101.txt' ||
+    !/^[0-9a-f]{64}$/.test(expanded.census_sha256) ||
     !/^0x[0-9a-f]{16}$/.test(expanded.manifest_fnv1a64) ||
     expanded.prepared_blocks < data.candidate_blocks ||
     expanded.prepared_blocks > expanded.candidate_blocks ||
@@ -199,7 +201,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Prepared guest-work proxy</dt><dd>${pct(expanded.prepared_guest_work, data.profiled_guest_work)}<small>${integer(expanded.prepared_guest_work)} nominal units; not host performance</small></dd></div>
 <div><dt>Prepared block entries</dt><dd>${pct(expanded.prepared_entries, data.profiled_entries)}<small>${integer(expanded.prepared_entries)} recorded Dynarmic entries, not LLVM executions</small></dd></div>
 <div><dt>Static encoded instruction instances</dt><dd>${integer(expanded.prepared_instruction_instances)} / ${integer(expanded.static_instruction_instances)}<small>${integer(expanded.prepared_distinct_encoded_words)} distinct encodings in prepared blocks</small></dd></div>
-</dl><p class="meta">${escape(expanded.evidence)}. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Local census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(filtered.passed)} passed<small>${integer(filtered.failed)} failed, ${integer(filtered.skipped)} skipped, ${integer(filtered.crashed)} crashed; ${integer(filtered.frames_passed)}-frame case and ${integer(filtered.judged_frames_passed)} judged frames passed</small></dd></div>
