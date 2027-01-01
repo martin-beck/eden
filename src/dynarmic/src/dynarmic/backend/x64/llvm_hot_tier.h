@@ -562,6 +562,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorInterleaveLower64:
     case IR::Opcode::VectorPopulationCount:
     case IR::Opcode::VectorMultiply32:
+    case IR::Opcode::VectorMultiplySignedWiden16:
     case IR::Opcode::VectorPairedMaxU32:
     case IR::Opcode::VectorPairedMaxU8:
     case IR::Opcode::VectorPairedMinU8:
@@ -1300,6 +1301,18 @@ public:
                         LLVMConstVector(widths, 4), "vshift_in_range");
                     value = LLVMBuildBitCast(builder,
                         LLVMBuildSelect(builder, in_range, shifted, zero, "vshift_result"), i128, "vshift_vector");
+                    break;
+                }
+                case IR::Opcode::VectorMultiplySignedWiden16: {
+                    auto widen_low = [&](const IR::Value& operand) {
+                        auto* low = LLVMBuildTrunc(builder, resolve(operand, i128), i64, "low_signed_halves");
+                        auto* halves = LLVMBuildBitCast(builder, low, LLVMVectorType(i16, 4), "signed_half_lanes");
+                        return LLVMBuildSExt(builder, halves, LLVMVectorType(i32, 4), "widen_signed_halves");
+                    };
+                    auto* lhs = widen_low(inst.GetArg(0));
+                    auto* rhs = widen_low(inst.GetArg(1));
+                    value = LLVMBuildBitCast(builder, LLVMBuildMul(builder, lhs, rhs, "multiply_widened_halves"),
+                                             i128, "signed_widened_products");
                     break;
                 }
                 case IR::Opcode::VectorAdd64: {

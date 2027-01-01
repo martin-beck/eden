@@ -1121,6 +1121,93 @@ TEST_CASE("A64: LLVM non-looping check-bit exits", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM signed halfword widening multiply differential", "[a64][llvm-probe]") {
+    struct Variant {
+        const char* name;
+        std::uint32_t instruction;
+    };
+    constexpr std::array variants{
+        Variant{"smull lower", 0x0e62c020},
+        Variant{"smull upper", 0x4e62c020},
+        Variant{"smlal lower", 0x0e628020},
+        Variant{"smlal upper", 0x4e628020},
+        Variant{"smlsl lower", 0x0e62a020},
+        Variant{"smlsl upper", 0x4e62a020},
+        Variant{"smlal destination aliases lhs", 0x0e628021},
+        Variant{"smlal upper destination aliases rhs", 0x4e628022},
+    };
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0xffffffffffffffff},
+        std::uint64_t{0x80007fff0001ffff}, std::uint64_t{0x7fff8000ffff0001},
+        std::uint64_t{0x8000800080008000}, std::uint64_t{0x7fff7fff7fff7fff},
+        std::uint64_t{0x00010000ffff8000}, std::uint64_t{0x4000c00000027ffe},
+    };
+    std::mt19937_64 random{0x516e4d};
+    for (const auto& variant : variants) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        config.optimizations &= ~OptimizationFlag::BlockLinking;
+        auto block = MakeLoop(env, config, {variant.instruction, 0x14000000}); // b .
+        INFO(variant.name);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == 2);
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::VectorMultiplySignedWiden16;
+        }));
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 256; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            if (trial < 128) {
+                state.vector[0] = {patterns[(trial / 8) % patterns.size()],
+                                   patterns[(trial / 16 + 3) % patterns.size()]};
+                state.vector[1] = {patterns[trial % patterns.size()],
+                                   patterns[(trial / 2 + 5) % patterns.size()]};
+                state.vector[2] = {patterns[(trial / 4 + 1) % patterns.size()],
+                                   patterns[(trial + 3) % patterns.size()]};
+            }
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = 0;
+            state.fpsr = static_cast<std::uint32_t>(random() & 0x0800001f);
+            state.ticks = block.CycleCount();
+            const auto initial = state;
+            probe.Run(&state);
+            baseline.Reset();
+            baseline.SetRegisters(initial.reg);
+            baseline.SetVectors(initial.vector);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(initial.fpcr);
+            baseline.SetFpsr(initial.fpsr);
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            for (std::size_t i = 0; i < state.vector.size(); ++i)
+                REQUIRE(state.vector[i] == baseline.GetVector(i));
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+    }
+    for (const auto unsupported : {0x0e22c020u, 0x0ea2c020u, 0x4e22c020u, 0x4ea2c020u}) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        const auto block = MakeLoop(env, config, {unsupported, 0x14000000});
+        INFO("unsupported instruction=" << unsupported);
+        REQUIRE_FALSE(SupportedOperations(block));
+        REQUIRE_THROWS_AS(LLVMIntegerLoop{block}, std::runtime_error);
+    }
+}
+
 TEST_CASE("A64: LLVM DCZID config and prepared-set compatibility", "[a64][llvm-probe]") {
     constexpr std::array code{0xd53b00e5u, 0x14000000u}; // mrs x5, dczid_el0; b .
     constexpr std::array configurations{0u, 1u, 4u, 0x10u, 0x14u, 0x80000004u, 0xffffffffu};
