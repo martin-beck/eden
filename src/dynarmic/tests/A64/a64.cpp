@@ -8,7 +8,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <oaknut/oaknut.hpp>
+#include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -20,6 +22,8 @@
 #include "dynarmic/tests/A64/testenv.h"
 #include "dynarmic/tests/native/testenv.h"
 #include "dynarmic/common/fp/fpsr.h"
+#include "dynarmic/common/fp/fpcr.h"
+#include "dynarmic/common/fp/op/FPRoundInt.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 #include "dynarmic/interface/optimization_flags.h"
 
@@ -2723,6 +2727,43 @@ TEST_CASE("A64: Rounding", "[a64]") {
     CHECK(jit.GetVector(4) == Vector{0x4000000040000000, 0x4000000040000000});
     CHECK(jit.GetVector(5) == Vector{0x4000000040000000, 0x4000000040000000});
     CHECK(jit.GetVector(6) == Vector{0x4000000040000000, 0x4000000040000000});
+}
+
+TEST_CASE("A64: scalar FRINTM suppresses inexact like software model", "[a64][fp]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    env.code_mem = {
+        0x1e254020, // frintm s0, s1
+        0x1e654062, // frintm d2, d3
+        0xb5ffffc9, // cbnz x9, start
+    };
+    A64::Jit jit{config};
+    constexpr std::array single{0x3fc00000U, 0xbfc00000U, 0x00000000U};
+    constexpr std::array double_bits{
+        0x3ff8000000000000ULL, 0xbff8000000000000ULL, 0ULL,
+    };
+    for (std::size_t trial = 0; trial < single.size(); ++trial) {
+        for (const std::uint32_t sticky : {0U, 0x10U}) {
+            FP::FPSR expected{sticky};
+            const auto s = FP::FPRoundInt<u32>(single[trial], FP::FPCR{0},
+                FP::RoundingMode::TowardsMinusInfinity, false, expected);
+            const auto d = FP::FPRoundInt<u64>(double_bits[trial], FP::FPCR{0},
+                FP::RoundingMode::TowardsMinusInfinity, false, expected);
+            jit.SetVector(1, {single[trial], 0});
+            jit.SetVector(3, {double_bits[trial], 0});
+            jit.SetRegister(9, 0);
+            jit.SetPC(0);
+            jit.SetFpcr(0);
+            jit.SetFpsr(sticky);
+            env.ticks_left = 3;
+            jit.Run();
+            INFO("trial=" << trial << " sticky=" << sticky);
+            REQUIRE(jit.GetVector(0)[0] == s);
+            REQUIRE(jit.GetVector(2)[0] == d);
+            REQUIRE(jit.GetFpsr() == expected.Value());
+        }
+    }
 }
 
 TEST_CASE("A64: SM4", "[a64]") {
