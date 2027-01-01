@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 
 #include "video_core/control/scheduler.h"
@@ -42,8 +43,12 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 break;
             }
             if (auto* submit_list = std::get_if<SubmitListCommand>(&next.data)) {
+                Common::PerformanceProfile::ScopedTimer timer{
+                    Common::PerformanceProfile::Metric::GpuThreadSubmit};
                 scheduler.Push(system.GPU(), submit_list->channel, std::move(submit_list->entries));
             } else if (std::holds_alternative<GPUTickCommand>(next.data)) {
+                Common::PerformanceProfile::ScopedTimer timer{
+                    Common::PerformanceProfile::Metric::GpuThreadTick};
                 system.GPU().TickWork();
             } else if (const auto* flush = std::get_if<FlushRegionCommand>(&next.data)) {
                 renderer.ReadRasterizer()->FlushRegion(flush->addr, flush->size);

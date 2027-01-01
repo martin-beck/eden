@@ -56,6 +56,11 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::OpenGLSwapBuffers, std::chrono::nanoseconds{625});
     profile::Record(profile::Metric::OpenGLBufferFinish, std::chrono::nanoseconds{725});
     profile::Record(profile::Metric::OpenGLTextureFinish, std::chrono::nanoseconds{825});
+    profile::Record(profile::Metric::GpuThreadSubmit, std::chrono::nanoseconds{925});
+    profile::Record(profile::Metric::GpuThreadTick, std::chrono::nanoseconds{1025});
+    profile::Record(profile::Metric::Host1xWaitHost, std::chrono::nanoseconds{1125});
+    profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
+    profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
     const auto session = profile::NewJitSession();
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
@@ -99,6 +104,11 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"opengl_swap_buffers\":{\"count\":1,\"total_ns\":625}") != std::string::npos);
     REQUIRE(report.find("\"opengl_buffer_finish\":{\"count\":1,\"total_ns\":725}") != std::string::npos);
     REQUIRE(report.find("\"opengl_texture_finish\":{\"count\":1,\"total_ns\":825}") != std::string::npos);
+    REQUIRE(report.find("\"gpu_thread_submit\":{\"count\":1,\"total_ns\":925}") != std::string::npos);
+    REQUIRE(report.find("\"gpu_thread_tick\":{\"count\":1,\"total_ns\":1025}") != std::string::npos);
+    REQUIRE(report.find("\"host1x_wait_host\":{\"count\":1,\"total_ns\":1125}") != std::string::npos);
+    REQUIRE(report.find("\"syncpoint_host_increment_latency\":{\"count\":1,\"total_ns\":1225}") != std::string::npos);
+    REQUIRE(report.find("\"nv_event_signal_latency\":{\"count\":1,\"total_ns\":1325}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
     REQUIRE(report.find("\"selected_boundaries\":{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"resolved\"") != std::string::npos);

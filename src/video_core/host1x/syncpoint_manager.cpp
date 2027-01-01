@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "video_core/host1x/syncpoint_manager.h"
+#include "common/performance_profile.h"
 
 namespace Tegra {
 
@@ -70,6 +71,8 @@ void SyncpointManager::WaitGuest(u32 syncpoint_id, u32 expected_value) {
 }
 
 void SyncpointManager::WaitHost(u32 syncpoint_id, u32 expected_value) {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::Host1xWaitHost};
     Wait(syncpoints_host[syncpoint_id], wait_host_cv, expected_value);
 }
 
