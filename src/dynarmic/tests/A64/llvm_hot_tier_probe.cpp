@@ -284,6 +284,8 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::FPCompare32:
     case IR::Opcode::FPCompare64:
         return inst.GetArg(2).IsImmediate();
+    case IR::Opcode::FPVectorGreater64:
+        return inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
     case IR::Opcode::FPAbs32:
     case IR::Opcode::FPAbs64:
     case IR::Opcode::FPNeg32:
@@ -464,6 +466,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPMul64 || inst.GetOpcode() == IR::Opcode::FPDiv64 ||
                    inst.GetOpcode() == IR::Opcode::FPDiv32 || inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
+                   inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
                    inst.GetOpcode() == IR::Opcode::FPMulAdd64 || inst.GetOpcode() == IR::Opcode::FPMulSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 ||
@@ -717,6 +720,33 @@ public:
                     auto* both_signs = LLVMBuildOr(builder, sign,
                         LLVMBuildShl(builder, sign, LLVMConstInt(i128, 64, 0), "upper_sign"), "vector_signs");
                     value = LLVMBuildXor(builder, resolve(inst.GetArg(0), i128), both_signs, "vector_neg_bits");
+                    break;
+                }
+                case IR::Opcode::FPVectorGreater64: {
+                    auto* float_vector = LLVMVectorType(LLVMDoubleTypeInContext(ctx), 2);
+                    auto* bool_vector = LLVMVectorType(i1, 2);
+                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.fcmps.v2f64");
+                    LLVMTypeRef params[] = {float_vector, float_vector, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(bool_vector, params, 4, 0);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.fcmps.v2f64", intrinsic_type);
+                    LLVMValueRef args[] = {
+                        LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), float_vector, "greater_lhs"),
+                        LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), float_vector, "greater_rhs"),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "ogt", 3)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                    };
+                    auto* compared = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 4, "greater_lanes");
+                    LLVMAddCallSiteAttribute(compared, LLVMAttributeFunctionIndex, strictfp);
+                    value = LLVMConstInt(i128, 0, 0);
+                    for (unsigned index = 0; index < 2; ++index) {
+                        auto* lane = LLVMBuildExtractElement(builder, compared, LLVMConstInt(i32, index, 0), "greater_lane");
+                        auto* mask = LLVMBuildSelect(builder, lane, LLVMConstInt(i64, ~std::uint64_t{0}, 0),
+                            LLVMConstInt(i64, 0, 0), "greater_mask");
+                        auto* extended = LLVMBuildZExt(builder, mask, i128, "greater_mask128");
+                        if (index != 0) extended = LLVMBuildShl(builder, extended,
+                            LLVMConstInt(i128, 64, 0), "greater_high_mask");
+                        value = LLVMBuildOr(builder, value, extended, "greater_vector");
+                    }
                     break;
                 }
                 case IR::Opcode::VectorBroadcast64:
@@ -4961,6 +4991,147 @@ TEST_CASE("A64: LLVM vector integer lane and bitwise differential", "[a64][llvm-
         REQUIRE(state.fpcr == baseline.GetFpcr());
         REQUIRE(state.fpsr == baseline.GetFpsr());
     }
+}
+
+TEST_CASE("A64: LLVM FP64 vector greater-than differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x6ee2e420, // fcmgt v0.2d, v1.2d, v2.2d
+        0x6ee5e483, // fcmgt v3.2d, v4.2d, v5.2d
+        0xb5ffffc9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 3);
+    REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPVectorGreater64 &&
+               inst.GetArg(2).IsImmediate() && inst.GetArg(2).GetImmediateAsU64() == 1;
+    }));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::uint64_t{0x0010000000000000ULL}, std::bit_cast<std::uint64_t>(0.5),
+        std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(2.0),
+        std::bit_cast<std::uint64_t>(-1.0), std::bit_cast<std::uint64_t>(-2.0),
+        std::uint64_t{0x7fefffffffffffffULL}, std::uint64_t{0xffefffffffffffffULL},
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0xfff8000000000001ULL},
+        std::uint64_t{0x7ff0000000000001ULL}, std::uint64_t{0xfff0000000000001ULL},
+    };
+    std::mt19937_64 random{0xf6c676};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 256; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            state.vector[1] = {patterns[pair / patterns.size()], patterns[(pair / 7) % patterns.size()]};
+            state.vector[2] = {patterns[pair % patterns.size()], patterns[(pair / 11) % patterns.size()]};
+            state.vector[4] = {patterns[(pair / 13) % patterns.size()], patterns[(pair / 17) % patterns.size()]};
+            state.vector[5] = {patterns[(pair / 19) % patterns.size()], patterns[(pair / 23) % patterns.size()]};
+        }
+        state.reg[9] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[9] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
+TEST_CASE("A64: LLVM FP64 vector greater-than linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x6ee2e420, // fcmgt v0.2d, v1.2d, v2.2d
+        0xd1000463, // sub x3, x3, #1
+        0xb5ffffc3, // cbnz x3, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    std::cout << "FP64 vector compare LLVM preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(probe.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 2'000'000;
+    const std::array<std::uint64_t, 2> left{std::bit_cast<std::uint64_t>(2.0), std::bit_cast<std::uint64_t>(-1.0)};
+    const std::array<std::uint64_t, 2> right{std::bit_cast<std::uint64_t>(1.0), std::bit_cast<std::uint64_t>(0.0)};
+    auto run_probe = [&] {
+        ProbeState state{};
+        state.vector[1] = left;
+        state.vector[2] = right;
+        state.reg[3] = iterations;
+        state.ticks = iterations * 3;
+        probe.Run(&state);
+        return state;
+    };
+    auto run_baseline = [&](A64::Jit& jit) {
+        jit.SetVector(1, left);
+        jit.SetVector(2, right);
+        jit.SetRegister(3, iterations);
+        jit.SetPC(0);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = iterations * 3;
+        jit.Run();
+        return jit.GetVector(0);
+    };
+    const auto probe_result = run_probe();
+    REQUIRE(probe_result.vector[0] == (std::array<std::uint64_t, 2>{~std::uint64_t{0}, 0}));
+    REQUIRE(probe_result.reg[3] == 0);
+    REQUIRE(probe_result.fpsr == 0);
+    REQUIRE(probe_result.pc == 12);
+    REQUIRE(probe_result.ticks == 0);
+    A64::Jit warmed{config};
+    REQUIRE(run_baseline(warmed) == probe_result.vector[0]);
+    REQUIRE(warmed.GetFpsr() == probe_result.fpsr);
+    REQUIRE(warmed.GetRegister(3) == 0);
+    REQUIRE(warmed.GetPC() == probe_result.pc);
+    REQUIRE(env.ticks_left == 0);
+    BENCHMARK("LLVM O2 precompiled FP64 vector compare trace") {
+        return run_probe().vector[0][0];
+    };
+    BENCHMARK("Dynarmic fresh FP64 vector compare JIT plus first Run") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh)[0];
+    };
+    BENCHMARK("Dynarmic warmed FP64 vector compare linked x64") {
+        return run_baseline(warmed)[0];
+    };
 }
 
 TEST_CASE("A64: LLVM mixed-width memory write differential", "[a64][llvm-probe]") {
