@@ -5177,6 +5177,111 @@ TEST_CASE("A64: LLVM vector integer broadcast and word arithmetic differential",
     }
 }
 
+TEST_CASE("A64: LLVM unsigned variable byte and half shifts differential", "[a64][llvm-probe]") {
+    using namespace oaknut::util;
+    A64TestEnv env;
+    A64::UserConfig config{};
+    std::vector<std::uint32_t> instructions;
+    oaknut::VectorCodeGenerator code{instructions, nullptr};
+    code.USHL(V0.B16(), V1.B16(), V2.B16());
+    code.USHL(V3.B8(), V4.B8(), V5.B8());
+    code.USHL(V6.H8(), V7.H8(), V8.H8());
+    code.USHL(V9.H4(), V10.H4(), V11.H4());
+    code.USHL(V12.B16(), V12.B16(), V13.B16());
+    code.USHL(V14.B8(), V15.B8(), V14.B8());
+    code.USHL(V16.H8(), V16.H8(), V16.H8());
+    code.USHL(V17.H4(), V18.H4(), V17.H4());
+    code.USHL(V19.B16(), V20.B16(), V20.B16());
+    code.USHL(V21.H4(), V21.H4(), V22.H4());
+    code.SUB(V24.B16(), V24.B16(), V25.B16());
+    code.SUB(V26.B8(), V27.B8(), V26.B8());
+    instructions.push_back(0xb5fffe97); // cbnz x23, start
+    auto block = MakeLoop(env, config, std::move(instructions));
+    REQUIRE(block.CycleCount() == 13);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorLogicalVShift8;
+    }) == 5);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorLogicalVShift16;
+    }) == 5);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorSub8;
+    }) == 2);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array<std::uint8_t, 22> counts{
+        0, 1, 2, 6, 7, 8, 9, 15, 16, 17, 31, 32, 63, 64, 127,
+        128, 192, 224, 240, 248, 249, 255,
+    };
+    constexpr std::array<std::uint8_t, 8> data{0, 1, 0x7f, 0x80, 0xff, 0x55, 0xaa, 0x81};
+    std::mt19937_64 random{0x6e20bb9c};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            for (const unsigned reg : {1U, 4U, 7U, 10U, 12U, 15U, 16U, 18U, 20U, 21U, 24U, 25U, 26U, 27U}) {
+                for (unsigned lane = 0; lane < 16; ++lane) {
+                    const auto byte = data[(trial + lane + reg) % data.size()];
+                    auto& word = state.vector[reg][lane / 8];
+                    word = (word & ~(std::uint64_t{0xff} << (8 * (lane % 8)))) |
+                           (std::uint64_t{byte} << (8 * (lane % 8)));
+                }
+            }
+            for (const unsigned reg : {2U, 5U, 8U, 11U, 13U, 14U, 16U, 17U, 20U, 22U}) {
+                const bool half = reg == 8 || reg == 11 || reg == 16 || reg == 17 || reg == 22;
+                for (unsigned lane = 0; lane < (half ? 8U : 16U); ++lane) {
+                    const auto low = counts[(trial + lane + reg) % counts.size()];
+                    const unsigned byte_index = lane * (half ? 2 : 1);
+                    auto& word = state.vector[reg][byte_index / 8];
+                    const unsigned shift = 8 * (byte_index % 8);
+                    word = (word & ~(std::uint64_t{0xff} << shift)) | (std::uint64_t{low} << shift);
+                    if (half) {
+                        const unsigned high_shift = shift + 8;
+                        word = (word & ~(std::uint64_t{0xff} << high_shift)) |
+                               ((random() & 0xff) << high_shift);
+                    }
+                }
+            }
+        }
+        state.reg[23] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[23] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        for (const unsigned reg : {3U, 9U, 14U, 17U, 21U, 26U}) REQUIRE(state.vector[reg][1] == 0);
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM unsigned variable word shifts differential", "[a64][llvm-probe]") {
     using namespace oaknut::util;
     A64TestEnv env;

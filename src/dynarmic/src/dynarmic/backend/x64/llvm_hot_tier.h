@@ -562,6 +562,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorInterleaveLower64:
     case IR::Opcode::VectorPopulationCount:
     case IR::Opcode::VectorMultiply32:
+    case IR::Opcode::VectorSub8:
     case IR::Opcode::VectorMultiplySignedWiden16:
     case IR::Opcode::VectorPairedMaxU32:
     case IR::Opcode::VectorPairedMaxU8:
@@ -581,6 +582,8 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorZeroExtend8:
     case IR::Opcode::VectorZeroExtend32:
     case IR::Opcode::VectorZeroExtend64:
+    case IR::Opcode::VectorLogicalVShift8:
+    case IR::Opcode::VectorLogicalVShift16:
     case IR::Opcode::VectorLogicalVShift32:
         break;
     case IR::Opcode::A64ReadMemory8:
@@ -1277,30 +1280,48 @@ public:
                     value = LLVMBuildBitCast(builder, result, i128, "word_vector");
                     break;
                 }
+                case IR::Opcode::VectorSub8: {
+                    auto* lanes = LLVMVectorType(i8, 16);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "subtract_byte_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "subtract_byte_rhs");
+                    value = LLVMBuildBitCast(builder, LLVMBuildSub(builder, lhs, rhs, "subtract_byte_lanes"),
+                                             i128, "subtract_byte_vector");
+                    break;
+                }
+                case IR::Opcode::VectorLogicalVShift8:
+                case IR::Opcode::VectorLogicalVShift16:
                 case IR::Opcode::VectorLogicalVShift32: {
-                    auto* lanes = LLVMVectorType(i32, 4);
-                    auto* bytes = LLVMVectorType(i8, 4);
+                    const unsigned bits = inst.GetOpcode() == IR::Opcode::VectorLogicalVShift8 ? 8 :
+                                          inst.GetOpcode() == IR::Opcode::VectorLogicalVShift16 ? 16 : 32;
+                    const unsigned count = 128 / bits;
+                    auto* lane_type = bits == 8 ? i8 : bits == 16 ? i16 : i32;
+                    auto* lanes = LLVMVectorType(lane_type, count);
+                    auto* bytes = LLVMVectorType(i8, count);
                     auto* input = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "vshift_words");
                     auto* counts = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "vshift_counts");
+                    auto* arithmetic_lanes = LLVMVectorType(bits == 8 ? i16 : lane_type, count);
                     auto* signed_counts = LLVMBuildSExt(builder,
-                        LLVMBuildTrunc(builder, counts, bytes, "vshift_low_bytes"), lanes, "vshift_signed_counts");
-                    LLVMValueRef widths[4], masks[4];
-                    for (unsigned index = 0; index < 4; ++index) {
-                        widths[index] = LLVMConstInt(i32, 32, 0);
-                        masks[index] = LLVMConstInt(i32, 31, 0);
+                        bits == 8 ? counts : LLVMBuildTrunc(builder, counts, bytes, "vshift_low_bytes"),
+                        arithmetic_lanes, "vshift_signed_counts");
+                    LLVMValueRef widths[16], masks[16];
+                    for (unsigned index = 0; index < count; ++index) {
+                        widths[index] = LLVMConstInt(bits == 8 ? i16 : lane_type, bits, 0);
+                        masks[index] = LLVMConstInt(bits == 8 ? i16 : lane_type, bits - 1, 0);
                     }
-                    auto* zero = LLVMConstNull(lanes);
+                    auto* zero = LLVMConstNull(arithmetic_lanes);
                     auto* negative = LLVMBuildICmp(builder, LLVMIntSLT, signed_counts, zero, "vshift_negative");
                     auto* magnitude = LLVMBuildSelect(builder, negative,
                         LLVMBuildNeg(builder, signed_counts, "vshift_negated"), signed_counts, "vshift_magnitude");
-                    auto* amount = LLVMBuildAnd(builder, magnitude, LLVMConstVector(masks, 4), "vshift_safe_amount");
+                    auto* amount = LLVMBuildAnd(builder, magnitude, LLVMConstVector(masks, count), "vshift_safe_amount");
+                    if (bits == 8) amount = LLVMBuildTrunc(builder, amount, lanes, "vshift_byte_amount");
                     auto* left = LLVMBuildShl(builder, input, amount, "vshift_left");
                     auto* right = LLVMBuildLShr(builder, input, amount, "vshift_right");
                     auto* shifted = LLVMBuildSelect(builder, negative, right, left, "vshift_direction");
                     auto* in_range = LLVMBuildICmp(builder, LLVMIntULT, magnitude,
-                        LLVMConstVector(widths, 4), "vshift_in_range");
+                        LLVMConstVector(widths, count), "vshift_in_range");
                     value = LLVMBuildBitCast(builder,
-                        LLVMBuildSelect(builder, in_range, shifted, zero, "vshift_result"), i128, "vshift_vector");
+                        LLVMBuildSelect(builder, in_range, shifted, LLVMConstNull(lanes), "vshift_result"),
+                        i128, "vshift_vector");
                     break;
                 }
                 case IR::Opcode::VectorMultiplySignedWiden16: {
