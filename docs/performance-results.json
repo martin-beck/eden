@@ -2,6 +2,22 @@
   "version": 1,
   "experiments": [
     {
+      "id": "graphics-replay-ws-vb-20270101",
+      "domain": "Graphics",
+      "kind": "Workstation baseline",
+      "experiment": "Amberlith Vulkan short-path baseline",
+      "workload": "quick game level=3 frames=120; two capped workstation runs; 115 post-warm-up frames each",
+      "candidate": "Render-thread mean 43.472 / 43.776 ms; record/submit mean 15.149 / 15.618 ms",
+      "baseline": "Reference executable SHA-256 43FAB2734CAAE29F...; no hybrid speed comparison",
+      "assessment": "Both runs exited 0 with 969 passed, 0 failed, 20 skipped and five judged graphics frames passing; mode, renderer settings and SDMC guards unchanged. Capped machine-specific reference only, not a cross-machine speedup claim.",
+      "review": "Reviewed independently by Feynman; valid workstation baseline",
+      "source_sha256": "4a83e69456ee5b01154bae19ab8427015e8ff1bfb9a36335655685edd08dfd58",
+      "source": {
+        "path": "../../benchmarks/replay-ws-vb-20270101/manifest.json",
+        "label": "replay-ws-vb-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-amberlith-dynarmic-boundary-proxy-20270101",
       "domain": "CPU",
       "kind": "Profile diagnostic",

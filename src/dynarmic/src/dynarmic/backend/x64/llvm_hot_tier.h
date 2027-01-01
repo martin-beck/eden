@@ -302,6 +302,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::SignExtendWordToLong:
     case IR::Opcode::UnsignedDiv32:
     case IR::Opcode::UnsignedDiv64:
+    case IR::Opcode::UnsignedMultiplyHigh64:
     case IR::Opcode::SignedDiv32:
     case IR::Opcode::SignedDiv64:
     case IR::Opcode::SignedMultiplyHigh64:
@@ -309,6 +310,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::AndNot32:
     case IR::Opcode::ByteReverseDual:
     case IR::Opcode::CountLeadingZeros64:
+    case IR::Opcode::CountLeadingZeros32:
     case IR::Opcode::NZCVFromPackedFlags:
     case IR::Opcode::ConditionalSelectNZCV:
         break;
@@ -348,6 +350,7 @@ bool SupportedOperation(const IR::Inst& inst) {
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <
             (inst.GetOpcode() == IR::Opcode::VectorBroadcastElement32 ? 4 : 2);
     case IR::Opcode::VectorLogicalShiftRight32:
+    case IR::Opcode::VectorLogicalShiftLeft32:
         return inst.GetArg(1).IsImmediate();
     case IR::Opcode::FPCompare32:
     case IR::Opcode::FPCompare64:
@@ -471,12 +474,16 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::VectorAnd:
     case IR::Opcode::VectorEor:
     case IR::Opcode::VectorOr:
+    case IR::Opcode::VectorNot:
+    case IR::Opcode::VectorEqual16:
     case IR::Opcode::VectorAdd32:
     case IR::Opcode::VectorMultiply32:
+    case IR::Opcode::VectorBroadcast8:
     case IR::Opcode::VectorBroadcast16:
     case IR::Opcode::VectorBroadcast32:
     case IR::Opcode::VectorBroadcast64:
     case IR::Opcode::VectorNarrow32:
+    case IR::Opcode::VectorZeroExtend32:
     case IR::Opcode::VectorZeroExtend64:
         break;
     case IR::Opcode::A64ReadMemory8:
@@ -901,6 +908,17 @@ public:
                     value = LLVMBuildZExt(builder, LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i128), i64, "lower_lane"),
                                          i128, "zero_upper");
                     break;
+                case IR::Opcode::VectorZeroExtend32: {
+                    auto* words = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), LLVMVectorType(i32, 4), "source_words");
+                    auto* result = LLVMGetUndef(LLVMVectorType(i64, 2));
+                    for (unsigned index = 0; index < 2; ++index) {
+                        auto* word = LLVMBuildExtractElement(builder, words, LLVMConstInt(i32, index, 0), "source_word");
+                        result = LLVMBuildInsertElement(builder, result, LLVMBuildZExt(builder, word, i64, "extended_word"),
+                            LLVMConstInt(i32, index, 0), "extended_lane");
+                    }
+                    value = LLVMBuildBitCast(builder, result, i128, "extended_vector");
+                    break;
+                }
                 case IR::Opcode::ZeroVector:
                     value = LLVMConstInt(i128, 0, 0);
                     break;
@@ -918,20 +936,35 @@ public:
                     }
                     break;
                 }
+                case IR::Opcode::VectorNot:
+                    value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i128), "vector_not");
+                    break;
+                case IR::Opcode::VectorEqual16: {
+                    auto* lanes = LLVMVectorType(i16, 8);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "equal_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "equal_rhs");
+                    auto* equal = LLVMBuildICmp(builder, LLVMIntEQ, lhs, rhs, "equal_half_lanes");
+                    value = LLVMBuildBitCast(builder, LLVMBuildSExt(builder, equal, lanes, "equal_masks"), i128, "equal_vector");
+                    break;
+                }
                 case IR::Opcode::VectorAdd32:
                 case IR::Opcode::VectorMultiply32:
-                case IR::Opcode::VectorLogicalShiftRight32: {
+                case IR::Opcode::VectorLogicalShiftRight32:
+                case IR::Opcode::VectorLogicalShiftLeft32: {
                     auto* lanes = LLVMVectorType(i32, 4);
                     auto* input = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "word_lanes");
                     LLVMValueRef result;
-                    if (inst.GetOpcode() == IR::Opcode::VectorLogicalShiftRight32) {
+                    if (inst.GetOpcode() == IR::Opcode::VectorLogicalShiftRight32 ||
+                        inst.GetOpcode() == IR::Opcode::VectorLogicalShiftLeft32) {
                         const auto amount = inst.GetArg(1).GetImmediateAsU64();
                         if (amount >= 32) {
                             result = LLVMConstNull(lanes);
                         } else {
                             LLVMValueRef shifts[] = {LLVMConstInt(i32, amount, 0), LLVMConstInt(i32, amount, 0),
                                                      LLVMConstInt(i32, amount, 0), LLVMConstInt(i32, amount, 0)};
-                            result = LLVMBuildLShr(builder, input, LLVMConstVector(shifts, 4), "shift_word_lanes");
+                            result = inst.GetOpcode() == IR::Opcode::VectorLogicalShiftRight32 ?
+                                LLVMBuildLShr(builder, input, LLVMConstVector(shifts, 4), "shift_word_lanes_right") :
+                                LLVMBuildShl(builder, input, LLVMConstVector(shifts, 4), "shift_word_lanes_left");
                         }
                     } else {
                         auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "word_rhs");
@@ -1103,11 +1136,13 @@ public:
                     value = LLVMBuildBitCast(builder, result_lanes, i128, "vector_fma_result");
                     break;
                 }
+                case IR::Opcode::VectorBroadcast8:
                 case IR::Opcode::VectorBroadcast16:
                 case IR::Opcode::VectorBroadcast32: {
+                    const bool byte = inst.GetOpcode() == IR::Opcode::VectorBroadcast8;
                     const bool half = inst.GetOpcode() == IR::Opcode::VectorBroadcast16;
-                    const auto type = half ? i16 : i32;
-                    const auto count = half ? 8U : 4U;
+                    const auto type = byte ? i8 : half ? i16 : i32;
+                    const auto count = byte ? 16U : half ? 8U : 4U;
                     auto* lanes = LLVMVectorType(type, count);
                     auto* scalar = resolve(inst.GetArg(0), type);
                     auto* result = LLVMGetUndef(lanes);
@@ -2180,6 +2215,14 @@ public:
                         LLVMConstInt(i128, 64, 0), "product_high"), i64, "signed_high");
                     break;
                 }
+                case IR::Opcode::UnsignedMultiplyHigh64: {
+                    auto* lhs = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i64), i128, "unsigned_mul_lhs");
+                    auto* rhs = LLVMBuildZExt(builder, resolve(inst.GetArg(1), i64), i128, "unsigned_mul_rhs");
+                    auto* product = LLVMBuildMul(builder, lhs, rhs, "unsigned_product");
+                    value = LLVMBuildTrunc(builder, LLVMBuildLShr(builder, product,
+                        LLVMConstInt(i128, 64, 0), "unsigned_product_high"), i64, "unsigned_high");
+                    break;
+                }
                 case IR::Opcode::AndNot32:
                 case IR::Opcode::AndNot64: {
                     const auto type = inst.GetOpcode() == IR::Opcode::AndNot32 ? i32 : i64;
@@ -2188,14 +2231,16 @@ public:
                     break;
                 }
                 case IR::Opcode::ByteReverseDual:
-                case IR::Opcode::CountLeadingZeros64: {
+                case IR::Opcode::CountLeadingZeros64:
+                case IR::Opcode::CountLeadingZeros32: {
                     const bool reverse = inst.GetOpcode() == IR::Opcode::ByteReverseDual;
-                    const char* name = reverse ? "llvm.bswap.i64" : "llvm.ctlz.i64";
-                    LLVMTypeRef params[] = {i64, i1};
-                    auto* intrinsic_type = LLVMFunctionType(i64, params, reverse ? 1 : 2, 0);
+                    const auto type = inst.GetOpcode() == IR::Opcode::CountLeadingZeros32 ? i32 : i64;
+                    const char* name = reverse ? "llvm.bswap.i64" : type == i32 ? "llvm.ctlz.i32" : "llvm.ctlz.i64";
+                    LLVMTypeRef params[] = {type, i1};
+                    auto* intrinsic_type = LLVMFunctionType(type, params, reverse ? 1 : 2, 0);
                     auto* intrinsic = LLVMGetNamedFunction(module, name);
                     if (!intrinsic) intrinsic = LLVMAddFunction(module, name, intrinsic_type);
-                    LLVMValueRef args[] = {resolve(inst.GetArg(0), i64), LLVMConstInt(i1, 0, 0)};
+                    LLVMValueRef args[] = {resolve(inst.GetArg(0), type), LLVMConstInt(i1, 0, 0)};
                     value = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, reverse ? 1 : 2,
                         reverse ? "byte_reverse" : "leading_zeros");
                     break;
