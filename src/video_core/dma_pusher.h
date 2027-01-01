@@ -146,8 +146,8 @@ private:
 
     void SetState(const CommandHeader& command_header);
 
-    void CallMethod(u32 argument);
-    void CallMultiMethod(const u32* base_start, u32 num_methods);
+    void CallMethod(u32 argument, bool profiling);
+    void CallMultiMethod(const u32* base_start, u32 num_methods, bool profiling);
 
 public:
     Common::ScratchBuffer<CommandHeader> command_headers; ///< Buffer for list of commands fetched at once
