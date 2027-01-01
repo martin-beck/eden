@@ -52,6 +52,11 @@ enum class Metric {
     OpenGLSwapBuffers,
     OpenGLBufferFinish,
     OpenGLTextureFinish,
+    GpuThreadSubmit,
+    GpuThreadTick,
+    Host1xWaitHost,
+    SyncpointHostIncrementLatency,
+    NvEventSignalLatency,
     Count,
 };
 

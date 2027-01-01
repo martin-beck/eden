@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <queue>
 
+#include "common/performance_profile.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
@@ -104,7 +106,18 @@ public:
 
     void SignalSyncPoint(u32 value) {
         syncpoint_manager.IncrementGuest(value);
-        std::function<void()> func([this, value] { syncpoint_manager.IncrementHost(value); });
+        const bool profiling = Common::PerformanceProfile::Enabled();
+        const auto requested = profiling ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{};
+        std::function<void()> func([this, value, profiling, requested] {
+            if (profiling) {
+                Common::PerformanceProfile::Record(
+                    Common::PerformanceProfile::Metric::SyncpointHostIncrementLatency,
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - requested));
+            }
+            syncpoint_manager.IncrementHost(value);
+        });
         SignalFence(std::move(func));
     }
 

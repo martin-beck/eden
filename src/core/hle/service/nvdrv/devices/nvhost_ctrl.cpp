@@ -6,12 +6,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <bit>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
 #include <format>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
@@ -198,12 +200,21 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
     }
     params.value.raw |= slot;
 
+    const bool profiling = Common::PerformanceProfile::Enabled();
+    const auto registered = profiling ? std::chrono::steady_clock::now()
+                                      : std::chrono::steady_clock::time_point{};
     event.wait_handle =
-        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot]() {
+        host1x_syncpoint_manager.RegisterHostAction(fence_id, target_value, [this, slot, profiling, registered]() {
             auto& event_ = events[slot];
             if (event_.status.exchange(EventState::Signalling, std::memory_order_acq_rel) ==
                 EventState::Waiting) {
                 event_.kevent->Signal(system.Kernel());
+                if (profiling) {
+                    Common::PerformanceProfile::Record(
+                        Common::PerformanceProfile::Metric::NvEventSignalLatency,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - registered));
+                }
             }
             event_.status.store(EventState::Signalled, std::memory_order_release);
         });
