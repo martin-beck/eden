@@ -29,3 +29,36 @@ At that historical baseline, the final judged image failed reproducibly: frame 1
 On January 1, 2027, a later Windows x64 Release executable (SHA-256 `43FAB2734CAAE29FD5FBD6A60455CCD95E4D1CD2946DBE92DA3AC637333AF993`) completed three isolated Vulkan level-3 runs at 969 passed, 0 failed, 20 skipped, 0 crashed, and all five judged frames passed in each run. Render-thread means were 14.735, 9.036 and 8.669 ms; recording/submitting means were 5.066, 3.034 and 3.082 ms. The first run was substantially slower than the later two, while present-to-present means remained near the 60 Hz cap. The manifest captured 1x resolution, FIFO vsync and the executable/NRO hashes before the runs; the harness checked them between runs but predates the post-run setting checks. The run logs reported a 100% speed limit. The 20 skipped cases include the omitted game suite and other unavailable cases; the separate game-to-level-3 sequence and validation-layer errors were not retested by these runs.
 
 On the same Intel Iris Xe host, the OpenGL first-frame fence fix in [PR #89](https://github.com/martin-beck/eden/pull/89) completed `quick game level=0 frames=10 skip=game machine=eden`: 10/10 frames presented, 968 passed, 0 failed, 20 skipped, 0 crashed, followed by shutdown logging. Earlier runs with the same isolated OpenGL profile stalled at the first host syncpoint wait. This verifies that run path, not OpenGL level-3 performance or every graphics feature.
+
+## Experiment ledger
+
+The [performance results](performance-result.html) page is a checked-in snapshot
+of the CPU measurements documented in `docs/dynarmic/HotTier.md` and the local
+Amberlith replay manifests. Historical rows without a documented independent
+review say so; failed and incomplete replay attempts remain visible but are not
+valid performance comparisons. The page links to the structured
+`docs/performance-results.json` ledger.
+
+The [A64 to x86 translation status](a64-to-x86-translation-result.html) page
+tracks tested exact forms, profiled block/entry coverage and the missing
+production transition measurement. Its structured status is derived from the
+pinned profile, NRO and candidate manifest with
+`node tools/performance/render-translation-results.mjs --refresh-profile`.
+Regenerate and check the HTML with the same script and `--check` after reviewing
+any changed corpus or correctness result. A new corpus fails the pinned
+validation gate until its own differential result and family classification are
+reviewed and explicitly recorded. Do not interpret entry coverage as
+measured precompiled-to-JIT crossings.
+
+After an independent reviewer accepts a new performance experiment, add one
+ledger row with its workload, units, candidate, comparable baseline, limitations,
+review reference and evidence path. Regenerate the page with
+`node tools/performance/render-results.mjs` and verify it with the same command
+plus `--check`. With the sibling `D:/work/switch/benchmarks` workspace present,
+`--import-manifests` refreshes the graphics replay snapshot from every
+`replay-*/manifest.json`; inspect its statuses and correctness outcomes before
+claiming a speedup. Reviewed replay annotations survive only while the manifest
+SHA-256 stays unchanged; changed manifests revert to an unreviewed status.
+Commit the ledger and generated HTML together with the
+reviewed experiment. Do not mix profiled and unprofiled, validation and Release,
+or capped and uncapped measurements as a paired result.

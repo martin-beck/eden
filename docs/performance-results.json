@@ -1,0 +1,1079 @@
+{
+  "version": 1,
+  "experiments": [
+    {
+      "id": "cpu-profile",
+      "domain": "CPU",
+      "kind": "Profile diagnostic",
+      "experiment": "Amberlith CPU profile",
+      "workload": "quick cpu unban; profiler enabled",
+      "candidate": "342.23 s generated-code wall; 1.66 s JIT compilation / 41,126 compiles",
+      "baseline": "Earlier unprofiled run about 209 s; profiled process about 348 s; concurrent host work differed",
+      "assessment": "JIT compilation is a small fraction of this profiled run; not a controlled throughput comparison.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md: Evidence and limits"
+      }
+    },
+    {
+      "id": "cpu-llvm-batch-preparation",
+      "domain": "CPU",
+      "kind": "Preparation diagnostic",
+      "experiment": "Retained 1,000-block LLVM batch",
+      "workload": "Pinned Amberlith top 1,000 blocks, one ORC session, Windows Release",
+      "candidate": "3.22 s pre-run preparation including ORC initialization, validation, translation and compilation",
+      "baseline": "Earlier, differently timed run: 4.48 s; separate process peak 122.4 MiB including harness and Dynarmic state",
+      "assessment": "Preparation and footprint, not runtime throughput; timings not paired, and LLVM probe remains test-only.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md: Retained 1,000-block batch"
+      }
+    },
+    {
+      "id": "graphics-host-call-smoke",
+      "domain": "Graphics",
+      "kind": "Host-call diagnostic",
+      "experiment": "Ten-frame Vulkan smoke",
+      "workload": "Amberlith quick game frames=10 machine=eden",
+      "candidate": "8 shader translations 0.39 ms; 8 SPIR-V emissions 0.36 ms; 50 shader module calls 0.16 ms; 4 pipeline calls 20.48 ms; 55 queue submits 1.20 ms; 61 semaphore wait-path calls 56.05 ms cumulative",
+      "baseline": "No paired comparison or measured GPU execution time",
+      "assessment": "961 passed, 6 failed, 4 skipped, 0 crashed; wait-path calls need not be GPU stalls.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md: Graphics smoke diagnostics"
+      }
+    },
+    {
+      "id": "cpu-linking",
+      "domain": "CPU",
+      "kind": "Synthetic benchmark",
+      "experiment": "Block linking",
+      "workload": "1M iterations, two-instruction arithmetic loop; five samples",
+      "candidate": "0.915 ms linked",
+      "baseline": "8.40 ms without linking",
+      "assessment": "Existing Dynarmic linking matters for this loop; not Amberlith throughput.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:90"
+      }
+    },
+    {
+      "id": "cpu-u32-correction",
+      "domain": "CPU",
+      "kind": "Synthetic benchmark",
+      "experiment": "Unsigned conversion flag fix",
+      "workload": "10M conversion iterations; five samples",
+      "candidate": "Corrected x64 warmed: 12.14-30.16 ms",
+      "baseline": "Old x64 warmed: 15.78-31.96 ms",
+      "assessment": "Large variance; no reliable overhead or end-to-end conclusion.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:203"
+      }
+    },
+    {
+      "id": "cpu-fp64-add",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 add",
+      "workload": "1M dependent FP64 adds; three paired five-sample runs",
+      "candidate": "LLVM warmed: 3.67 / 2.79 / 2.81 ms",
+      "baseline": "Dynarmic warmed: 4.95 / 2.64 / 2.64 ms; fresh incl. JIT: 25.12 / 14.55 / 14.34 ms",
+      "assessment": "No reliable warmed advantage; LLVM preparation 8.93-9.56 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:222"
+      }
+    },
+    {
+      "id": "cpu-fp64-fma",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 fused multiply-add",
+      "workload": "1M dependent FP64 FMADDs; three paired five-sample runs",
+      "candidate": "LLVM warmed: 2.80 / 2.68 / 2.70 ms",
+      "baseline": "Dynarmic warmed: 2.99 / 3.03 / 3.01 ms; fresh incl. JIT: 15.23 / 14.28 / 14.80 ms",
+      "assessment": "Isolated synthetic loop; LLVM preparation 8.76-9.23 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:230"
+      }
+    },
+    {
+      "id": "cpu-fp64-div",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 division",
+      "workload": "1M dependent divides by runtime 1.0; three paired five-sample runs",
+      "candidate": "LLVM warmed: 9.76 / 9.10 / 8.23 ms",
+      "baseline": "Dynarmic warmed: 9.98 / 8.07 / 11.05 ms; fresh incl. JIT: 32.21 / 25.28 / 33.00 ms",
+      "assessment": "Variance spans differences; LLVM preparation 11.14-11.49 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:237"
+      }
+    },
+    {
+      "id": "cpu-u32-convert",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "Double to unsigned word",
+      "workload": "2M conversion iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.098 / 1.073 / 1.128 ms",
+      "baseline": "Dynarmic warmed: 2.372 / 2.659 / 2.497 ms; fresh incl. JIT: 14.154 / 14.302 / 13.655 ms",
+      "assessment": "Isolated loop, no integration; LLVM preparation 8.92-9.33 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:368"
+      }
+    },
+    {
+      "id": "cpu-fp32-div-convert",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP32 divide and convert",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.28-1.42 ms",
+      "baseline": "Dynarmic warmed: 3.32-5.40 ms; fresh incl. JIT: 15.27-20.80 ms",
+      "assessment": "Range only in source; LLVM preparation 9.70-10.22 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:386"
+      }
+    },
+    {
+      "id": "cpu-fp64-narrow",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "Double to single narrowing",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.60 / 2.30 / 1.82 ms",
+      "baseline": "Dynarmic warmed: 2.49 / 2.73 / 2.39 ms; fresh incl. JIT: 16.02 / 18.15 / 21.01 ms",
+      "assessment": "Warmed distributions overlap; LLVM preparation 8.41-10.72 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:403"
+      }
+    },
+    {
+      "id": "cpu-s64-convert",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "Double to signed long",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.80 / 1.78 / 2.84 ms",
+      "baseline": "Dynarmic warmed: 2.52 / 2.74 / 2.66 ms; fresh incl. JIT: 16.75 / 15.96 / 17.50 ms",
+      "assessment": "Third run overlaps/reverses; LLVM preparation 8.57-9.14 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:448"
+      }
+    },
+    {
+      "id": "cpu-fp64-sqrt",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 square root",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 3.37 / 3.29 / 3.44 ms",
+      "baseline": "Dynarmic warmed: 3.85 / 3.86 / 4.32 ms; fresh incl. JIT: 20.15 / 20.76 / 17.08 ms",
+      "assessment": "Isolated loop, sample ranges overlap; LLVM preparation 12.18-13.05 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:513"
+      }
+    },
+    {
+      "id": "cpu-vector-compare",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 vector greater-than",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.063 / 1.129 / 1.098 ms",
+      "baseline": "Dynarmic warmed: 2.166 / 2.182 / 2.222 ms; fresh incl. JIT: 17.166 / 18.959 / 16.333 ms",
+      "assessment": "One linked trace, no hybrid integration; LLVM preparation 10.39-12.74 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:529"
+      }
+    },
+    {
+      "id": "cpu-vector-fma",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 vector FMA",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 4.571 / 4.654 / 4.674 ms",
+      "baseline": "Dynarmic warmed: 3.906 / 3.985 / 4.080 ms; fresh incl. JIT: 15.936 / 15.526 / 15.790 ms",
+      "assessment": "LLVM slower than warmed Dynarmic; preparation 8.29-8.77 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:548"
+      }
+    },
+    {
+      "id": "cpu-vector-sub",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP64 vector subtraction",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 2.675 / 2.130 / 2.316 ms",
+      "baseline": "Dynarmic warmed: 5.678 / 5.539 / 4.851 ms; fresh incl. JIT: 25.627 / 27.898 / 28.640 ms",
+      "assessment": "Host variation visible; preparation 15.19-16.30 ms outside timing; no production route.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:565"
+      }
+    },
+    {
+      "id": "cpu-fp32-arithmetic",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP32 add/subtract/multiply",
+      "workload": "2M dependent iterations; three paired five-sample runs",
+      "candidate": "LLVM: 35.578 / 34.571 / 37.136 ms",
+      "baseline": "Dynarmic warmed: 41.463 / 42.610 / 40.398 ms; fresh incl. JIT: 59.228 / 68.924 / 64.912 ms",
+      "assessment": "Warmed ranges overlap; LLVM preparation 14.99-15.60 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:582"
+      }
+    },
+    {
+      "id": "cpu-fp-floor",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP32/64 floor",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 1.033 / 1.057 / 1.051 ms",
+      "baseline": "Dynarmic warmed: 4.083 / 3.465 / 6.297 ms; fresh incl. JIT: 15.421 / 18.821 / 18.807 ms",
+      "assessment": "Isolated loop; LLVM preparation 8.67-8.99 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:619"
+      }
+    },
+    {
+      "id": "cpu-tie-away",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "Tie-away round and signed conversion",
+      "workload": "200K iterations; three paired five-sample runs",
+      "candidate": "LLVM: 3.876 / 4.205 / 6.085 ms",
+      "baseline": "Dynarmic warmed: 5.805 / 8.072 / 8.465 ms; fresh incl. JIT: 17.474 / 22.226 / 30.550 ms",
+      "assessment": "Conversion calls existing software helper; LLVM preparation 8.33-9.12 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:633"
+      }
+    },
+    {
+      "id": "cpu-fp32-fma",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP32 fused add/subtract",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 8.085 / 4.372 / 5.051 ms",
+      "baseline": "Dynarmic warmed: 11.228 / 14.462 / 16.435 ms; fresh incl. JIT: 30.634 / 38.472 / 39.129 ms",
+      "assessment": "Isolated finite loop, no correction callback; preparation 9.40-10.45 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:651"
+      }
+    },
+    {
+      "id": "cpu-signed-word",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "Signed word to single",
+      "workload": "2M iterations; three paired five-sample runs",
+      "candidate": "LLVM: 0.971 / 0.997 / 0.973 ms",
+      "baseline": "Dynarmic warmed: 7.390 / 12.819 / 8.004 ms; fresh incl. JIT: 19.111 / 22.305 / 18.899 ms",
+      "assessment": "Isolated loop, no installed tier; preparation 7.14-7.58 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:668"
+      }
+    },
+    {
+      "id": "cpu-final-mixed",
+      "domain": "CPU",
+      "kind": "Precompiled vs JIT",
+      "experiment": "FP32 numeric and unsigned conversion",
+      "workload": "2M mixed finite iterations; three paired five-sample runs",
+      "candidate": "LLVM: 3.611 / 5.108 / 4.762 ms",
+      "baseline": "Dynarmic warmed: 8.501 / 12.521 / 12.301 ms; fresh incl. JIT: 41.473 / 32.183 / 34.743 ms",
+      "assessment": "Invariant-input isolated loop; preparation 17.87-23.54 ms outside timing.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:685"
+      }
+    },
+    {
+      "id": "cpu-bridge-ranks",
+      "domain": "CPU",
+      "kind": "Bridge benchmark",
+      "experiment": "Top-three prepared bridge",
+      "workload": "Profile ranks 0/1/2; three process runs; us per block",
+      "candidate": "Prepared warm: 3.04-3.95 / 4.72-5.10 / 3.90-6.27 us; first call: 24.6-46.3 / 21.1-23.1 / 25.9-37.3 us",
+      "baseline": "Dynarmic warm: 2.40-3.64 / 3.48-4.53 / 2.84-5.78 us; first incl. JIT: 374-685 / 125-258 / 335-706 us",
+      "assessment": "Prepared bridge slower in all nine paired warmed rank/runs; synthetic callbacks and state copy included.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:795"
+      }
+    },
+    {
+      "id": "cpu-native-entry",
+      "domain": "CPU",
+      "kind": "Bridge benchmark",
+      "experiment": "Top-three native entry only",
+      "workload": "Ranks 0/1/2, three process runs; us per block",
+      "candidate": "Native entry: 2.28-3.69 / 3.62-4.66 / 3.68-5.71 us",
+      "baseline": "Prepared dispatcher: 2.81-3.99 / 3.91-5.06 / 4.09-5.96 us; Dynarmic dispatcher: 1.93-3.74 / 2.69-4.70 / 2.92-5.56 us",
+      "assessment": "Bypasses more than one boundary; cannot attribute each cost or compare entry alone to dispatch.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:823"
+      }
+    },
+    {
+      "id": "cpu-selective-vectors",
+      "domain": "CPU",
+      "kind": "Bridge benchmark",
+      "experiment": "Selective vector state copy",
+      "workload": "Ranks 0/1/2, three process runs; warmed us per block",
+      "candidate": "Selective: 2.94-3.48 / 3.76-5.89 / 4.03-4.68 us",
+      "baseline": "Full copy: 2.97-3.56 / 3.84-6.03 / 4.02-4.75 us; Dynarmic: 2.13-2.48 / 2.69-4.65 / 2.93-3.47 us",
+      "assessment": "Eight of nine paired medians improved 0.03-0.13 us, not enough to close gap.",
+      "review": "Reviewed in fork PR #93",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:842"
+      }
+    },
+    {
+      "id": "cpu-no-recording",
+      "domain": "CPU",
+      "kind": "Bridge benchmark",
+      "experiment": "Disable callback event recording",
+      "workload": "Ranks 0/1/2, three process runs; warmed us per block",
+      "candidate": "Prepared: 2.07-3.55 / 3.03-4.32 / 2.92-4.34 us; native: 1.84-3.18 / 2.76-4.01 / 2.64-3.44 us",
+      "baseline": "Dynarmic dispatcher: 1.18-2.58 / 1.57-2.49 / 1.62-2.22 us",
+      "assessment": "Still slower in paired no-recording runs; phases not interleaved.",
+      "review": "Reviewed in fork PR #94",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:863"
+      }
+    },
+    {
+      "id": "cpu-mapped-callback",
+      "domain": "CPU",
+      "kind": "Memory benchmark",
+      "experiment": "Mapped LLVM vs callback memory",
+      "workload": "100K dependent load/add/store iterations; three five-sample runs",
+      "candidate": "LLVM direct mapped: 0.207-0.251 ms; LLVM callbacks: 12.56-14.74 ms",
+      "baseline": "Dynarmic warmed callbacks: 1.23-1.53 ms; first incl. JIT: 16.02-16.56 ms",
+      "assessment": "Unequal direct-vs-callback routes; upper bound on callback removal, not compiler advantage.",
+      "review": "Reviewed in fork PR #96",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:885"
+      }
+    },
+    {
+      "id": "cpu-page-table",
+      "domain": "CPU",
+      "kind": "Memory benchmark",
+      "experiment": "Mapped LLVM vs Dynarmic page table",
+      "workload": "100K dependent load/add/store iterations; three paired five-sample runs",
+      "candidate": "LLVM direct: 200.4 / 205.3 / 215.6 us",
+      "baseline": "Dynarmic warmed direct page table: 193.4 / 199.7 / 211.1 us; first incl. JIT: 13,707 / 14,465 / 14,747 us",
+      "assessment": "Same page-backed bytes, no callbacks; LLVM 2-4% slower on this isolated loop.",
+      "review": "Reviewed in fork PR #97",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md:919"
+      }
+    },
+    {
+      "id": "graphics-release-historical",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "Historical Vulkan Release baseline",
+      "workload": "Level 3, 120 frames, three runs, validation off",
+      "candidate": "Render-thread means 8.73 / 9.66 / 10.33 ms; record/submit 2.90 / 3.03 / 3.25 ms",
+      "baseline": "No matched candidate in these notes",
+      "assessment": "Final judged frame failed 49,722 pixels; no graphics correctness or candidate speedup established.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "AmberlithPerformance.md",
+        "label": "AmberlithPerformance.md:24"
+      }
+    },
+    {
+      "id": "graphics-validation-historical",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "Historical Vulkan validation",
+      "workload": "Level 3, 120 frames, three runs, Renderer.debug=true",
+      "candidate": "Render-thread means 32.49 / 31.53 / 31.86 ms",
+      "baseline": "Release mode 8.73 / 9.66 / 10.33 ms, not directly comparable",
+      "assessment": "Validation changes timing; diagnostic only.",
+      "review": "Historical; review unverified",
+      "source": {
+        "path": "AmberlithPerformance.md",
+        "label": "AmberlithPerformance.md:24"
+      }
+    },
+    {
+      "id": "graphics-replay-barrier-a1-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "barrier a1",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.919 ms completed-run render-thread mean; 3.240 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "b4e82b0b8160906bba1393962f8727b2203e5cb8c16e1223e6c9c138936dd7c0",
+      "source": {
+        "path": "../../benchmarks/replay-barrier-a1-20270101/manifest.json",
+        "label": "replay-barrier-a1-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-barrier-b1-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "barrier b1",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.547 ms completed-run render-thread mean; 3.177 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "a064c182c3e3fb35da38feac5b7279f1ae73d8f4a439dcc9598d02156f1a4217",
+      "source": {
+        "path": "../../benchmarks/replay-barrier-b1-20270101/manifest.json",
+        "label": "replay-barrier-b1-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-cli-quit-candidate-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "cli quit candidate",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.797 ms completed-run render-thread mean; 3.400 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 5. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "d4dd3b42d8957df682e903cc088fe61eb3e2ec7cd149e30db67ae84a1e72da26",
+      "source": {
+        "path": "../../benchmarks/replay-cli-quit-candidate-20270101/manifest.json",
+        "label": "replay-cli-quit-candidate-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-cli-quit-rebased-2runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "cli quit rebased 2runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.897 / 10.573 ms completed-run render-thread mean; 3.587 / 4.015 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "2/2 complete; manifest complete; failed-case counts 5/5. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "e96cb0bb721bb6cf8605abebca7f7ccc0f44b103ad48b486220c5abfce8bc627",
+      "source": {
+        "path": "../../benchmarks/replay-cli-quit-rebased-2runs-20270101/manifest.json",
+        "label": "replay-cli-quit-rebased-2runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-depth-trace-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "depth trace",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.403 ms completed-run render-thread mean; 4.092 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 7. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "95e775276167834b635def8bfa339c1986183a85af274b087b731d4e7d073cc4",
+      "source": {
+        "path": "../../benchmarks/replay-depth-trace-20270101/manifest.json",
+        "label": "replay-depth-trace-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-doubling-multiply-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "doubling multiply",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.570 ms completed-run render-thread mean; 3.478 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 1. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "f095be5e8e6fde871029b5088b6276bc28444095b0ec94d3282736ecd95aa55e",
+      "source": {
+        "path": "../../benchmarks/replay-doubling-multiply-20270101/manifest.json",
+        "label": "replay-doubling-multiply-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-doubling-multiply-rebased-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "doubling multiply rebased",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "19.324 ms completed-run render-thread mean; 5.256 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 1. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "e26a6d641d880ba28550a9c6e42e391cea08eb94e8c0c5ead1e48c6b270adf51",
+      "source": {
+        "path": "../../benchmarks/replay-doubling-multiply-rebased-20270101/manifest.json",
+        "label": "replay-doubling-multiply-rebased-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-draw-caller-trace-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "draw caller trace",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "14.133 ms completed-run render-thread mean; 4.203 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 7. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "3d171c99d6847f23af7d162a5b35080c25a13d61280a956a9ab0ed1c6adfd73e",
+      "source": {
+        "path": "../../benchmarks/replay-draw-caller-trace-20270101/manifest.json",
+        "label": "replay-draw-caller-trace-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-final-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "final",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.128 ms completed-run render-thread mean; 3.688 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 7. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "546b88efefe917a37fb5b48ce49ec93abeb2f64087ffcaf94cba087d7fcf2301",
+      "source": {
+        "path": "../../benchmarks/replay-final-20270101/manifest.json",
+        "label": "replay-final-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-fixed-instancing-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "fixed instancing",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.077 ms completed-run render-thread mean; 3.523 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "db2cb8bcc032c453656eee3437e04ebdec679dd88535941f2cf8d87d6c403b44",
+      "source": {
+        "path": "../../benchmarks/replay-fixed-instancing-20270101/manifest.json",
+        "label": "replay-fixed-instancing-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-fixed-instancing-game120-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "fixed instancing game120",
+      "workload": "quick game level=3 frames=120 machine=eden compare=game120",
+      "candidate": "9.867 ms completed-run render-thread mean; 3.452 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "b2c209fb9ab9fffa2f434fcaedf6864880588c157e7433f3063b65736d809cd4",
+      "source": {
+        "path": "../../benchmarks/replay-fixed-instancing-game120-20270101/manifest.json",
+        "label": "replay-fixed-instancing-game120-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-guarded-divisor-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "guarded divisor",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.300 ms completed-run render-thread mean; 2.613 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "5250805dc233e3fb52363cc88e865698f95938e3e2742fa68f57289d4e49116a",
+      "source": {
+        "path": "../../benchmarks/replay-guarded-divisor-20270101/manifest.json",
+        "label": "replay-guarded-divisor-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-guarded-instancing-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "guarded instancing",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.306 ms completed-run render-thread mean; 2.572 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "940142daa36cbb3a44e7ccd77173abc3074463435c9240cca9477b1a7e44e46f",
+      "source": {
+        "path": "../../benchmarks/replay-guarded-instancing-20270101/manifest.json",
+        "label": "replay-guarded-instancing-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-guarded-instancing-game120-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "guarded instancing game120",
+      "workload": "quick game level=3 frames=120 machine=eden compare=game120",
+      "candidate": "13.063 ms completed-run render-thread mean; 4.367 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "65ea706eb22716315c1d7e1cb59ae6cb52c2e87f3539ef80270c12d923ffb0b5",
+      "source": {
+        "path": "../../benchmarks/replay-guarded-instancing-game120-20270101/manifest.json",
+        "label": "replay-guarded-instancing-game120-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-no-puff0-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "no puff0",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.359 ms completed-run render-thread mean; 2.955 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "02fb58ac8885e7e3b6a19c28e4bfc6c1abc11f8a0476fff334ca03436dfd4daa",
+      "source": {
+        "path": "../../benchmarks/replay-no-puff0-20270101/manifest.json",
+        "label": "replay-no-puff0-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-post-settings-negative-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "post settings negative",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.135 ms unvalidated render-thread mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "0/1 complete; manifest failed; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "b312491f82b5a8c4184f8142e340dbdb7745c291e2f213b5960413c3a5f5af53",
+      "source": {
+        "path": "../../benchmarks/replay-post-settings-negative-20270101/manifest.json",
+        "label": "replay-post-settings-negative-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-post-settings-positive-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "post settings positive",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.833 ms completed-run render-thread mean; 3.522 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "252cc05a37d07b433fae7c48ffb59d65d5cebfdb89a6d438090a4111fb9015ea",
+      "source": {
+        "path": "../../benchmarks/replay-post-settings-positive-20270101/manifest.json",
+        "label": "replay-post-settings-positive-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-rebased-guarded-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "rebased guarded",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "11.707 ms completed-run render-thread mean; 3.704 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 6. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "f42d9b3d509706b64d83f7c1e86c0d7e3017f7bd1d57d4a3aeed1027bcb20ea2",
+      "source": {
+        "path": "../../benchmarks/replay-rebased-guarded-20270101/manifest.json",
+        "label": "replay-rebased-guarded-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-reviewed-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "reviewed",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "11.392 ms completed-run render-thread mean; 3.605 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 7. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "a846b684532f6d4d357e3398a07c237df4eded60657f7b7495f4c0c1585aebd6",
+      "source": {
+        "path": "../../benchmarks/replay-reviewed-20270101/manifest.json",
+        "label": "replay-reviewed-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-rsqrt-flags-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "rsqrt flags",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.353 ms completed-run render-thread mean; 2.448 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 2. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "e64a4c8bfeac905b18ab863cf7887a3af1da6999793655b8ec70f6effd66a7a7",
+      "source": {
+        "path": "../../benchmarks/replay-rsqrt-flags-20270101/manifest.json",
+        "label": "replay-rsqrt-flags-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-rsqrt-flags-rebased-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "rsqrt flags rebased",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.515 ms completed-run render-thread mean; 3.333 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 2. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "8c9efef729b27eb03db078b5bd5c42491fad2b12ec9624630adece6b4b24fca7",
+      "source": {
+        "path": "../../benchmarks/replay-rsqrt-flags-rebased-20270101/manifest.json",
+        "label": "replay-rsqrt-flags-rebased-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-sat-round-candidate-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "sat round candidate",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "12.456 ms completed-run render-thread mean; 4.481 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "c806f91af403635215b342a3ebb0089c89b2408cb9dd91d04457e7877302c13e",
+      "source": {
+        "path": "../../benchmarks/replay-sat-round-candidate-20270101/manifest.json",
+        "label": "replay-sat-round-candidate-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-sat-round-rebased-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "sat round rebased",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.287 ms completed-run render-thread mean; 3.720 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "9b8bb4697b526d36bc4b0860cb18df4229fea3986a66b57a91b9c6ebb60c9adf",
+      "source": {
+        "path": "../../benchmarks/replay-sat-round-rebased-20270101/manifest.json",
+        "label": "replay-sat-round-rebased-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-scalar-round-narrow-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "scalar round narrow",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.993 ms completed-run render-thread mean; 3.050 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 5. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "959844783bfe49b5ebf4f4ab8db9872ca18f08300131d62ea9d6f7641a11d083",
+      "source": {
+        "path": "../../benchmarks/replay-scalar-round-narrow-20270101/manifest.json",
+        "label": "replay-scalar-round-narrow-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-scalar-round-narrow-rebased-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "scalar round narrow rebased",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.842 ms completed-run render-thread mean; 3.044 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 5. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "5afdefe94c6c0628dfba2e7f31bacb0185e372a967d6346871a51c96b01f4c99",
+      "source": {
+        "path": "../../benchmarks/replay-scalar-round-narrow-rebased-20270101/manifest.json",
+        "label": "replay-scalar-round-narrow-rebased-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-smoke-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "smoke",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "12.849 ms unvalidated render-thread mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "0/? complete; manifest unverified; failed-case counts 7. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "35ffa90c2227aa94d407f7554ec9dfc440b34401a08d13bee15c2acdff5bbf4d",
+      "source": {
+        "path": "../../benchmarks/replay-smoke-20270101/manifest.json",
+        "label": "replay-smoke-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-smoke-depth-off-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "smoke depth off",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.324 ms completed-run render-thread mean; 2.920 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 10. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "10ff362c3e099396157ad18e119a910e22b66cbd4f202b8ecdd766b6c6da2f0b",
+      "source": {
+        "path": "../../benchmarks/replay-smoke-depth-off-20270101/manifest.json",
+        "label": "replay-smoke-depth-off-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-smoke-omitted-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "smoke omitted",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.243 ms completed-run render-thread mean; 3.888 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 9. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "b3b5f90378a4c675e076b5f67e293848c4959dfc4ab9e0013a0cc72ddd365b6d",
+      "source": {
+        "path": "../../benchmarks/replay-smoke-omitted-20270101/manifest.json",
+        "label": "replay-smoke-omitted-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vector-frint-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vector frint",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "No recorded timing",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "0/1 complete; manifest failed; no recorded summaries. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "58d1684fe0ea3f2b6fb9b115304dff838b8a9a1617c68a44e0443e3a01e75b01",
+      "source": {
+        "path": "../../benchmarks/replay-vector-frint-20270101/manifest.json",
+        "label": "replay-vector-frint-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vector-frint-rebased-exit-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vector frint rebased exit",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.358 ms completed-run render-thread mean; 3.940 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 3. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "ae118f5e2a59e11076d5b6d4e97e6f3ebbae2cf78342bf172a90347f227aec1a",
+      "source": {
+        "path": "../../benchmarks/replay-vector-frint-rebased-exit-20270101/manifest.json",
+        "label": "replay-vector-frint-rebased-exit-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-baseline-bracket-2runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan baseline bracket 2runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.406 / 9.506 ms completed-run render-thread mean; 2.714 / 3.202 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "2/2 complete; manifest complete; failed-case counts 0/0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "4c2ba32aac048904432d64b76379554c838e5c77a549d96b26c05295cfb9fe2b",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-baseline-bracket-2runs-20270101/manifest.json",
+        "label": "replay-vulkan-baseline-bracket-2runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-dispatch32-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan dispatch32 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.059 / 10.369 / 12.092 ms completed-run render-thread mean; 3.332 / 3.354 / 4.057 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "3/3 complete; manifest complete; failed-case counts 0/0/0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "1ca4bb6cc501a8d6155b13375e08f4eb6916cd8b9ae11998d29c2e068c413ce0",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-dispatch32-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-dispatch32-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-dispatch4-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan dispatch4 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.904 / 11.336 / 8.352 ms completed-run render-thread mean; 3.569 / 3.968 / 2.822 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "3/3 complete; manifest complete; failed-case counts 0/0/0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "c3179c9ad576a31d3e9a9fefe0b757f49cfc6e832e2a68423c45860db3321a6e",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-dispatch4-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-dispatch4-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-half-res-diagnostic-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan half res diagnostic",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.534 ms completed-run render-thread mean; 3.291 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/1 complete; manifest complete; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "397c43d1e0cb524b7e0d3d36c53cb0bd549f9b1b399b3f3b4a37b2ad9965f913",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-half-res-diagnostic-20270101/manifest.json",
+        "label": "replay-vulkan-half-res-diagnostic-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-master-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan master 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "8.265 ms completed-run render-thread mean; 2.981 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/3 complete; manifest failed; failed-case counts 1. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "d1cd4375d86672785611b95c0fbb89d053e05bd5c5df4ceed2626ddbf8e9f19b",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-master-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-master-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-master-short-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan master short 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "14.735 / 9.036 / 8.669 ms completed-run render-thread mean; 5.066 / 3.034 / 3.082 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "3/3 complete; manifest complete; failed-case counts 0/0/0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "f2bb4f095c0ba767b564e1675809743fcf4563a8649ca9de16b406124f73ad3b",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-master-short-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-master-short-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-push-descriptor-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan push descriptor 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "9.169 / 10.336 / 9.729 ms completed-run render-thread mean; 2.902 / 3.436 / 4.106 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "3/3 complete; manifest complete; failed-case counts 0/0/0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "514043d08f373a81df470f785b83adebce0ab0d4878483ecf9cc4a2e3c44d2cc",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-push-descriptor-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-push-descriptor-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-uncapped-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan uncapped 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "12.089 ms completed-run render-thread mean; 4.191 ms record/submit mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "1/3 complete; manifest failed; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "2275f5493ead81b0254b8c4d04774058e4211a21bcca2d3bc06164472f7f3186",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-uncapped-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-uncapped-3runs-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "graphics-replay-vulkan-uncapped-corrected-3runs-20270101",
+      "domain": "Graphics",
+      "kind": "Amberlith replay",
+      "experiment": "vulkan uncapped corrected 3runs",
+      "workload": "quick game level=3 frames=120 skip=game machine=eden",
+      "candidate": "10.034 ms unvalidated render-thread mean",
+      "baseline": "No matched baseline recorded in this manifest",
+      "assessment": "0/3 complete; manifest failed; failed-case counts 0. Settings and build hash are in the manifest; do not compare unlike runs.",
+      "review": "Historical; review unverified",
+      "source_sha256": "853372b9d4e18712c5cbeb78c8f0151601745c6ae93f799ea9406426217b4d29",
+      "source": {
+        "path": "../../benchmarks/replay-vulkan-uncapped-corrected-3runs-20270101/manifest.json",
+        "label": "replay-vulkan-uncapped-corrected-3runs-20270101/manifest.json (local)"
+      }
+    }
+  ]
+}
