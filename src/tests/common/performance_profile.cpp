@@ -71,6 +71,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::DmaConsumeSink, std::chrono::nanoseconds{1504});
     profile::Record(profile::Metric::DmaEngineMethod, std::chrono::nanoseconds{1505});
     profile::Record(profile::Metric::DmaEngineMultiMethod, std::chrono::nanoseconds{1506});
+    profile::Record(profile::Metric::MaxwellProcessMacro, std::chrono::nanoseconds{1507});
+    profile::Record(profile::Metric::MaxwellMacroExecute, std::chrono::nanoseconds{1508});
+    profile::Record(profile::Metric::MaxwellDrawDeferred, std::chrono::nanoseconds{1509});
+    profile::Record(profile::Metric::MaxwellProcessMethodCall, std::chrono::nanoseconds{1510});
+    profile::Record(profile::Metric::MaxwellCBMultiData, std::chrono::nanoseconds{1511});
+    profile::Record(profile::Metric::MaxwellUploadData, std::chrono::nanoseconds{1512});
     profile::Record(profile::Metric::Host1xWaitHost, std::chrono::nanoseconds{1125});
     profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
@@ -142,6 +148,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"dma_consume_sink\":{\"count\":1,\"total_ns\":1504,\"max_ns\":1504}") != std::string::npos);
     REQUIRE(report.find("\"dma_engine_method\":{\"count\":1,\"total_ns\":1505,\"max_ns\":1505}") != std::string::npos);
     REQUIRE(report.find("\"dma_engine_multi_method\":{\"count\":1,\"total_ns\":1506,\"max_ns\":1506}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_process_macro\":{\"count\":1,\"total_ns\":1507,\"max_ns\":1507}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_macro_execute\":{\"count\":1,\"total_ns\":1508,\"max_ns\":1508}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_draw_deferred\":{\"count\":1,\"total_ns\":1509,\"max_ns\":1509}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_process_method_call\":{\"count\":1,\"total_ns\":1510,\"max_ns\":1510}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_cb_multi_data\":{\"count\":1,\"total_ns\":1511,\"max_ns\":1511}") != std::string::npos);
+    REQUIRE(report.find("\"maxwell_upload_data\":{\"count\":1,\"total_ns\":1512,\"max_ns\":1512}") != std::string::npos);
     REQUIRE(report.find("\"host1x_wait_host\":{\"count\":1,\"total_ns\":1125,\"max_ns\":1125}") != std::string::npos);
     REQUIRE(report.find("\"syncpoint_host_increment_latency\":{\"count\":1,\"total_ns\":1225,\"max_ns\":1225}") != std::string::npos);
     REQUIRE(report.find("\"nv_event_signal_latency\":{\"count\":2,\"total_ns\":1575,\"max_ns\":1325}") != std::string::npos);
