@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 954 / 1,000 |
-| Share of full-profile guest-work proxy for those 954 blocks | 96.9569% |
+| Eligible and isolated differential-tested at optimized-IR level | 966 / 1,000 |
+| Share of full-profile guest-work proxy for those 966 blocks | 97.1442% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -451,6 +451,16 @@ preparation was 8.57-9.14 ms outside the stipulated runtime comparison. The
 warmed distributions overlap in the third run; this isolated loop does not
 establish a stable speedup or a production Amberlith benefit.
 
+`NZCVFromPackedFlags` and `ConditionalSelectNZCV` now lower to packed NZCV
+masking and an LLVM select using the pre-update condition flags. A chained
+six-instruction conditional-compare loop checks 512 randomized and boundary
+runs across all 16 initial NZCV patterns, 32/64-bit arithmetic, immediate
+fallback flags, subsequent `cset`, branch exits and cycle accounting. Full
+integer/vector state, FPCR, FPSR and flags match Dynarmic (34,821 assertions).
+The fixed hidden census admits 966 / 1,000 blocks, 97.1442% of full-profile
+guest-work proxy, and passes 10,100,102 assertions. This remains a test-only
+probe result; no emulator dispatcher routes execution to it.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -467,8 +477,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 954 isolated
-differential blocks represent 96.9569%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 966 isolated
+differential blocks represent 97.1442%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -489,9 +499,10 @@ conversion unlocked 22 more; FP32 division with zero-scale U32-to-single
 unlocked another three, including rank zero; nearest-even D-to-S conversion
 unlocked two; callback-backed vector128 memory and zero initialization
 unlocked five more; integer near-miss lowerings unlocked 33 more; zero-scale
-signed FP64-to-S64 toward-zero conversion unlocked ten more. The leading
-remaining near misses are vector arithmetic and flag selection. Next prioritize
-those and the remaining signed rounding mode, then memory fault
+signed FP64-to-S64 toward-zero conversion unlocked ten more; conditional NZCV
+selection unlocked twelve more. The leading remaining near misses are vector
+arithmetic, thread state and FP sqrt. Next prioritize those and the remaining
+signed rounding mode, then memory fault
 semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
 be admitted by IR-level differential tests and real block exit tests before
