@@ -752,6 +752,19 @@ invalidation after validation must revoke native entries before they can execute
 It does not establish a module-wide identity, match dynamic page permissions, or
 route any production execution to LLVM yet.
 
+An opt-in probe mode (`EDEN_AMBERLITH_PRECOMPILE_COUNT=1000` with the pinned NRO
+and candidate manifest) prepares and retains all 1,000 validated LLVM entries in
+one shared ORC session **before** running the differential census. The timer
+starts after the NRO and manifest have been loaded and parsed, but includes ORC
+initialization, code validation, translation and compilation. A Windows Release
+run on the i7-1360P prepared the batch in 3.22 s; a separate run before the
+timer adjustment took 4.48 s for validation, translation and compilation alone.
+That earlier test process peaked at 122.4 MiB working set, including the test
+harness and Dynarmic state. All 1,000
+blocks then passed the existing 24-state-per-block comparisons. These figures
+are preparation cost and process footprint, not an execution throughput result;
+the lowering and ORC session remain test-only and are not linked into Eden.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline

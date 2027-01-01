@@ -13,6 +13,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <sstream>
@@ -288,6 +289,26 @@ void CheckLLVM(LLVMErrorRef error) {
     LLVMDisposeErrorMessage(message);
     throw std::runtime_error{detail};
 }
+
+class LLVMCompileSession {
+public:
+    LLVMCompileSession() {
+        if (LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
+            throw std::runtime_error{"LLVM native target unavailable"};
+        }
+        CheckLLVM(LLVMOrcCreateLLJIT(&jit, nullptr));
+    }
+
+    ~LLVMCompileSession() {
+        if (jit) LLVMConsumeError(LLVMOrcDisposeLLJIT(jit));
+    }
+
+    LLVMCompileSession(const LLVMCompileSession&) = delete;
+    LLVMCompileSession& operator=(const LLVMCompileSession&) = delete;
+
+    LLVMOrcLLJITRef jit{};
+    std::uint64_t next_symbol{};
+};
 
 bool SupportedOperation(const IR::Inst& inst) {
     switch (inst.GetOpcode()) {
@@ -575,7 +596,8 @@ class LLVMIntegerLoop {
 public:
     using Entry = void (*)(ProbeState*);
 
-    explicit LLVMIntegerLoop(const IR::Block& block) {
+    explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr)
+        : shared_session{session} {
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
         }
@@ -615,10 +637,16 @@ public:
         const bool self_loop = loop_exit && A64::LocationDescriptor{loop_exit->next}.PC() == A64::LocationDescriptor{block.Location()}.PC();
 
         const auto preparation_start = std::chrono::steady_clock::now();
-        if (LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
-            throw std::runtime_error{"LLVM native target unavailable"};
+        if (session) {
+            jit = session->jit;
+        } else {
+            if (LLVMInitializeNativeTarget() || LLVMInitializeNativeAsmPrinter()) {
+                throw std::runtime_error{"LLVM native target unavailable"};
+            }
+            CheckLLVM(LLVMOrcCreateLLJIT(&jit, nullptr));
         }
-        CheckLLVM(LLVMOrcCreateLLJIT(&jit, nullptr));
+        const std::string symbol = session ? "a64_integer_loop_" + std::to_string(session->next_symbol++)
+                                           : "a64_integer_loop";
         LLVMModuleRef module = nullptr;
         LLVMBuilderRef builder = nullptr;
         try {
@@ -637,7 +665,7 @@ public:
             const auto pointer = LLVMPointerTypeInContext(ctx, 0);
             LLVMTypeRef params[] = {pointer};
             auto* signature = LLVMFunctionType(LLVMVoidTypeInContext(ctx), params, 1, 0);
-            auto* function = LLVMAddFunction(module, "a64_integer_loop", signature);
+            auto* function = LLVMAddFunction(module, symbol.c_str(), signature);
             const auto strictfp_kind = LLVMGetEnumAttributeKindForName("strictfp", 8);
             auto* strictfp = LLVMCreateEnumAttribute(ctx, strictfp_kind, 0);
             if (has_fp_arithmetic) {
@@ -2248,20 +2276,20 @@ public:
             module = nullptr;
             CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), thread_safe_module));
             LLVMOrcExecutorAddress address{};
-            CheckLLVM(LLVMOrcLLJITLookup(jit, &address, "a64_integer_loop"));
+            CheckLLVM(LLVMOrcLLJITLookup(jit, &address, symbol.c_str()));
             preparation_time = std::chrono::steady_clock::now() - preparation_start;
             this->entry = reinterpret_cast<Entry>(static_cast<std::uintptr_t>(address));
         } catch (...) {
             if (builder) LLVMDisposeBuilder(builder);
             if (module) LLVMDisposeModule(module);
-            if (jit) LLVMConsumeError(LLVMOrcDisposeLLJIT(jit));
+            if (jit && !shared_session) LLVMConsumeError(LLVMOrcDisposeLLJIT(jit));
             if (context) LLVMOrcDisposeThreadSafeContext(context);
             throw;
         }
     }
 
     ~LLVMIntegerLoop() {
-        if (jit) LLVMConsumeError(LLVMOrcDisposeLLJIT(jit));
+        if (jit && !shared_session) LLVMConsumeError(LLVMOrcDisposeLLJIT(jit));
         if (context) LLVMOrcDisposeThreadSafeContext(context);
     }
 
@@ -2296,6 +2324,7 @@ public:
 
 private:
     bool has_fp_arithmetic{};
+    LLVMCompileSession* shared_session{};
     LLVMOrcLLJITRef jit{};
     LLVMOrcThreadSafeContextRef context{};
 };
@@ -2311,6 +2340,25 @@ TEST_CASE("A64: LLVM census rejects invalid text spans", "[a64][llvm-probe]") {
     REQUIRE_FALSE(TextSpanFits(0x1040, std::numeric_limits<std::uint64_t>::max(), 0x40, 0x10, 1));
     REQUIRE(ManifestChecksum("abc") == 0xe71fa2190541574bULL);
     REQUIRE(ManifestChecksum("abd") != ManifestChecksum("abc"));
+}
+
+TEST_CASE("A64: LLVM compilation session retains distinct native entries", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {0x91000400, 0x14000000}); // ADD X0, X0, #1; B .
+    LLVMCompileSession session;
+    LLVMIntegerLoop first{block, &session};
+    LLVMIntegerLoop second{block, &session};
+    REQUIRE(first.entry != second.entry);
+    for (const auto* probe : {&first, &second}) {
+        ProbeState state{};
+        state.reg[0] = 41;
+        state.ticks = block.CycleCount();
+        probe->Run(&state);
+        REQUIRE(state.reg[0] == 42);
+        REQUIRE(state.ticks == 0);
+        REQUIRE(state.pc == 4);
+    }
 }
 
 TEST_CASE("A64: LLVM integer loop differential", "[a64][llvm-probe]") {
@@ -8410,6 +8458,41 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     REQUIRE_FALSE(static_cast<bool>(manifest >> trailing));
     REQUIRE(full_work > 0);
 
+    std::optional<LLVMCompileSession> compile_session;
+    std::vector<std::unique_ptr<LLVMIntegerLoop>> prepared;
+    if (const char* batch = std::getenv("EDEN_AMBERLITH_PRECOMPILE_COUNT")) {
+        const auto batch_count = std::stoull(batch);
+        REQUIRE(batch_count <= candidates.size());
+        const auto start = std::chrono::steady_clock::now();
+        compile_session.emplace();
+        for (std::size_t i = 0; i < batch_count; ++i) {
+            const auto& candidate = candidates[i];
+            RecordingA64TestEnv env;
+            env.code_mem_start_address = load_base + candidate.identity.ImageOffset();
+            const auto offset = static_cast<std::size_t>(candidate.identity.ImageOffset());
+            for (std::size_t j = 0; j < candidate.cycles; ++j) {
+                env.code_mem.push_back(word(offset + j * 4));
+            }
+            const auto location = candidate.identity.Validate(env, load_base);
+            REQUIRE(location);
+            A64::UserConfig config{};
+            config.optimizations &= ~OptimizationFlag::BlockLinking;
+            config.optimizations &= ~OptimizationFlag::FastDispatch;
+            config.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
+            config.callbacks = &env;
+            IR::Block block{*location};
+            A64::Translate(block, *location, config);
+            Optimization::Optimize(block, config, {});
+            REQUIRE(block.CycleCount() == candidate.cycles);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            prepared.emplace_back(std::make_unique<LLVMIntegerLoop>(block, &*compile_session));
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        std::cout << "Amberlith pre-run prepared=" << prepared.size() << " elapsed_ms="
+                  << std::chrono::duration<double, std::milli>(elapsed).count() << '\n';
+    }
+
     std::uint64_t selected_work = 0;
     std::uint64_t eligible_work = 0;
     std::size_t eligible_count = 0;
@@ -8499,7 +8582,14 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             missing.emplace(std::string{"terminal/"} + kind);
         }
         if (missing.empty()) {
-            LLVMIntegerLoop probe{block};
+            std::unique_ptr<LLVMIntegerLoop> transient;
+            const LLVMIntegerLoop* probe = nullptr;
+            if (index < prepared.size()) {
+                probe = prepared[index].get();
+            } else {
+                transient = std::make_unique<LLVMIntegerLoop>(block);
+                probe = transient.get();
+            }
             A64::Jit baseline{config};
             const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
             const bool indirect = leaf &&
@@ -8535,7 +8625,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 const auto initial = state;
                 const auto initial_memory = env.modified_memory;
                 const auto initial_code_modified = env.code_mem_modified_by_guest;
-                probe.Run(&state);
+                probe->Run(&state);
                 const auto probe_events = env.events;
                 const auto probe_reads = env.reads;
                 const auto probe_writes = env.writes;
