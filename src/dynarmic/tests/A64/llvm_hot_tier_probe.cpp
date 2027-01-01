@@ -104,6 +104,25 @@ struct RecordingA64TestEnv : A64TestEnv {
     }
 };
 
+struct Trace128Env : RecordingA64TestEnv {
+    struct VectorWrite {
+        std::uint64_t address;
+        std::uint64_t low;
+        std::uint64_t high;
+        bool operator==(const VectorWrite&) const = default;
+    };
+    std::vector<VectorWrite> vector_writes;
+    A64::Jit* jit{};
+    std::size_t halt_after{};
+    HaltReason halt_reason{HaltReason::MemoryAbort};
+
+    void MemoryWrite128(std::uint64_t address, Vector value) override {
+        vector_writes.push_back({address, value[0], value[1]});
+        A64TestEnv::MemoryWrite128(address, value);
+        if (jit && halt_after == vector_writes.size()) jit->HaltExecution(halt_reason);
+    }
+};
+
 struct MappedProbeEnv : RecordingA64TestEnv {
     static constexpr std::uint64_t start = 0x1000;
     std::array<std::uint8_t, 4096> mapped{};
@@ -4429,6 +4448,197 @@ TEST_CASE("A64: LLVM vector128 memory and zero differential", "[a64][llvm-probe]
         REQUIRE(env.events == probe_events);
         REQUIRE(env.modified_memory == probe_memory);
         REQUIRE_FALSE(env.code_mem_modified_by_guest);
+    }
+}
+
+TEST_CASE("A64: LLVM DC ZVA and overlapping vector stores preserve memory callbacks", "[a64][llvm-probe]") {
+    Trace128Env env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x3d800020, // str q0, [x1]
+        0x3d800041, // str q1, [x2]
+        0x3dc00022, // ldr q2, [x1]
+        0xd50b7423, // dc zva, x3
+        0x91000484, // add x4, x4, #1
+        0xb5ffff69, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 6);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64WriteMemory128 &&
+               inst.GetArg(3).GetAccType() == IR::AccType::DCZVA;
+    }) == 4);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array addresses{
+        std::array<std::uint64_t, 3>{0x2000, 0x2008, 0x0ff0},
+        std::array<std::uint64_t, 3>{0x0ff9, 0x1001, 0x3000},
+        std::array<std::uint64_t, 3>{0x2001, 0x2005, 0x0ff9},
+        std::array<std::uint64_t, 3>{0x200f, 0x200e, 0x3008},
+    };
+    std::mt19937_64 random{0xdca128};
+    for (std::size_t trial = 0; trial < 160; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        const auto& address = addresses[trial % addresses.size()];
+        state.reg[1] = address[0];
+        state.reg[2] = address[1];
+        state.reg[3] = address[2];
+        state.reg[9] = trial % 2;
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = (trial % 4) << 22;
+        state.fpsr = trial % 2 ? 0x10 : 0x08000000;
+        state.ticks = block.CycleCount();
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        state.read_memory128 = ProbeMemoryRead128;
+        state.write_memory128 = ProbeMemoryWrite128;
+        env.modified_memory.clear();
+        env.events.clear();
+        env.vector_writes.clear();
+        for (std::size_t i = 0; i < 80; ++i) {
+            env.modified_memory[state.reg[1] + i] = static_cast<std::uint8_t>(random());
+            env.modified_memory[state.reg[3] + i] = static_cast<std::uint8_t>(random());
+        }
+        const auto initial = state;
+        const auto initial_memory = env.modified_memory;
+        probe.Run(&state);
+        const auto probe_events = env.events;
+        const auto probe_writes = env.vector_writes;
+        const auto probe_memory = env.modified_memory;
+        REQUIRE(probe_writes.size() == 6);
+        REQUIRE(probe_writes[0] == (Trace128Env::VectorWrite{initial.reg[1], initial.vector[0][0], initial.vector[0][1]}));
+        REQUIRE(probe_writes[1] == (Trace128Env::VectorWrite{initial.reg[2], initial.vector[1][0], initial.vector[1][1]}));
+        for (std::size_t i = 0; i < 4; ++i) {
+            REQUIRE(probe_writes[i + 2] == (Trace128Env::VectorWrite{initial.reg[3] + i * 16, 0, 0}));
+        }
+        for (std::size_t i = 0; i < 16; ++i) {
+            const auto lane = initial.vector[1][i / 8];
+            REQUIRE(probe_memory.at(initial.reg[2] + i) == static_cast<std::uint8_t>(lane >> (i % 8) * 8));
+        }
+        env.events.clear();
+        env.vector_writes.clear();
+        env.modified_memory = initial_memory;
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(env.vector_writes == probe_writes);
+        REQUIRE(env.events == probe_events);
+        REQUIRE(env.modified_memory == probe_memory);
+        REQUIRE_FALSE(env.code_mem_modified_by_guest);
+    }
+}
+
+TEST_CASE("A64: prepared DC ZVA write abort and halt match Dynarmic", "[a64][llvm-probe][hot-block]") {
+    for (const auto reason : {HaltReason::MemoryAbort, HaltReason::UserDefined1}) {
+        for (const auto halt_after : {std::size_t{1}, std::size_t{2}, std::size_t{4}, std::size_t{5}}) {
+            Trace128Env native_env, baseline_env;
+            native_env.code_mem = {
+                0x3d800020, // str q0, [x1]
+                0xd50b7423, // dc zva, x3
+                0x91000484, // add x4, x4, #1
+                0xb5ffffa9, // cbnz x9, start
+            };
+            baseline_env.code_mem = native_env.code_mem;
+            A64::UserConfig native_config{};
+            native_config.callbacks = &native_env;
+            native_config.check_halt_on_memory_access = true;
+            const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 16, native_env.code_mem);
+            REQUIRE(candidate);
+            const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+            REQUIRE(prepared.rejected == 0);
+            REQUIRE(prepared.blocks->blocks.size() == 1);
+            auto counted_blocks = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+            CountedPreparedBlock counted{counted_blocks->blocks[0].execute,
+                                         counted_blocks->blocks[0].context};
+            counted_blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+            counted_blocks->blocks[0].context = &counted;
+            native_config.precompiled_blocks = counted_blocks;
+            A64::Jit native{native_config};
+            native_env.jit = &native;
+            native_env.halt_after = halt_after;
+            native_env.halt_reason = reason;
+            A64::UserConfig baseline_config{};
+            baseline_config.callbacks = &baseline_env;
+            baseline_config.check_halt_on_memory_access = true;
+            A64::Jit baseline{baseline_config};
+            baseline_env.jit = &baseline;
+            baseline_env.halt_after = halt_after;
+            baseline_env.halt_reason = reason;
+            std::mt19937_64 random{0x128abc + halt_after};
+            for (std::size_t reg = 0; reg < 31; ++reg) {
+                const auto value = random();
+                native.SetRegister(reg, value);
+                baseline.SetRegister(reg, value);
+            }
+            for (std::size_t vec = 0; vec < 32; ++vec) {
+                const Vector value{random(), random()};
+                native.SetVector(vec, value);
+                baseline.SetVector(vec, value);
+            }
+            native.SetRegister(1, 0x0ff9);
+            baseline.SetRegister(1, 0x0ff9);
+            native.SetRegister(3, 0x2000);
+            baseline.SetRegister(3, 0x2000);
+            native.SetRegister(9, 0);
+            baseline.SetRegister(9, 0);
+            native.SetSP(0x5ff0);
+            baseline.SetSP(0x5ff0);
+            native.SetPstate(0xa0000000);
+            baseline.SetPstate(0xa0000000);
+            native.SetFpcr(0);
+            baseline.SetFpcr(0);
+            native.SetFpsr(0x08000010);
+            baseline.SetFpsr(0x08000010);
+            native.SetPC(0);
+            baseline.SetPC(0);
+            for (std::size_t i = 0; i < 80; ++i) {
+                native_env.modified_memory[0x0ff9 + i] = static_cast<std::uint8_t>(random());
+                native_env.modified_memory[0x2000 + i] = static_cast<std::uint8_t>(random());
+            }
+            baseline_env.modified_memory = native_env.modified_memory;
+            native_env.ticks_left = 4;
+            baseline_env.ticks_left = 4;
+            const auto native_reason = native.Run();
+            const auto baseline_reason = baseline.Run();
+            INFO("reason=" << static_cast<int>(reason) << " halt_after=" << halt_after);
+            REQUIRE(counted.hits == 1);
+            REQUIRE(native_reason == reason);
+            REQUIRE(native_reason == baseline_reason);
+            REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+            for (std::size_t vec = 0; vec < 32; ++vec) REQUIRE(native.GetVector(vec) == baseline.GetVector(vec));
+            REQUIRE(native.GetSP() == baseline.GetSP());
+            REQUIRE(native.GetPstate() == baseline.GetPstate());
+            REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+            REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+            REQUIRE(native.GetPC() == baseline.GetPC());
+            REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+            REQUIRE(native_env.vector_writes == baseline_env.vector_writes);
+            REQUIRE(native_env.events == baseline_env.events);
+            REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+        }
     }
 }
 

@@ -557,9 +557,12 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::A64WriteMemory16:
     case IR::Opcode::A64WriteMemory32:
     case IR::Opcode::A64WriteMemory64:
-    case IR::Opcode::A64WriteMemory128:
         return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(3).GetAccType() == IR::AccType::VEC;
+    case IR::Opcode::A64WriteMemory128:
+        return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
+               inst.GetArg(3).GetAccType() == IR::AccType::VEC ||
+               inst.GetArg(3).GetAccType() == IR::AccType::DCZVA;
     default:
         return false;
     }

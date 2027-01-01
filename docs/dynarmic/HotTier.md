@@ -361,10 +361,10 @@ SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
 and FNV-1a64 `0xc089ddb91819928b`. Its first 1,000 entries are identical to
 the original manifest. It selects 418,215,607,467 of 418,216,379,757 nominal
 guest-work units (99.9998%), but selection is not translation support. With
-the opt-in runtime acceptance and differential flags, 9,932 of the 10,000
+the opt-in runtime acceptance and differential flags, 9,934 of the 10,000
 blocks prepared and passed 12 randomized production-bridge states per block
-against Dynarmic. They represent 418,205,007,056 nominal units (99.9973%).
-The other 68 candidates remain rejected; see the opt-in
+against Dynarmic. They represent 418,210,575,760 nominal units (99.9986%).
+The other 66 candidates remain rejected; see the opt-in
 `EDEN_AMBERLITH_REJECTION_REPORT=1` diagnostic for rank, PC, and first
 unsupported optimized IR operation. The old 24-state optimized-IR census
 still covers the first 1,000 only. These offline tests are not a measured
@@ -401,6 +401,12 @@ four-mode differential checks integer extremes, precision-boundary ties,
 random inputs, full state and host MXCSR restoration against Dynarmic; scaled
 forms remain unsupported. The pinned production-bridge census gained 11
 complete blocks. These conversions have no Amberlith runtime speed result.
+
+Callback-backed `WriteMemory128` now admits two more pinned blocks, including
+the observed DC ZVA zeroing sequence. Differential tests compare ordered
+128-bit callback effects, overlapping stores, abort/halt, full state and
+memory against Dynarmic. The test map does not prove real unmapped-page fault
+behavior in Eden. This increases offline coverage, not measured game speed.
 
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
