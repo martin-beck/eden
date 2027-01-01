@@ -112,7 +112,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     std::filesystem::remove(candidates);
 }
 
-TEST_CASE("Performance profile reports deferred candidate failure", "[common][.profile-error]") {
+TEST_CASE("Performance profile reports deferred candidate failure", "[.profile-error]") {
     namespace profile = Common::PerformanceProfile;
     const auto path = std::filesystem::temp_directory_path() /
         ("eden-profile-error-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
