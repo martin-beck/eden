@@ -641,8 +641,8 @@ TEST_CASE("A64 LLVM and JIT linked RSB routing survives invalidation", "[a64][ho
     env.code_mem = {
         0x91000400, 0x14000001, // LLVM: ADD X0, X0, #1; B 0x1048
         0x94000004,             // JIT: BL 0x1058, return target 0x104c
-        0x14000005,             // JIT: B 0x1060
-        0xd503201f, 0xd503201f, // padding
+        0x91000463, 0x14000004, // JIT return target: ADD X3, X3, #1; B 0x1060
+        0xd503201f,             // padding
         0x91000421, 0xd65f03c0, // JIT: ADD X1, X1, #1; RET X30
         0xd61f0040,             // JIT: BR X2 to LLVM 0x1040
     };
@@ -659,7 +659,7 @@ TEST_CASE("A64 LLVM and JIT linked RSB routing survives invalidation", "[a64][ho
         jit.SetRegister(2, 0x1040);
         auto two_loops = [&] {
             jit.SetPC(0x1040);
-            env.ticks_left = 14;
+            env.ticks_left = 16;
             for (int attempts = 0; attempts < 32 && env.ticks_left; ++attempts) {
                 REQUIRE_FALSE(jit.Run());
             }
@@ -670,30 +670,35 @@ TEST_CASE("A64 LLVM and JIT linked RSB routing survives invalidation", "[a64][ho
         two_loops();
         REQUIRE(jit.GetRegister(0) == 2);
         REQUIRE(jit.GetRegister(1) == 2);
+        REQUIRE(jit.GetRegister(3) == 2);
 
-        env.code_mem[6] = 0x91000c21; // JIT ADD X1, X1, #3
-        jit.InvalidateCacheRange(0x1058, 4);
+        env.code_mem[3] = 0x91000c63; // Warmed RSB return target adds three.
+        jit.InvalidateCacheRange(0x104c, 4);
         two_loops();
         REQUIRE(jit.GetRegister(0) == 4);
-        REQUIRE(jit.GetRegister(1) == 8);
+        REQUIRE(jit.GetRegister(1) == 4);
+        REQUIRE(jit.GetRegister(3) == 8);
 
         env.code_mem[0] = 0x91000800; // Revoke LLVM; JIT fallback adds two.
         jit.InvalidateCacheRange(0x1040, 4);
         two_loops();
         REQUIRE(jit.GetRegister(0) == 8);
-        REQUIRE(jit.GetRegister(1) == 14);
+        REQUIRE(jit.GetRegister(1) == 6);
+        REQUIRE(jit.GetRegister(3) == 14);
 
         jit.ClearCache(); // The changed candidate must not reinstall.
         two_loops();
         REQUIRE(jit.GetRegister(0) == 12);
-        REQUIRE(jit.GetRegister(1) == 20);
+        REQUIRE(jit.GetRegister(1) == 8);
+        REQUIRE(jit.GetRegister(3) == 20);
 
         env.code_mem[0] = 0x91000400;
-        env.code_mem[6] = 0x91000421;
+        env.code_mem[3] = 0x91000463;
         jit.ClearCache(); // The original LLVM candidate can be revalidated.
         two_loops();
         REQUIRE(jit.GetRegister(0) == 14);
-        REQUIRE(jit.GetRegister(1) == 22);
+        REQUIRE(jit.GetRegister(1) == 10);
+        REQUIRE(jit.GetRegister(3) == 22);
     }
     config.precompiled_blocks.reset();
     batch.blocks.reset();
@@ -708,4 +713,85 @@ TEST_CASE("A64 LLVM and JIT linked RSB routing survives invalidation", "[a64][ho
     REQUIRE(final->jit_entries > final->jit_dispatches); // Native entries include dispatch bypasses.
     REQUIRE(final->precompiled_to_jit > 0);
     REQUIRE(final->jit_to_precompiled > 0);
+}
+
+TEST_CASE("A64 linked hybrid warmed return has an RSB-specific lookup hit", "[a64][hot-block][liveness][llvm]") {
+    ScopedLivenessPath setting;
+    ScopedMinWords min_words;
+    ScopedLinkExperiment linking{true};
+    const auto trace = [&](bool rsb_enabled) {
+        ScopedRsbExperiment rsb{rsb_enabled ? "1" : ""};
+        TemporaryJsonl output;
+        const auto path = output.path.string();
+        ScopedLivenessPath::Set(path.c_str());
+        auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+        REQUIRE(reporter);
+
+        A64TestEnv env;
+        env.code_mem_start_address = 0x1040;
+        env.code_mem = {
+            0x94000004, // JIT BL 0x1050; return target 0x1044
+            0x91000400, // JIT ADD X0, X0, #1
+            0x14000000, // B .
+            0xd503201f, // padding
+            0xd65f03c0, // LLVM RET X30
+        };
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            0x1050, 0x1050, 0x1000, 0x40, 0x20, {env.code_mem[4]});
+        REQUIRE(candidate);
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, 0x1000, config);
+        REQUIRE(batch.blocks->blocks.size() == 1);
+        config.precompiled_blocks = batch.blocks;
+        {
+            Dynarmic::A64::Jit jit{config};
+            auto run = [&](std::uint64_t pc, std::uint64_t ticks) {
+                jit.SetPC(pc);
+                env.ticks_left = ticks;
+                REQUIRE_FALSE(jit.Run());
+            };
+            run(0x1044, 2); // Compile the return target before BL pushes its code pointer.
+            run(0x1040, 1);
+            REQUIRE(jit.GetPC() == 0x1050);
+            run(0x1050, 1);
+            REQUIRE(jit.GetPC() == 0x1044);
+            run(0x1044, 2); // Only RSB=1 bypasses the initial hybrid lookup here.
+            REQUIRE(jit.GetRegister(0) == 2);
+
+            run(0x1040, 1);
+            REQUIRE(jit.GetPC() == 0x1050);
+            run(0x1050, 1);
+            REQUIRE(jit.GetPC() == 0x1044);
+            env.code_mem[1] = 0x91000c00; // Change the pending RSB target to ADD #3.
+            jit.InvalidateCacheRange(0x1044, 4);
+            run(0x1044, 2);
+            REQUIRE(jit.GetRegister(0) == 5);
+
+            run(0x1040, 1);
+            REQUIRE(jit.GetPC() == 0x1050);
+            run(0x1050, 1);
+            REQUIRE(jit.GetPC() == 0x1044);
+            env.code_mem[1] = 0x91001400; // Change another pending target to ADD #5.
+            jit.ClearCache();
+            run(0x1044, 2);
+            REQUIRE(jit.GetRegister(0) == 10);
+        }
+        config.precompiled_blocks.reset();
+        batch.blocks.reset();
+        reporter.reset();
+        INFO("RSB=" << rsb_enabled << " " << path << ": " << LastLine(output.path));
+        const auto final = ParseSnapshot(LastLine(output.path));
+        REQUIRE(final);
+        REQUIRE(final->final);
+        return *final;
+    };
+
+    const auto disabled = trace(false);
+    const auto enabled = trace(true);
+    REQUIRE(enabled.precompiled_entries == 3);
+    REQUIRE(enabled.precompiled_entries == disabled.precompiled_entries);
+    REQUIRE(enabled.jit_entries == disabled.jit_entries);
+    REQUIRE(enabled.selected_dispatches == disabled.selected_dispatches);
+    REQUIRE(enabled.jit_dispatches + 1 == disabled.jit_dispatches);
 }
