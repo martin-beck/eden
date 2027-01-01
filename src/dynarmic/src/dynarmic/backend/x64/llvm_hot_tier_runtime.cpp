@@ -15,8 +15,66 @@ namespace {
 struct Bridge {
     std::shared_ptr<LLVMCompileSession> session;
     std::shared_ptr<LLVMIntegerLoop> compiled;
+    UserCallbacks* callbacks;
     const std::uint64_t* tpidrro;
+    bool check_memory_abort;
 };
+
+struct CallbackContext {
+    UserCallbacks* callbacks;
+    Jit* jit;
+    ProbeState* state;
+    bool check_memory_abort;
+
+    void CheckAbort() const noexcept {
+        if (check_memory_abort && jit->HasHaltReason(HaltReason::MemoryAbort)) {
+            state->memory_aborted = 1;
+        }
+    }
+};
+
+std::uint64_t ReadMemory(void* context, std::uint64_t address, std::uint64_t size) noexcept {
+    const auto& bridge = *static_cast<CallbackContext*>(context);
+    try {
+        const auto value = bridge.callbacks->MemoryRead(address, static_cast<std::size_t>(size));
+        bridge.CheckAbort();
+        return value;
+    } catch (...) {
+        std::terminate();
+    }
+}
+
+void WriteMemory(void* context, std::uint64_t address, std::uint64_t value, std::uint64_t size) noexcept {
+    const auto& bridge = *static_cast<CallbackContext*>(context);
+    try {
+        bridge.callbacks->MemoryWrite(address, value, static_cast<std::size_t>(size));
+        bridge.CheckAbort();
+    } catch (...) {
+        std::terminate();
+    }
+}
+
+void ReadMemory128(void* context, std::uint64_t address, std::uint64_t* out) noexcept {
+    const auto& bridge = *static_cast<CallbackContext*>(context);
+    try {
+        const auto value = bridge.callbacks->MemoryRead128(address);
+        out[0] = value[0];
+        out[1] = value[1];
+        bridge.CheckAbort();
+    } catch (...) {
+        std::terminate();
+    }
+}
+
+void WriteMemory128(void* context, std::uint64_t address, std::uint64_t low, std::uint64_t high) noexcept {
+    const auto& bridge = *static_cast<CallbackContext*>(context);
+    try {
+        bridge.callbacks->MemoryWrite128(address, {low, high});
+        bridge.CheckAbort();
+    } catch (...) {
+        std::terminate();
+    }
+}
 
 void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
     const auto& bridge = *static_cast<Bridge*>(context);
@@ -35,6 +93,12 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         for (auto mask = bridge.compiled->vector_reads; mask; mask &= mask - 1) {
             state.vector[std::countr_zero(mask)] = jit.GetVector(std::countr_zero(mask));
         }
+        CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort};
+        state.memory_context = &memory;
+        state.read_memory = ReadMemory;
+        state.write_memory = WriteMemory;
+        state.read_memory128 = ReadMemory128;
+        state.write_memory128 = WriteMemory128;
         bridge.compiled->Run(&state);
         jit.SetRegisters(state.reg);
         jit.SetSP(state.sp);
@@ -52,32 +116,15 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
     }
 }
 
-bool RequiresMemoryCallback(const IR::Block& block) {
-    return std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
-        switch (inst.GetOpcode()) {
-        case IR::Opcode::A64ReadMemory8:
-        case IR::Opcode::A64ReadMemory16:
-        case IR::Opcode::A64ReadMemory32:
-        case IR::Opcode::A64ReadMemory64:
-        case IR::Opcode::A64ReadMemory128:
-        case IR::Opcode::A64WriteMemory8:
-        case IR::Opcode::A64WriteMemory16:
-        case IR::Opcode::A64WriteMemory32:
-        case IR::Opcode::A64WriteMemory64:
-        case IR::Opcode::A64WriteMemory128:
-            return true;
-        default:
-            return false;
-        }
-    });
-}
-
 } // namespace
 
 PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                       const UserConfig& config) {
     auto blocks = std::make_shared<PrecompiledBlockSet>();
     blocks->load_base = load_base;
+    blocks->callbacks = config.callbacks;
+    blocks->tpidrro_el0 = config.tpidrro_el0;
+    blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
     if (!config.callbacks || !config.enable_cycle_counting) return {blocks, candidates.size()};
     auto session = std::make_shared<LLVMCompileSession>();
     std::size_t rejected = 0;
@@ -96,14 +143,10 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 continue;
             }
             Optimization::Optimize(block, config, {});
-            // Memory callbacks can throw or request a halt mid-block. Until
-            // native state can be committed at that point, use Dynarmic.
-            if (RequiresMemoryCallback(block)) {
-                ++rejected;
-                continue;
-            }
-            auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get());
-            auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.tpidrro_el0);
+            auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
+                                                               config.check_halt_on_memory_access);
+            auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
+                                                   config.tpidrro_el0, config.check_halt_on_memory_access);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         } catch (...) {
             ++rejected;

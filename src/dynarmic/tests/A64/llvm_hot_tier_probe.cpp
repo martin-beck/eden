@@ -170,6 +170,18 @@ struct PreparedProbeBridge {
     bool copy_all_vectors{};
 };
 
+struct CountedPreparedBlock {
+    void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept{};
+    void* context{};
+    std::uint64_t hits{};
+};
+
+void ExecuteCountedPreparedBlock(A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    auto& block = *static_cast<CountedPreparedBlock*>(context);
+    ++block.hits;
+    block.execute(jit, remaining, block.context);
+}
+
 void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
     auto& bridge = *static_cast<PreparedProbeBridge*>(context);
     ++bridge.entries;
@@ -251,16 +263,272 @@ TEST_CASE("A64: shared LLVM preparation enters the JIT", "[a64][llvm-probe][hot-
     REQUIRE(native.GetRegister(0) == 4);
 }
 
-TEST_CASE("A64: native preparation rejects callback memory blocks", "[a64][llvm-probe][hot-block]") {
-    A64TestEnv env;
-    env.code_mem = {0xf9400020, 0x14000000}; // ldr x0, [x1]; b .
+TEST_CASE("A64: prepared memory load and store match Dynarmic", "[a64][llvm-probe][hot-block]") {
+    RecordingA64TestEnv native_env;
+    native_env.code_mem = {
+        0xf9400020, // ldr x0, [x1]
+        0x91000400, // add x0, x0, #1
+        0xf9000020, // str x0, [x1]
+        0x17fffffd, // b to PC 0
+    };
+    A64::UserConfig native_config{};
+    native_config.callbacks = &native_env;
+    native_config.check_halt_on_memory_access = true;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 16, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    native_config.precompiled_blocks = prepared.blocks;
+    A64::Jit native{native_config};
+    native.SetPC(0);
+    native.SetRegister(1, 0x1000);
+    native_env.modified_memory[0x1000] = 7;
+    native_env.ticks_left = 8;
+    const auto native_reason = native.Run();
+
+    RecordingA64TestEnv baseline_env;
+    baseline_env.code_mem = native_env.code_mem;
+    baseline_env.modified_memory[0x1000] = 7;
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline.SetPC(0);
+    baseline.SetRegister(1, 0x1000);
+    baseline_env.ticks_left = 8;
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: prepared 128-bit memory matches Dynarmic", "[a64][llvm-probe][hot-block]") {
+    RecordingA64TestEnv native_env;
+    native_env.code_mem = {0x3dc00020, 0x3d800040, 0x17fffffe}; // ldr q0, [x1]; str q0, [x2]; b to 0
+    A64::UserConfig native_config{};
+    native_config.callbacks = &native_env;
+    native_config.check_halt_on_memory_access = true;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 12, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    native_config.precompiled_blocks = prepared.blocks;
+    A64::Jit native{native_config};
+    native.SetPC(0);
+    native.SetRegister(1, 0x1000);
+    native.SetRegister(2, 0x2000);
+    for (std::uint64_t i = 0; i < 16; ++i) native_env.modified_memory[0x1000 + i] = i * 7;
+    native_env.ticks_left = 3;
+    const auto native_reason = native.Run();
+
+    RecordingA64TestEnv baseline_env;
+    baseline_env.code_mem = native_env.code_mem;
+    for (std::uint64_t i = 0; i < 16; ++i) baseline_env.modified_memory[0x1000 + i] = i * 7;
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline.SetPC(0);
+    baseline.SetRegister(1, 0x1000);
+    baseline.SetRegister(2, 0x2000);
+    baseline_env.ticks_left = 3;
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetVector(0) == baseline.GetVector(0));
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: prepared memory abort stops before later instructions", "[a64][llvm-probe][hot-block]") {
+    struct AbortEnv : RecordingA64TestEnv {
+        A64::Jit* jit{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            const auto value = RecordingA64TestEnv::MemoryRead(address, size);
+            jit->HaltExecution(HaltReason::MemoryAbort);
+            return value;
+        }
+    } native_env, baseline_env;
+    native_env.code_mem = {0x91000400, 0xf9400022, 0x91000463, 0x17fffffd};
+    baseline_env.code_mem = native_env.code_mem;
+    A64::UserConfig native_config{};
+    native_config.callbacks = &native_env;
+    native_config.check_halt_on_memory_access = true;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 16, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    native_config.precompiled_blocks = prepared.blocks;
+    A64::Jit native{native_config};
+    native_env.jit = &native;
+    native.SetPC(0);
+    native.SetRegister(1, 0x1000);
+    native_env.ticks_left = 10;
+    const auto native_reason = native.Run();
+
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline_env.jit = &baseline;
+    baseline.SetPC(0);
+    baseline.SetRegister(1, 0x1000);
+    baseline_env.ticks_left = 10;
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native_reason == HaltReason::MemoryAbort);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: prepared memory write abort preserves callback effects", "[a64][llvm-probe][hot-block]") {
+    struct AbortWriteEnv : RecordingA64TestEnv {
+        A64::Jit* jit{};
+        void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+            RecordingA64TestEnv::MemoryWrite(address, value, size);
+            jit->HaltExecution(HaltReason::MemoryAbort);
+        }
+    } native_env, baseline_env;
+    native_env.code_mem = {0x91000400, 0xf9000020, 0x91000463, 0x17fffffd};
+    baseline_env.code_mem = native_env.code_mem;
+    A64::UserConfig native_config{};
+    native_config.callbacks = &native_env;
+    native_config.check_halt_on_memory_access = true;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 16, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+    REQUIRE(prepared.rejected == 0);
+    native_config.precompiled_blocks = prepared.blocks;
+    A64::Jit native{native_config};
+    native_env.jit = &native;
+    native.SetPC(0);
+    native.SetRegister(1, 0x1000);
+    native_env.ticks_left = 10;
+    const auto native_reason = native.Run();
+
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline_env.jit = &baseline;
+    baseline.SetPC(0);
+    baseline.SetRegister(1, 0x1000);
+    baseline_env.ticks_left = 10;
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native_reason == HaltReason::MemoryAbort);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: prepared memory rejects another callback address space", "[a64][llvm-probe][hot-block]") {
+    RecordingA64TestEnv preparing_env, installing_env;
+    preparing_env.code_mem = {0xf9400020, 0x17ffffff}; // ldr x0, [x1]; b to 0
+    installing_env.code_mem = preparing_env.code_mem;
+    preparing_env.modified_memory[0x1000] = 7;
+    installing_env.modified_memory[0x1000] = 42;
     A64::UserConfig config{};
-    config.callbacks = &env;
-    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, env.code_mem);
+    config.callbacks = &preparing_env;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, preparing_env.code_mem);
     REQUIRE(candidate);
     const auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
-    REQUIRE(prepared.rejected == 1);
-    REQUIRE(prepared.blocks->blocks.empty());
+    REQUIRE(prepared.rejected == 0);
+    config.callbacks = &installing_env;
+    config.precompiled_blocks = prepared.blocks;
+    A64::Jit jit{config};
+    jit.SetPC(0);
+    jit.SetRegister(1, 0x1000);
+    installing_env.ticks_left = 2;
+    REQUIRE(!jit.Run());
+    REQUIRE((jit.GetRegister(0) & 0xffU) == 42);
+    REQUIRE(preparing_env.events.empty());
+    REQUIRE_FALSE(installing_env.events.empty());
+}
+
+TEST_CASE("A64: prepared memory callbacks observe guest FP rounding", "[a64][llvm-probe][hot-block]") {
+    struct FpEnv : RecordingA64TestEnv {
+        std::uint32_t callback_mxcsr{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            callback_mxcsr = _mm_getcsr();
+            return RecordingA64TestEnv::MemoryRead(address, size);
+        }
+    } native_env, baseline_env;
+    native_env.code_mem = {0xf9400020, 0x17ffffff};
+    baseline_env.code_mem = native_env.code_mem;
+    A64::UserConfig native_config{};
+    native_config.callbacks = &native_env;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, native_config);
+    REQUIRE(prepared.rejected == 0);
+    native_config.precompiled_blocks = prepared.blocks;
+    A64::Jit native{native_config};
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    A64::Jit baseline{baseline_config};
+    for (auto* jit : {&native, &baseline}) {
+        jit->SetPC(0);
+        jit->SetRegister(1, 0x1000);
+        jit->SetFpcr(1U << 22);
+    }
+    native_env.ticks_left = 2;
+    baseline_env.ticks_left = 2;
+    REQUIRE(!native.Run());
+    REQUIRE(!baseline.Run());
+    REQUIRE(native_env.callback_mxcsr != 0);
+    REQUIRE((native_env.callback_mxcsr & 0x6000U) == 0x4000U);
+    REQUIRE((native_env.callback_mxcsr & 0x6000U) == (baseline_env.callback_mxcsr & 0x6000U));
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+}
+
+TEST_CASE("A64: prepared entry rejects changed system-register and abort configuration", "[a64][llvm-probe][hot-block]") {
+    RecordingA64TestEnv env;
+    env.code_mem = {0xd53bd060, 0x17ffffff}; // mrs x0, tpidrro_el0; b to 0
+    std::uint64_t preparing_tpidrro = 0x1234;
+    std::uint64_t installing_tpidrro = 0x5678;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    config.tpidrro_el0 = &preparing_tpidrro;
+    config.check_halt_on_memory_access = true;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 0);
+    auto counted = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counter{counted->blocks[0].execute, counted->blocks[0].context, 0};
+    counted->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted->blocks[0].context = &counter;
+    config.precompiled_blocks = counted;
+
+    config.tpidrro_el0 = &installing_tpidrro;
+    A64::Jit changed_tpidrro{config};
+    changed_tpidrro.SetPC(0);
+    env.ticks_left = 2;
+    REQUIRE(!changed_tpidrro.Run());
+    REQUIRE(changed_tpidrro.GetRegister(0) == installing_tpidrro);
+    REQUIRE(counter.hits == 0);
+
+    config.tpidrro_el0 = &preparing_tpidrro;
+    config.check_halt_on_memory_access = false;
+    A64::Jit changed_abort{config};
+    changed_abort.SetPC(0);
+    env.ticks_left = 2;
+    REQUIRE(!changed_abort.Run());
+    REQUIRE(counter.hits == 0);
 }
 
 TEST_CASE("A64: prepared FP and integer countdown matches Dynarmic", "[a64][llvm-probe][hot-block]") {
@@ -6757,6 +7025,9 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         }
         A64::UserConfig runtime_config{};
         runtime_config.callbacks = &runtime_env;
+        std::uint64_t tpidrro = 0x1234fedcba987650ULL;
+        runtime_config.tpidrro_el0 = &tpidrro;
+        runtime_config.check_halt_on_memory_access = true;
         std::vector<A64::HotBlockCandidate> identities;
         identities.reserve(candidates.size());
         for (const auto& candidate : candidates) identities.push_back(candidate.identity);
@@ -6783,6 +7054,84 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                   << " / " << candidates.size() << "; entries=" << accepted_entries
                   << "; work=" << accepted_work << "; static-instances=" << accepted_instances
                   << "; distinct-encodings=" << accepted_words.size() << '\n';
+        if (const char* differential = std::getenv("EDEN_AMBERLITH_RUNTIME_DIFFERENTIAL");
+            differential && std::string_view{differential} == "1") {
+            REQUIRE(batch.blocks->blocks.size() == candidates.size());
+            auto counted = std::make_shared<A64::PrecompiledBlockSet>(*batch.blocks);
+            std::vector<CountedPreparedBlock> counters(counted->blocks.size());
+            for (std::size_t i = 0; i < counted->blocks.size(); ++i) {
+                auto& block = counted->blocks[i];
+                counters[i] = {block.execute, block.context, 0};
+                block.execute = ExecuteCountedPreparedBlock;
+                block.context = &counters[i];
+            }
+            runtime_config.precompiled_blocks = counted;
+            A64::Jit native{runtime_config};
+            RecordingA64TestEnv baseline_env;
+            baseline_env.code_mem_start_address = load_base;
+            baseline_env.code_mem = runtime_env.code_mem;
+            A64::UserConfig baseline_config{};
+            baseline_config.callbacks = &baseline_env;
+            baseline_config.tpidrro_el0 = &tpidrro;
+            baseline_config.check_halt_on_memory_access = true;
+            baseline_config.optimizations &= ~(OptimizationFlag::BlockLinking |
+                                               OptimizationFlag::FastDispatch |
+                                               OptimizationFlag::ReturnStackBuffer);
+            A64::Jit baseline{baseline_config};
+            std::mt19937_64 random{0xa4b127};
+            constexpr std::size_t trials = 12;
+            for (std::size_t rank = 0; rank < candidates.size(); ++rank) {
+                const auto& candidate = candidates[rank];
+                for (std::size_t trial = 0; trial < trials; ++trial) {
+                    native.Reset();
+                    baseline.Reset();
+                    std::array<std::uint64_t, 31> regs;
+                    std::array<A64::Vector, 32> vectors;
+                    for (auto& reg : regs) reg = random();
+                    for (auto& vec : vectors) vec = {random(), random()};
+                    const auto pc = load_base + candidate.identity.ImageOffset();
+                    const auto sp = random();
+                    const auto nzcv = static_cast<std::uint32_t>(random() & 0xf0000000);
+                    const auto fpsr = static_cast<std::uint32_t>(random() & 0x0800001f);
+                    for (auto* jit : {&native, &baseline}) {
+                        jit->SetRegisters(regs);
+                        jit->SetVectors(vectors);
+                        jit->SetSP(sp);
+                        jit->SetPC(pc);
+                        jit->SetPstate(nzcv);
+                        jit->SetFpcr(0);
+                        jit->SetFpsr(fpsr);
+                    }
+                    for (auto* env : {&runtime_env, &baseline_env}) {
+                        env->modified_memory.clear();
+                        env->events.clear();
+                        env->reads.clear();
+                        env->writes.clear();
+                        env->code_mem_modified_by_guest = false;
+                        env->ticks_left = candidate.cycles;
+                    }
+                    const auto hits_before = counters[rank].hits;
+                    const auto native_reason = native.Run();
+                    const auto baseline_reason = baseline.Run();
+                    INFO("rank=" << rank << " trial=" << trial);
+                    REQUIRE(counters[rank].hits > hits_before);
+                    REQUIRE(native_reason == baseline_reason);
+                    REQUIRE(native.GetPC() == baseline.GetPC());
+                    REQUIRE(runtime_env.ticks_left == baseline_env.ticks_left);
+                    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+                    REQUIRE(native.GetVectors() == baseline.GetVectors());
+                    REQUIRE(native.GetSP() == baseline.GetSP());
+                    REQUIRE(native.GetPstate() == baseline.GetPstate());
+                    REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+                    REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+                    REQUIRE(runtime_env.modified_memory == baseline_env.modified_memory);
+                    REQUIRE(runtime_env.code_mem_modified_by_guest == baseline_env.code_mem_modified_by_guest);
+                    REQUIRE(runtime_env.events == baseline_env.events);
+                }
+            }
+            std::cout << "Amberlith production bridge differential: " << candidates.size()
+                      << " blocks x " << trials << " randomized states passed\n";
+        }
     }
 
     std::shared_ptr<LLVMCompileSession> compile_session;

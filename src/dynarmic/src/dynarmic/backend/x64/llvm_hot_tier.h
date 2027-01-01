@@ -68,6 +68,7 @@ struct ProbeState {
     std::uint8_t* mapped_base{};
     std::uint64_t mapped_start{};
     std::uint64_t mapped_size{};
+    std::uint64_t memory_aborted{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -86,6 +87,7 @@ static_assert(offsetof(ProbeState, consumed_cycles) == 107 * sizeof(std::uint64_
 static_assert(offsetof(ProbeState, mapped_base) == 108 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, mapped_start) == 109 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, mapped_size) == 110 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, memory_aborted) == 111 * sizeof(std::uint64_t));
 
 
 struct ScopedProbeHostMxcsr {
@@ -531,7 +533,7 @@ public:
     using Entry = void (*)(ProbeState*);
 
     explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr,
-                             bool mapped_memory = false)
+                             bool mapped_memory = false, bool check_memory_abort = false)
         : cycle_count{block.CycleCount()}, shared_session{session} {
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
@@ -570,6 +572,22 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32;
         });
+        has_callback_memory = !mapped_memory && std::any_of(block.instructions.begin(), block.instructions.end(),
+            [](const auto& inst) {
+                switch (inst.GetOpcode()) {
+                case IR::Opcode::A64ReadMemory8:
+                case IR::Opcode::A64ReadMemory16:
+                case IR::Opcode::A64ReadMemory32:
+                case IR::Opcode::A64ReadMemory64:
+                case IR::Opcode::A64ReadMemory128:
+                case IR::Opcode::A64WriteMemory8:
+                case IR::Opcode::A64WriteMemory16:
+                case IR::Opcode::A64WriteMemory32:
+                case IR::Opcode::A64WriteMemory64:
+                case IR::Opcode::A64WriteMemory128: return true;
+                default: return false;
+                }
+            });
         const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
         const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
         const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
@@ -662,6 +680,19 @@ public:
                     "mapped_eligible");
                 auto* data = LLVMBuildGEP2(builder, i8, base, &offset, 1, "mapped_data");
                 return std::pair{eligible, data};
+            };
+            auto check_abort = [&](const IR::Inst& inst) {
+                if (!check_memory_abort) return;
+                auto* aborted = LLVMBuildLoad2(builder, i64, slot(111), "memory_aborted");
+                auto* fault = LLVMAppendBasicBlockInContext(ctx, function, "memory_fault");
+                auto* resume = LLVMAppendBasicBlockInContext(ctx, function, "memory_resume");
+                LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntNE, aborted,
+                    LLVMConstInt(i64, 0, 0), "has_memory_abort"), fault, resume);
+                LLVMPositionBuilderAtEnd(builder, fault);
+                const A64::LocationDescriptor location{IR::LocationDescriptor{inst.GetArg(0).GetU64()}};
+                LLVMBuildStore(builder, LLVMConstInt(i64, location.PC(), 0), pc_slot);
+                LLVMBuildRetVoid(builder);
+                LLVMPositionBuilderAtEnd(builder, resume);
             };
             auto vector_load = [&](std::size_t reg, bool full) -> LLVMValueRef {
                 auto* low = LLVMBuildLoad2(builder, i64, slot(38 + 2 * reg), "vector_low");
@@ -818,6 +849,7 @@ public:
                     value = inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? LLVMBuildTrunc(builder, result, i8, "byte") :
                             inst.GetOpcode() == IR::Opcode::A64ReadMemory16 ? LLVMBuildTrunc(builder, result, i16, "half") :
                             inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? LLVMBuildTrunc(builder, result, i32, "word") : result;
+                    check_abort(inst);
                     break;
                 }
                 case IR::Opcode::A64ReadMemory128: {
@@ -830,6 +862,7 @@ public:
                     };
                     LLVMBuildCall2(builder, callback_type, callback, args, 3, "");
                     value = LLVMBuildLoad2(builder, i128, vector_read_slot, "read_vector");
+                    check_abort(inst);
                     break;
                 }
                 case IR::Opcode::ZeroExtendByteToWord:
@@ -1951,6 +1984,7 @@ public:
                     } else {
                         call_write();
                     }
+                    check_abort(inst);
                     break;
                 }
                 case IR::Opcode::A64WriteMemory128: {
@@ -1966,6 +2000,7 @@ public:
                             LLVMConstInt(i128, 64, 0), "write_high_shift"), i64, "write_high"),
                     };
                     LLVMBuildCall2(builder, callback_type, callback, args, 4, "");
+                    check_abort(inst);
                     break;
                 }
                 case IR::Opcode::Add64: {
@@ -2311,7 +2346,7 @@ public:
     LLVMIntegerLoop& operator=(const LLVMIntegerLoop&) = delete;
 
     void Run(ProbeState* state) const {
-        if (!has_fp_arithmetic) {
+        if (!has_fp_arithmetic && !has_callback_memory) {
             entry(state);
             return;
         }
@@ -2341,6 +2376,7 @@ public:
 
 private:
     bool has_fp_arithmetic{};
+    bool has_callback_memory{};
     LLVMCompileSession* shared_session{};
     LLVMOrcLLJITRef jit{};
     LLVMOrcThreadSafeContextRef context{};

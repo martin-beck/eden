@@ -68,6 +68,11 @@ public:
      */
     void ClearHalt(HaltReason hr = HaltReason::UserDefined1);
 
+#if defined(ARCHITECTURE_x86_64)
+    /// Inspect a pending halt without consuming it (used by prepared memory entries).
+    bool HasHaltReason(HaltReason hr);
+#endif
+
     /// Read Stack Pointer
     std::uint64_t GetSP() const;
     /// Modify Stack Pointer
