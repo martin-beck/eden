@@ -50,6 +50,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::OpenGLFenceWait, std::chrono::nanoseconds{250});
     profile::Record(profile::Metric::OpenGLBuffers, std::chrono::nanoseconds{375});
     profile::Record(profile::Metric::OpenGLPipelineBuildWait, std::chrono::nanoseconds{425});
+    profile::Record(profile::Metric::OpenGLComposite, std::chrono::nanoseconds{525});
+    profile::Record(profile::Metric::OpenGLScreenBlit, std::chrono::nanoseconds{575});
+    profile::Record(profile::Metric::OpenGLFrameEnd, std::chrono::nanoseconds{600});
+    profile::Record(profile::Metric::OpenGLSwapBuffers, std::chrono::nanoseconds{625});
+    profile::Record(profile::Metric::OpenGLBufferFinish, std::chrono::nanoseconds{725});
+    profile::Record(profile::Metric::OpenGLTextureFinish, std::chrono::nanoseconds{825});
     const auto session = profile::NewJitSession();
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
@@ -87,6 +93,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"opengl_fence_wait\":{\"count\":1,\"total_ns\":250}") != std::string::npos);
     REQUIRE(report.find("\"opengl_buffers\":{\"count\":1,\"total_ns\":375}") != std::string::npos);
     REQUIRE(report.find("\"opengl_pipeline_build_wait\":{\"count\":1,\"total_ns\":425}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_composite\":{\"count\":1,\"total_ns\":525}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_screen_blit\":{\"count\":1,\"total_ns\":575}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_frame_end\":{\"count\":1,\"total_ns\":600}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_swap_buffers\":{\"count\":1,\"total_ns\":625}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_buffer_finish\":{\"count\":1,\"total_ns\":725}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_texture_finish\":{\"count\":1,\"total_ns\":825}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
     REQUIRE(report.find("\"selected_boundaries\":{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"resolved\"") != std::string::npos);
@@ -100,7 +112,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     std::filesystem::remove(candidates);
 }
 
-TEST_CASE("Performance profile reports deferred candidate failure", "[common][.profile-error]") {
+TEST_CASE("Performance profile reports deferred candidate failure", "[.profile-error]") {
     namespace profile = Common::PerformanceProfile;
     const auto path = std::filesystem::temp_directory_path() /
         ("eden-profile-error-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");

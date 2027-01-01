@@ -13,6 +13,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/performance_profile.h"
 
 #include "video_core/capture.h"
 #include "video_core/present.h"
@@ -139,19 +140,33 @@ void RendererOpenGL::Composite(std::span<const Tegra::FramebufferConfig> framebu
     if (framebuffers.empty()) {
         return;
     }
+    Common::PerformanceProfile::ScopedTimer composite_timer{
+        Common::PerformanceProfile::Metric::OpenGLComposite};
 
     RenderAppletCaptureLayer(framebuffers);
     RenderScreenshot(framebuffers);
 
     state_tracker.BindFramebuffer(0);
-    blit_screen->DrawScreen(framebuffers, emu_window.GetFramebufferLayout(), false);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLScreenBlit};
+        blit_screen->DrawScreen(framebuffers, emu_window.GetFramebufferLayout(), false);
+    }
 
     ++m_current_frame;
 
-    gpu.RendererFrameEndNotify();
-    rasterizer.TickFrame();
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLFrameEnd};
+        gpu.RendererFrameEndNotify();
+        rasterizer.TickFrame();
+    }
 
-    context->SwapBuffers();
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLSwapBuffers};
+        context->SwapBuffers();
+    }
     render_window.OnFrameDisplayed();
 }
 

@@ -32,7 +32,9 @@ constexpr std::array names{
     "opengl_descriptor_sync", "opengl_resolve_views", "opengl_render_targets",
     "opengl_buffers", "opengl_program_bind", "opengl_resource_bind",
     "opengl_stage_setup", "opengl_buffer_update", "opengl_geometry_bind",
-    "opengl_pipeline_build_wait",
+    "opengl_pipeline_build_wait", "opengl_composite", "opengl_screen_blit",
+    "opengl_frame_end", "opengl_swap_buffers", "opengl_buffer_finish",
+    "opengl_texture_finish",
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
 
