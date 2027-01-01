@@ -18,6 +18,7 @@ add_executable(tests
     common/undefined_fix.cpp
     common/unique_function.cpp
     core/amiibo_crypto.cpp
+    core/arm_simd_round_narrow.cpp
     core/core_timing.cpp
     core/file_sys/nca_metadata.cpp
     core/file_sys/program_metadata.cpp
@@ -32,7 +33,7 @@ add_executable(tests
 
 create_target_directory_groups(tests)
 
-target_link_libraries(tests PRIVATE common core input_common shader_recompiler video_core)
+target_link_libraries(tests PRIVATE common core dynarmic::dynarmic input_common shader_recompiler video_core)
 target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
     Threads::Threads OpenSSL::SSL OpenSSL::Crypto)
 

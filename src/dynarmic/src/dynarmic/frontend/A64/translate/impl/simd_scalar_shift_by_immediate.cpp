@@ -6,10 +6,9 @@
  * SPDX-License-Identifier: 0BSD
  */
 
-#include "dynarmic/mcl/bit.hpp"
-
 #include "dynarmic/common/fp/rounding_mode.h"
 #include "dynarmic/frontend/A64/translate/impl/impl.h"
+#include "dynarmic/mcl/bit.hpp"
 
 namespace Dynarmic::A64 {
 namespace {
@@ -17,6 +16,11 @@ enum class Narrowing {
     Truncation,
     SaturateToUnsigned,
     SaturateToSigned,
+};
+
+enum class ScalarNarrowRounding {
+    None,
+    Round,
 };
 
 enum class SaturatingShiftLeftType {
@@ -166,7 +170,7 @@ bool ShiftAndInsert(TranslatorVisitor& v, Imm<4> immh, Imm<3> immb, Vec Vn, Vec 
     return true;
 }
 
-bool ShiftRightNarrowing(TranslatorVisitor& v, Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd, Narrowing narrowing, SignednessSSSBI SignednessSSSBI) {
+bool ShiftRightNarrowing(TranslatorVisitor& v, Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd, ScalarNarrowRounding rounding, Narrowing narrowing, SignednessSSSBI signedness) {
     if (immh == 0b0000) {
         return v.ReservedValue();
     }
@@ -182,23 +186,31 @@ bool ShiftRightNarrowing(TranslatorVisitor& v, Imm<4> immh, Imm<3> immb, Vec Vn,
     const IR::U128 operand = v.ir.ZeroExtendToQuad(v.ir.VectorGetElement(source_esize, v.V(128, Vn), 0));
 
     IR::U128 wide_result = [&] {
-        if (SignednessSSSBI == SignednessSSSBI::Signed) {
+        if (signedness == SignednessSSSBI::Signed) {
             return v.ir.VectorArithmeticShiftRight(source_esize, operand, shift_amount);
         }
         return v.ir.VectorLogicalShiftRight(source_esize, operand, shift_amount);
     }();
+
+    if (rounding == ScalarNarrowRounding::Round) {
+        const u64 round_value = 1ULL << (shift_amount - 1);
+        const IR::U128 round_const = v.ir.VectorBroadcast(source_esize, v.I(source_esize, round_value));
+        const IR::U128 round_correction = v.ir.VectorEqual(
+            source_esize, v.ir.VectorAnd(operand, round_const), round_const);
+        wide_result = v.ir.VectorSub(source_esize, wide_result, round_correction);
+    }
 
     const IR::U128 result = [&] {
         switch (narrowing) {
         case Narrowing::Truncation:
             return v.ir.VectorNarrow(source_esize, wide_result);
         case Narrowing::SaturateToUnsigned:
-            if (SignednessSSSBI == SignednessSSSBI::Signed) {
+            if (signedness == SignednessSSSBI::Signed) {
                 return v.ir.VectorSignedSaturatedNarrowToUnsigned(source_esize, wide_result);
             }
             return v.ir.VectorUnsignedSaturatedNarrow(source_esize, wide_result);
         case Narrowing::SaturateToSigned:
-            ASSERT(SignednessSSSBI == SignednessSSSBI::Signed);
+            ASSERT(signedness == SignednessSSSBI::Signed);
             return v.ir.VectorSignedSaturatedNarrowToSigned(source_esize, wide_result);
         }
         UNREACHABLE();
@@ -292,11 +304,19 @@ bool TranslatorVisitor::SQSHLU_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
 }
 
 bool TranslatorVisitor::SQSHRN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
-    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, Narrowing::SaturateToSigned, SignednessSSSBI::Signed);
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::None, Narrowing::SaturateToSigned, SignednessSSSBI::Signed);
+}
+
+bool TranslatorVisitor::SQRSHRN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::Round, Narrowing::SaturateToSigned, SignednessSSSBI::Signed);
 }
 
 bool TranslatorVisitor::SQSHRUN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
-    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, Narrowing::SaturateToUnsigned, SignednessSSSBI::Signed);
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::None, Narrowing::SaturateToUnsigned, SignednessSSSBI::Signed);
+}
+
+bool TranslatorVisitor::SQRSHRUN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::Round, Narrowing::SaturateToUnsigned, SignednessSSSBI::Signed);
 }
 
 bool TranslatorVisitor::SRSHR_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
@@ -335,7 +355,11 @@ bool TranslatorVisitor::UQSHL_imm_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
 }
 
 bool TranslatorVisitor::UQSHRN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
-    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, Narrowing::SaturateToUnsigned, SignednessSSSBI::Unsigned);
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::None, Narrowing::SaturateToUnsigned, SignednessSSSBI::Unsigned);
+}
+
+bool TranslatorVisitor::UQRSHRN_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
+    return ShiftRightNarrowing(*this, immh, immb, Vn, Vd, ScalarNarrowRounding::Round, Narrowing::SaturateToUnsigned, SignednessSSSBI::Unsigned);
 }
 
 bool TranslatorVisitor::URSHR_1(Imm<4> immh, Imm<3> immb, Vec Vn, Vec Vd) {
