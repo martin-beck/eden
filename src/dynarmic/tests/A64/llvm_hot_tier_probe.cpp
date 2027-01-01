@@ -5002,6 +5002,110 @@ TEST_CASE("A64: prepared DC ZVA write abort and halt match Dynarmic", "[a64][llv
     }
 }
 
+TEST_CASE("A64: LLVM byte and half element broadcasts differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    constexpr std::array<std::uint8_t, 8> edges{0, 1, 0x7f, 0x80, 0xff, 0x55, 0xaa, 0x81};
+    std::mt19937_64 random{0x4e1f07ff};
+    for (const bool q : {true, false}) {
+        std::vector<std::uint32_t> instructions;
+        const std::uint32_t base = q ? 0x4e000400 : 0x0e000400;
+        for (unsigned index = 0; index < 16; ++index) {
+            // dup v[index].(16b|8b), v31.b[index]
+            instructions.push_back(base | ((2 * index + 1) << 16) | (31U << 5) | index);
+        }
+        for (unsigned index = 0; index < 8; ++index) {
+            // dup v[16+index].(8h|4h), v31.h[index]
+            instructions.push_back(base | ((4 * index + 2) << 16) | (31U << 5) | (16 + index));
+        }
+        instructions.push_back(base | (30U << 16) | (29U << 5) | 29U); // dup v29, v29.h[7]
+        instructions.push_back(base | (31U << 16) | (31U << 5) | 31U); // dup v31, v31.b[15]
+        REQUIRE(instructions.size() == 26);
+        instructions.push_back(0xb5000014 | ((0x80000U - 26U) << 5)); // cbnz x20, start
+        auto block = MakeLoop(env, config, std::move(instructions));
+        REQUIRE(block.CycleCount() == 27);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        const auto byte_opcode = q ? IR::Opcode::VectorBroadcastElement8 :
+                                     IR::Opcode::VectorBroadcastElementLower8;
+        const auto half_opcode = q ? IR::Opcode::VectorBroadcastElement16 :
+                                     IR::Opcode::VectorBroadcastElementLower16;
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == byte_opcode;
+        }) == 17);
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == half_opcode;
+        }) == 9);
+        for (const auto [opcode, invalid_index] : {
+                 std::pair{byte_opcode, std::uint8_t{16}}, std::pair{half_opcode, std::uint8_t{8}}}) {
+            auto inst = std::find_if(block.instructions.begin(), block.instructions.end(), [&](const auto& candidate) {
+                return candidate.GetOpcode() == opcode;
+            });
+            REQUIRE(inst != block.instructions.end());
+            const auto original = inst->GetArg(1);
+            inst->SetArg(1, IR::Value{invalid_index});
+            REQUIRE_FALSE(SupportedOperation(*inst));
+            inst->SetArg(1, original);
+            REQUIRE(SupportedOperation(*inst));
+        }
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 320; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+            if (trial < 200) {
+                for (const unsigned reg : {29U, 31U}) {
+                    for (unsigned byte = 0; byte < 16; ++byte) {
+                        const auto datum = trial < 96 ? std::uint8_t(17 + trial + 13 * byte + reg) :
+                                                        edges[(trial + byte + reg) % edges.size()];
+                        auto& lane = state.vector[reg][byte / 8];
+                        const unsigned shift = 8 * (byte % 8);
+                        lane = (lane & ~(std::uint64_t{0xff} << shift)) | (std::uint64_t{datum} << shift);
+                    }
+                }
+            }
+            state.reg[20] = trial % 2;
+            state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+            state.nzcv = random() & 0xf0000000;
+            state.sp = random();
+            state.fpcr = random() & 0x07c00000;
+            state.fpsr = random() & 0x0800009f;
+            const auto initial = state;
+            probe.Run(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("Q=" << q << " trial=" << trial);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            if (!q) {
+                for (unsigned reg = 0; reg < 24; ++reg) REQUIRE(state.vector[reg][1] == 0);
+                REQUIRE(state.vector[29][1] == 0);
+                REQUIRE(state.vector[31][1] == 0);
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM vector integer lane and bitwise differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};

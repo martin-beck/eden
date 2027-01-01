@@ -381,10 +381,18 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                     inst.GetOpcode() == IR::Opcode::VectorSetElement16 ? 8 :
                     inst.GetOpcode() == IR::Opcode::VectorGetElement32 ||
                     inst.GetOpcode() == IR::Opcode::VectorSetElement32 ? 4 : 2);
+    case IR::Opcode::VectorBroadcastElementLower8:
+    case IR::Opcode::VectorBroadcastElementLower16:
+    case IR::Opcode::VectorBroadcastElement8:
+    case IR::Opcode::VectorBroadcastElement16:
     case IR::Opcode::VectorBroadcastElement32:
     case IR::Opcode::VectorBroadcastElement64:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <
-            (inst.GetOpcode() == IR::Opcode::VectorBroadcastElement32 ? 4 : 2);
+            (inst.GetOpcode() == IR::Opcode::VectorBroadcastElementLower8 ||
+             inst.GetOpcode() == IR::Opcode::VectorBroadcastElement8 ? 16 :
+             inst.GetOpcode() == IR::Opcode::VectorBroadcastElementLower16 ||
+             inst.GetOpcode() == IR::Opcode::VectorBroadcastElement16 ? 8 :
+             inst.GetOpcode() == IR::Opcode::VectorBroadcastElement32 ? 4 : 2);
     case IR::Opcode::VectorLogicalShiftRight32:
     case IR::Opcode::VectorLogicalShiftLeft32:
     case IR::Opcode::VectorLogicalShiftRight16:
@@ -1677,6 +1685,27 @@ public:
                         result = LLVMBuildInsertElement(builder, result, scalar, LLVMConstInt(i32, index, 0), "broadcast_lane");
                     }
                     value = LLVMBuildBitCast(builder, result, i128, "broadcast_vector");
+                    break;
+                }
+                case IR::Opcode::VectorBroadcastElementLower8:
+                case IR::Opcode::VectorBroadcastElementLower16:
+                case IR::Opcode::VectorBroadcastElement8:
+                case IR::Opcode::VectorBroadcastElement16: {
+                    const bool byte = inst.GetOpcode() == IR::Opcode::VectorBroadcastElementLower8 ||
+                                      inst.GetOpcode() == IR::Opcode::VectorBroadcastElement8;
+                    const bool lower = inst.GetOpcode() == IR::Opcode::VectorBroadcastElementLower8 ||
+                                       inst.GetOpcode() == IR::Opcode::VectorBroadcastElementLower16;
+                    auto* lane_type = byte ? i8 : i16;
+                    auto* lanes = LLVMVectorType(lane_type, byte ? 16 : 8);
+                    auto* source = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "broadcast_source_lanes");
+                    auto* element = LLVMBuildExtractElement(builder, source,
+                        LLVMConstInt(i32, inst.GetArg(1).GetImmediateAsU64(), 0), "broadcast_selected_lane");
+                    auto* result = LLVMConstNull(lanes);
+                    for (unsigned index = 0; index < (lower ? (byte ? 8U : 4U) : (byte ? 16U : 8U)); ++index) {
+                        result = LLVMBuildInsertElement(builder, result, element,
+                            LLVMConstInt(i32, index, 0), "broadcast_element_lane");
+                    }
+                    value = LLVMBuildBitCast(builder, result, i128, "broadcast_element_vector");
                     break;
                 }
                 case IR::Opcode::VectorBroadcast64:
