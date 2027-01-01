@@ -202,21 +202,36 @@ for ($i = 1; $i -le $Runs; ++$i) {
             'pace-cpu' = 10; 'pace-code' = 16; 'pace-mem' = 4; 'pace-thread' = 5
             'pace-timer' = 7; 'pace-fs' = 4; 'pace-gpu' = 6
         }
-        $paceCases = @($cases | Where-Object { $_.suite -like 'pace-*' })
+        $untimedPaceCases = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        @(
+            'pace-cpu: a thread starts on each of the three cores'
+            'pace-thread: a thread starts on each of the three cores'
+            'pace-fs: the memory card opens as a file system'
+            'pace-gpu: graphics device opens with a 1024 by 1024 target'
+            'pace-gpu: the flat shaders load'
+        ) | ForEach-Object { [void]$untimedPaceCases.Add($_) }
+        $seenPaceCases = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $paceCases = @($cases | Where-Object { $_.suite -clike 'pace-*' })
         $paceValid = $paceCases.Count -eq 52
         foreach ($suite in $expectedPaceSuites.Keys) {
-            $paceValid = $paceValid -and @($paceCases | Where-Object suite -eq $suite).Count -eq $expectedPaceSuites[$suite]
+            $paceValid = $paceValid -and @($paceCases | Where-Object { $_.suite -ceq $suite }).Count -eq $expectedPaceSuites[$suite]
         }
         foreach ($case in $paceCases) {
             $key = "$($case.suite): $($case.name)"
-            if ($case.result -ne 'pass' -or $null -eq $case.PSObject.Properties['us'] -or
-                $null -eq $case.us -or $case.us -isnot [ValueType] -or $case.us -le 0 -or
-                $timings.Contains($key)) {
+            $rawTime = $case.PSObject.Properties['us']
+            if ($case.result -cne 'pass' -or -not $seenPaceCases.Add($key)) {
+                $paceValid = $false
+            } elseif ($untimedPaceCases.Contains($key)) {
+                if ($null -ne $rawTime) { $paceValid = $false }
+            } elseif ($null -eq $rawTime -or
+                    ($rawTime.Value -isnot [int] -and $rawTime.Value -isnot [long]) -or
+                    $rawTime.Value -le 0) {
                 $paceValid = $false
             } else {
-                $timings[$key] = $case.us
+                $timings[$key] = $rawTime.Value
             }
         }
+        $paceValid = $paceValid -and $timings.Count -eq 47
     }
     $renderMean = "level 3, 120 frames, the render thread's part, the graphics unit's in it: the mean"
     $hashesUnchanged = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -eq $manifest.executable_sha256 -and
@@ -258,8 +273,10 @@ for ($i = 1; $i -le $Runs; ++$i) {
         frames = $frames
         judged = $judged
         pace_case_count = $paceCases.Count
+        pace_timed_count = if ($Workload -eq 'Pace') { $timings.Count } else { 0 }
         pace_cases = @($paceCases | ForEach-Object {
-            [ordered]@{ suite = $_.suite; name = $_.name; raw_us = $_.us; detail = $_.detail; result = $_.result }
+            $rawTime = $_.PSObject.Properties['us']
+            [ordered]@{ suite = $_.suite; name = $_.name; raw_us = if ($rawTime) { $rawTime.Value } else { $null }; detail = $_.detail; result = $_.result }
         })
         failures = $failures
         timings_us = if ($Workload -eq 'Game') { $timings } else { [ordered]@{} }
@@ -284,7 +301,7 @@ for ($i = 1; $i -le $Runs; ++$i) {
         Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; render mean {4} us" -f
             $i, $summary.passed, $summary.failed, $summary.skipped, $timings[$renderMean])
     } else {
-        Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; 52 pace cases timed" -f
+        Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; 47 of 52 pace cases timed" -f
             $i, $summary.passed, $summary.failed, $summary.skipped)
     }
 }
