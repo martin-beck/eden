@@ -27,6 +27,12 @@ constexpr std::array names{
     "memory_fallback", "code_fetch", "kernel_svc", "hle_ipc", "shader_translate",
     "shader_spirv", "shader_module_driver", "pipeline_driver", "queue_submit", "gpu_wait",
     "vulkan_worker_execute",
+    "opengl_prepare_draw", "opengl_pipeline_lookup", "opengl_pipeline_configure",
+    "opengl_sync_state", "opengl_draw_call", "opengl_fence_wait",
+    "opengl_descriptor_sync", "opengl_resolve_views", "opengl_render_targets",
+    "opengl_buffers", "opengl_program_bind", "opengl_resource_bind",
+    "opengl_stage_setup", "opengl_buffer_update", "opengl_geometry_bind",
+    "opengl_pipeline_build_wait",
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
 
