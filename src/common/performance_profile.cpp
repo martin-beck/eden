@@ -5,14 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <map>
 #include <mutex>
+#include <sstream>
+#include <unordered_set>
 #include <vector>
 
 namespace Common::PerformanceProfile {
@@ -46,8 +50,94 @@ struct State {
     std::array<Totals, names.size()> totals;
     std::mutex mutex;
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::unique_ptr<Block>> blocks;
+    std::map<std::uint64_t, std::unique_ptr<HotTransitionCounters>> transition_sessions;
+    std::unordered_set<std::uint64_t> selected_descriptors;
+    std::uint64_t candidate_load_base = 0;
+    std::uint64_t runtime_load_base = 0;
+    std::string candidate_profile_sha256;
+    std::string pending_candidate_path;
+    std::string candidate_status;
+    std::uint32_t nro_loads = 0;
     std::filesystem::path output_path;
 };
+
+struct CandidateSelection {
+    std::unordered_set<std::uint64_t> descriptors;
+    std::uint64_t original_base = 0;
+    std::uint64_t runtime_base = 0;
+    std::string profile_sha256;
+};
+
+std::uint64_t ParseHex(const std::string& text) {
+    if (text.size() < 3 || text.substr(0, 2) != "0x") throw std::invalid_argument{"Expected hex address"};
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data() + 2, text.data() + text.size(), value, 16);
+    if (error != std::errc{} || end != text.data() + text.size()) throw std::invalid_argument{"Invalid hex address"};
+    return value;
+}
+
+std::uint64_t ParseDecimal(const std::string& text) {
+    std::uint64_t value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, 10);
+    if (text.empty() || error != std::errc{} || end != text.data() + text.size()) {
+        throw std::invalid_argument{"Invalid decimal value"};
+    }
+    return value;
+}
+
+bool ReadCandidates(const std::string& path, std::uint64_t runtime_base, CandidateSelection& selection) try {
+    std::ifstream input{std::filesystem::u8path(path)};
+    if (!input) return false;
+    std::string header;
+    if (!std::getline(input, header)) return false;
+    std::istringstream fields{header};
+    std::string magic, version, original_text, work_text, offset_text, size_text, hash, extra;
+    std::size_t count = 0;
+    if (!(fields >> magic >> version >> original_text >> work_text >> offset_text >> size_text >> count >> hash) ||
+        fields >> extra || magic != "EDEN_A64_IR_CANDIDATES" || version != "3" ||
+        count == 0 || count > 4096 || hash.size() != 64 ||
+        !std::ranges::all_of(hash, [](unsigned char ch) { return (ch >= '0' && ch <= '9') ||
+                                                            (ch >= 'a' && ch <= 'f'); })) return false;
+    const auto original_base = ParseHex(original_text);
+    const auto work = ParseDecimal(work_text), text_offset = ParseDecimal(offset_text);
+    const auto text_size = ParseDecimal(size_text);
+    constexpr std::uint64_t pc_mask = (std::uint64_t{1} << 56) - 1;
+    constexpr std::uint64_t fpcr_flags = std::uint64_t{0x07c80000} << 37;
+    if (original_base > pc_mask || runtime_base > pc_mask || (original_base & 3) != 0 ||
+        (runtime_base & 3) != 0 ||
+        work == 0 || text_size == 0 ||
+        text_offset > pc_mask || text_size > pc_mask - text_offset) return false;
+    std::unordered_set<std::uint64_t> selected;
+    std::uint64_t selected_work = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string line, pc_text, descriptor_text, executions_text, word;
+        std::size_t cycles = 0;
+        if (!std::getline(input, line)) return false;
+        std::istringstream candidate{line};
+        if (!(candidate >> pc_text >> descriptor_text >> cycles >> executions_text) ||
+            cycles == 0 || cycles > 1024) return false;
+        const auto pc = ParseHex(pc_text), descriptor = ParseHex(descriptor_text);
+        const auto executions = ParseDecimal(executions_text);
+        if (executions == 0 || pc > pc_mask || (pc & 3) != 0 || pc < original_base ||
+            (descriptor & pc_mask) != pc || (descriptor & ~(pc_mask | fpcr_flags)) != 0 ||
+            pc - original_base < text_offset || pc - original_base - text_offset > text_size ||
+            cycles > (text_size - (pc - original_base - text_offset)) / 4 ||
+            pc - original_base > pc_mask - runtime_base || executions > (work - selected_work) / cycles) return false;
+        selected_work += executions * cycles;
+        for (std::size_t j = 0; j < cycles; ++j) {
+            if (!(candidate >> word)) return false;
+            if (ParseHex(word) > std::numeric_limits<std::uint32_t>::max()) return false;
+        }
+        if (candidate >> extra || !selected.insert((descriptor & ~pc_mask) |
+            (runtime_base + pc - original_base)).second) return false;
+    }
+    std::string trailing;
+    while (std::getline(input, trailing)) if (!trailing.empty()) return false;
+    selection = {std::move(selected), original_base, runtime_base, std::move(hash)};
+    return true;
+} catch (...) {
+    return false;
+}
 
 State& GetState() {
     static State state;
@@ -64,8 +154,9 @@ void WriteAtExit() {
 
 } // namespace
 
-bool Start(const std::string& output_path) noexcept try {
-    if (output_path.empty()) {
+bool Start(const std::string& output_path, const std::string& candidate_path,
+           std::optional<std::uint64_t> runtime_load_base) noexcept try {
+    if (output_path.empty() || (candidate_path.empty() && runtime_load_base)) {
         return false;
     }
     auto& state = GetState();
@@ -73,6 +164,9 @@ bool Start(const std::string& output_path) noexcept try {
     if (state.started) {
         return false;
     }
+    CandidateSelection selection;
+    if (!candidate_path.empty() && runtime_load_base &&
+        !ReadCandidates(candidate_path, *runtime_load_base, selection)) return false;
     const auto path = std::filesystem::u8path(output_path);
     std::ofstream probe{path, std::ios::trunc};
     if (!probe) {
@@ -83,8 +177,46 @@ bool Start(const std::string& output_path) noexcept try {
     if (!registered) {
         return false;
     }
+    state.selected_descriptors = std::move(selection.descriptors);
+    state.candidate_load_base = selection.original_base;
+    state.runtime_load_base = selection.runtime_base;
+    state.candidate_profile_sha256 = std::move(selection.profile_sha256);
+    state.pending_candidate_path = runtime_load_base ? "" : candidate_path;
+    state.candidate_status = candidate_path.empty() ? "" : (runtime_load_base ? "resolved" : "pending");
     state.started = true;
     state.enabled.store(true, std::memory_order_release);
+    return true;
+} catch (...) {
+    return false;
+}
+
+bool SetCandidateLoadBase(std::uint64_t runtime_load_base) noexcept try {
+    if (!Enabled()) return true;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    if (state.candidate_status.empty()) return true;
+    if (++state.nro_loads != 1) {
+        state.candidate_status = "multiple_nro_loads";
+        return false;
+    }
+    if (state.pending_candidate_path.empty()) {
+        if (state.runtime_load_base != runtime_load_base) {
+            state.candidate_status = "base_mismatch";
+            return false;
+        }
+        return true;
+    }
+    CandidateSelection selection;
+    if (!ReadCandidates(state.pending_candidate_path, runtime_load_base, selection)) {
+        state.candidate_status = "invalid_manifest";
+        return false;
+    }
+    state.selected_descriptors = std::move(selection.descriptors);
+    state.candidate_load_base = selection.original_base;
+    state.runtime_load_base = selection.runtime_base;
+    state.candidate_profile_sha256 = std::move(selection.profile_sha256);
+    state.pending_candidate_path.clear();
+    state.candidate_status = "resolved";
     return true;
 } catch (...) {
     return false;
@@ -122,6 +254,27 @@ std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
     return &block->executions;
 } catch (...) {
     return nullptr;
+}
+
+HotTransitionProbe TransitionProbe(std::uint64_t session, std::uint64_t descriptor) noexcept try {
+    if (!Enabled()) return {};
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    if (state.candidate_status != "resolved") return {};
+    auto& counters = state.transition_sessions[session];
+    if (!counters) counters = std::make_unique<HotTransitionCounters>();
+    return {counters.get(), state.selected_descriptors.contains(descriptor)};
+} catch (...) {
+    return {};
+}
+
+void ResetTransitionHistory(std::uint64_t session) noexcept {
+    if (!Enabled()) return;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    if (auto it = state.transition_sessions.find(session); it != state.transition_sessions.end()) {
+        it->second->previous_class = 2;
+    }
 }
 
 void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std::uint64_t guest_pc,
@@ -185,7 +338,31 @@ void WriteReport() {
                            block->compilations, block->compile_ns, block->guest_cycles,
                            block->ir_ops, block->host_bytes);
     }
-    out << "]}\n";
+    out << "]";
+    if (!state.candidate_status.empty()) {
+        out << std::format(",\"selected_boundaries\":{{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"{}\"",
+                           state.candidate_status);
+        if (state.candidate_status == "resolved") {
+            HotTransitionCounters totals{};
+            std::unordered_set<std::uint64_t> observed;
+            for (const auto& [session, counters] : state.transition_sessions) {
+                totals.selected_entries += counters->selected_entries;
+                totals.other_entries += counters->other_entries;
+                totals.selected_to_other += counters->selected_to_other;
+                totals.other_to_selected += counters->other_to_selected;
+            }
+            for (const auto& [key, block] : state.blocks) {
+                if (block->executions && state.selected_descriptors.contains(key.second)) observed.insert(key.second);
+            }
+            out << std::format(",\"candidate_profile_sha256\":\"{}\",\"candidate_load_base\":\"{:#x}\",\"runtime_load_base\":\"{:#x}\",\"selected_descriptors\":{},\"observed_selected_descriptors\":{},\"selected_entries\":{},\"other_entries\":{},\"selected_to_other\":{},\"other_to_selected\":{},\"jit_sessions\":{}",
+                               state.candidate_profile_sha256, state.candidate_load_base,
+                               state.runtime_load_base, state.selected_descriptors.size(), observed.size(),
+                               totals.selected_entries, totals.other_entries, totals.selected_to_other,
+                               totals.other_to_selected, state.transition_sessions.size());
+        }
+        out << '}';
+    }
+    out << "}\n";
     if (!out) {
         std::fprintf(stderr, "Could not finish performance profile\n");
     }

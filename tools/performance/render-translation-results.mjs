@@ -83,6 +83,7 @@ const difference = (total, part) => BigInt(total) - BigInt(part);
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const validation = data.validation;
+const boundary = data.dynarmic_boundary_proxy;
 if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     validation.profile_sha256 !== data.profile_sha256 ||
     validation.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
@@ -94,6 +95,17 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     BigInt(data.selected_guest_work) > BigInt(data.profiled_guest_work) ||
     data.production_routing !== false || data.actual_precompiled_to_jit_transitions !== null ||
     data.evidence !== 'dynarmic/HotTier.md') throw new Error('Invalid or unsupported translation status');
+if (!boundary || boundary.status !== 'resolved' || boundary.selected_descriptors !== data.candidate_blocks ||
+    boundary.observed_selected_descriptors !== data.candidate_blocks ||
+    !/^[0-9a-f]{64}$/.test(boundary.profile_sha256) ||
+    !/^0x[0-9a-f]+$/.test(boundary.runtime_load_base) ||
+    boundary.source !== '../../benchmarks/hot-boundary-auto-20270101/cpu-profile.json' ||
+    BigInt(boundary.selected_entries) <= 0n || BigInt(boundary.other_entries) <= 0n ||
+    BigInt(boundary.selected_to_other) > BigInt(boundary.other_entries) ||
+    BigInt(boundary.other_to_selected) > BigInt(boundary.selected_entries) ||
+    boundary.amberlith_failed !== 0 || boundary.amberlith_passed !== 954) {
+    throw new Error('Invalid Dynarmic boundary diagnostic');
+}
 if (refreshed) await writeFile(dataPath, JSON.stringify(data, null, 2) + '\n');
 const families = data.families.map(family => `<tr><th scope="row">${escape(family.name)}</th><td>${family.weighted_share_pct_approx.toFixed(2)}%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>`).join('\n');
 const html = `<!doctype html>
@@ -117,14 +129,16 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Instruction families fully certified</dt><dd>0<small>${data.families.length} broad categories observed in passing blocks; no entire family proven</small></dd></div>
 <div><dt>Recorded block entries in selected blocks</dt><dd>${pct(data.selected_entries, data.profiled_entries)}<small>${integer(data.selected_entries)} / ${integer(data.profiled_entries)} recorded entries</small></dd></div>
 <div><dt>Recorded guest-work proxy covered</dt><dd>${pct(data.selected_guest_work, data.profiled_guest_work)}<small>Entries times nominal guest ticks, not host CPU time</small></dd></div>
+<div><dt>Dynarmic selected-to-other boundaries</dt><dd>${integer(boundary.selected_to_other)}<small>${integer(boundary.other_to_selected)} in the other direction; within Jit::Run segments</small></dd></div>
 <div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>No production routing or recorded edge trace</small></dd></div>
 </dl></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
-<section><h2>Runtime boundary</h2><p class="notice">The remaining ${integer(difference(data.profiled_entries, data.selected_entries))} recorded entries (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}) lie outside the selected blocks. This is potential fallback volume under the recorded profile, <strong>not</strong> a count of transitions. Per-edge traces and an integrated precompiled dispatcher are needed to measure actual LLVM-to-JIT crossings.</p>
+<section><h2>Runtime boundary</h2><p class="notice">The original profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate, reviewed Amberlith run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected Dynarmic descriptor boundaries, with ${pct(boundary.selected_entries, BigInt(boundary.selected_entries) + BigInt(boundary.other_entries))} of block entries in the selected set. These are <strong>not</strong> actual LLVM-to-JIT transitions or a speed comparison; integrated routing is still absent.</p>
 <p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p></section>
 <section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
+<p>Reviewed boundary diagnostic: <a href="${escape(boundary.source)}">local profile JSON</a>, SHA-256 <code>${escape(boundary.profile_sha256)}</code>, runtime load base <code>${escape(boundary.runtime_load_base)}</code>. ${integer(boundary.observed_selected_descriptors)} / ${integer(boundary.selected_descriptors)} selected descriptors observed; Amberlith ${boundary.amberlith_passed} passed, ${boundary.amberlith_failed} failed, ${boundary.amberlith_skipped} skipped.</p>
 <p>See <a href="${escape(data.evidence)}">HotTier evidence and limitations</a>, <a href="a64-to-x86-translation-results.json">structured status</a>, and <a href="performance-result.html">performance experiments</a>. With the matching local benchmark inputs, run <code>node tools/performance/render-translation-results.mjs --refresh-profile</code>; then run it without arguments to render, and <code>--check</code> to verify. Review new correctness and routing evidence before updating these statuses.</p></section></main></body></html>
 `;
 if (process.argv.includes('--check')) {

@@ -119,6 +119,22 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         code.inc(code.qword[rax]);
         code.pop(rax);
     }
+    if (const auto probe = ::Common::PerformanceProfile::TransitionProbe(profile_session,
+            block.Location().Value()); probe.counters) {
+        using Counters = ::Common::PerformanceProfile::HotTransitionCounters;
+        Xbyak::Label no_crossing;
+        code.push(rax);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(probe.counters));
+        code.inc(code.qword[rax + (probe.selected ? offsetof(Counters, selected_entries) :
+                                                   offsetof(Counters, other_entries))]);
+        code.cmp(code.qword[rax + offsetof(Counters, previous_class)], probe.selected ? 0 : 1);
+        code.jne(no_crossing);
+        code.inc(code.qword[rax + (probe.selected ? offsetof(Counters, other_to_selected) :
+                                                   offsetof(Counters, selected_to_other))]);
+        code.L(no_crossing);
+        code.mov(code.qword[rax + offsetof(Counters, previous_class)], probe.selected ? 1 : 0);
+        code.pop(rax);
+    }
     code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 

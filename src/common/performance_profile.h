@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace Common::PerformanceProfile {
@@ -32,7 +33,22 @@ enum class Metric {
     Count,
 };
 
-bool Start(const std::string& output_path) noexcept;
+struct HotTransitionCounters {
+    std::uint64_t previous_class = 2; // 0: other, 1: selected, 2: no previous entry
+    std::uint64_t selected_entries = 0;
+    std::uint64_t other_entries = 0;
+    std::uint64_t selected_to_other = 0;
+    std::uint64_t other_to_selected = 0;
+};
+
+struct HotTransitionProbe {
+    HotTransitionCounters* counters = nullptr;
+    bool selected = false;
+};
+
+bool Start(const std::string& output_path, const std::string& candidate_path = {},
+           std::optional<std::uint64_t> runtime_load_base = std::nullopt) noexcept;
+bool SetCandidateLoadBase(std::uint64_t runtime_load_base) noexcept;
 bool Enabled() noexcept;
 void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept;
 std::uint64_t NewJitSession() noexcept;
@@ -41,6 +57,8 @@ void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std
                             std::size_t ir_ops, std::size_t host_bytes) noexcept;
 std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
                             std::uint64_t guest_pc) noexcept;
+HotTransitionProbe TransitionProbe(std::uint64_t session, std::uint64_t descriptor) noexcept;
+void ResetTransitionHistory(std::uint64_t session) noexcept;
 // Only call after emulation worker threads have stopped. Normal exits call this automatically.
 void WriteReport();
 

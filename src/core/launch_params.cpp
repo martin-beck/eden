@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <regex>
+#include <charconv>
 #include <cctype>
 #include <cstring>
 
@@ -32,6 +33,8 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
         {"debug", no_argument, 0, 'd'},
         {"keep-open", no_argument, 0, 'k'},
         {"profile-output", required_argument, 0, 'P'},
+        {"profile-hot-candidates", required_argument, 0, 'H'},
+        {"profile-hot-base", required_argument, 0, 'B'},
         {"config", required_argument, 0, 'c'},
         {"fullscreen", no_argument, 0, 'f'},
         {"help", no_argument, 0, 'h'},
@@ -49,7 +52,7 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
     };
 
     while (optind < argc) {
-        if (int arg = getopt_long(argc, argv, "dkc:fhg:m:p:u:vinsxP:", long_options, &option_index); arg != -1) {
+        if (int arg = getopt_long(argc, argv, "dkc:fhg:m:p:u:vinsxP:H:B:", long_options, &option_index); arg != -1) {
             switch (char(arg)) {
             case 'd':
                 p.override_gdb_port = uint16_t(atoi(optarg));
@@ -60,6 +63,21 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
             case 'P':
                 p.profile_output = optarg;
                 break;
+            case 'H':
+                p.profile_hot_candidates = optarg;
+                break;
+            case 'B': {
+                const std::string_view text{optarg};
+                const auto digits = text.starts_with("0x") ? text.substr(2) : text;
+                u64 base{};
+                const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), base, 16);
+                if (digits.empty() || error != std::errc{} || end != digits.data() + digits.size()) {
+                    LOG_ERROR(Frontend, "Invalid --profile-hot-base '{}' (expected hexadecimal)", text);
+                } else {
+                    p.profile_hot_base = base;
+                }
+                break;
+            }
             case 'c':
                 p.config_path = optarg;
                 break;
@@ -165,7 +183,8 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
 
 void ApplyLaunchParams(LaunchParams const& lp) noexcept {
     if (!lp.print_help && !lp.print_version && lp.profile_output &&
-        !Common::PerformanceProfile::Start(*lp.profile_output)) {
+        !Common::PerformanceProfile::Start(*lp.profile_output,
+            lp.profile_hot_candidates.value_or(""), lp.profile_hot_base)) {
         LOG_ERROR(Frontend, "Unable to write performance profile to {}", *lp.profile_output);
     }
     // apply the log_filter setting
@@ -206,6 +225,8 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             "-c, --config          Load the specified configuration file\n"
             "-k, --keep-open       Keep the GUI open after a command-line game stops\n"
             "-P, --profile-output  Write opt-in CPU and graphics profile JSON on exit\n"
+            "-H, --profile-hot-candidates  Candidate manifest for opt-in selected-block boundary counts\n"
+            "-B, --profile-hot-base  Override detected hexadecimal NRO load base\n"
             "-f, --fullscreen      Start in fullscreen mode\n"
             "-g, --game            File path of the game to load\n"
             "-h, --help            Display this help and exit\n"

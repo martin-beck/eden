@@ -942,6 +942,22 @@ Amberlith profile measured only 1.66 seconds of JIT compilation across its
 run. This test remains isolated and does not model page attributes, invalidation,
 faults or graphics.
 
+## Reviewed Dynarmic boundary diagnostic
+
+An opt-in Amberlith `quick cpu unban` run resolved its NRO base at `0x8099a000`
+and profiled all 1,000 pinned candidate descriptors. The 954-pass, 0-fail,
+1-skip run recorded 56,177,247,715 selected entries and 702,290,943 other
+entries. Successive Dynarmic block entries within `Jit::Run` segments crossed
+from selected to other 219,662,187 times and back 219,662,187 times. The entry
+totals equal the sum of the profile's block counters; the independent reviewer
+verified all 1,000 rebased descriptors and 8,608 NRO instruction words. The
+local profile is `../../../benchmarks/hot-boundary-auto-20270101/cpu-profile.json`
+(SHA-256 `df42fa4a2fe5a98019456a3d711572744f9302ed0e12cc4fa5710ae60a4836c1`).
+These are descriptor-class boundaries in Dynarmic, **not** precompiled-to-JIT
+transfers. An integrated dispatcher does not yet exist. Instrumentation affects
+timing, so this run is not an execution-speed comparison. The first two manual
+base attempts are rejected because NRO ASLR changed between launches.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline

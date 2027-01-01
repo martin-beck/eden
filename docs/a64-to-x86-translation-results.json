@@ -46,6 +46,22 @@
     }
   ],
   "actual_precompiled_to_jit_transitions": null,
+  "dynarmic_boundary_proxy": {
+    "status": "resolved",
+    "review": "Independent review accepted; Dynarmic-only diagnostic",
+    "profile_sha256": "df42fa4a2fe5a98019456a3d711572744f9302ed0e12cc4fa5710ae60a4836c1",
+    "runtime_load_base": "0x8099a000",
+    "selected_descriptors": 1000,
+    "observed_selected_descriptors": 1000,
+    "selected_entries": "56177247715",
+    "other_entries": "702290943",
+    "selected_to_other": "219662187",
+    "other_to_selected": "219662187",
+    "amberlith_passed": 954,
+    "amberlith_failed": 0,
+    "amberlith_skipped": 1,
+    "source": "../../benchmarks/hot-boundary-auto-20270101/cpu-profile.json"
+  },
   "production_routing": false,
   "evidence": "dynarmic/HotTier.md"
 }
