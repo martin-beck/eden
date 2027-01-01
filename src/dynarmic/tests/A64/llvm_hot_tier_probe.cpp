@@ -8650,6 +8650,88 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             config.precompiled_blocks.reset();
             A64::Jit baseline{config};
 
+            if (std::getenv("EDEN_AMBERLITH_BRIDGE_BENCH")) {
+                struct BenchResult {
+                    std::array<std::uint64_t, 31> regs{};
+                    std::array<std::array<std::uint64_t, 2>, 32> vectors{};
+                    std::uint64_t sp{};
+                    std::uint64_t pc{};
+                    std::uint32_t pstate{};
+                    std::uint32_t fpcr{};
+                    std::uint32_t fpsr{};
+                    std::uint64_t ticks{};
+                    decltype(env.modified_memory) memory;
+                    std::vector<RecordingA64TestEnv::Event> events;
+                    bool operator==(const BenchResult&) const = default;
+                };
+                std::array<std::uint64_t, 31> bench_regs{};
+                for (std::size_t i = 0; i < bench_regs.size(); ++i) bench_regs[i] = 0x1000 + i * 4;
+                const auto bench_memory = env.modified_memory;
+                auto time_one_block = [&](A64::Jit& jit, BenchResult* result = nullptr) {
+                    jit.SetRegisters(bench_regs);
+                    jit.SetSP(0x1080);
+                    jit.SetPC(location->PC());
+                    jit.SetPstate(0);
+                    jit.SetFpcr(0);
+                    jit.SetFpsr(0);
+                    for (std::size_t i = 0; i < 32; ++i) jit.SetVector(i, {0, 0});
+                    env.ticks_left = candidate.cycles;
+                    bridge->entries = 0;
+                    const auto start = std::chrono::steady_clock::now();
+                    const auto reason = jit.Run();
+                    const auto elapsed = std::chrono::steady_clock::now() - start;
+                    REQUIRE(!reason);
+                    REQUIRE(env.ticks_left == 0);
+                    if (&jit == &tier) REQUIRE(bridge->entries == 1);
+                    if (result) {
+                        result->regs = jit.GetRegisters();
+                        for (std::size_t i = 0; i < 32; ++i) result->vectors[i] = jit.GetVector(i);
+                        result->sp = jit.GetSP();
+                        result->pc = jit.GetPC();
+                        result->pstate = jit.GetPstate();
+                        result->fpcr = jit.GetFpcr();
+                        result->fpsr = jit.GetFpsr();
+                        result->ticks = env.ticks_left;
+                        result->memory = env.modified_memory;
+                        result->events = env.events;
+                    }
+                    env.events.clear();
+                    env.reads.clear();
+                    env.writes.clear();
+                    env.modified_memory = bench_memory;
+                    return std::chrono::duration<double, std::nano>(elapsed).count();
+                };
+                // LLVM preparation preceded this timer; Dynarmic's first run compiles here.
+                BenchResult prepared_result;
+                BenchResult dynarmic_result;
+                const double prepared_first_ns = time_one_block(tier, &prepared_result);
+                const double dynarmic_first_ns = time_one_block(baseline, &dynarmic_result);
+                REQUIRE(prepared_result == dynarmic_result);
+                std::array<double, 7> prepared_samples{};
+                std::array<double, 7> dynarmic_samples{};
+                for (std::size_t sample = 0; sample < prepared_samples.size(); ++sample) {
+                    constexpr int repeats = 64;
+                    for (int repeat = 0; repeat < repeats; ++repeat) {
+                        if (sample % 2 == 0) {
+                            prepared_samples[sample] += time_one_block(tier);
+                            dynarmic_samples[sample] += time_one_block(baseline);
+                        } else {
+                            dynarmic_samples[sample] += time_one_block(baseline);
+                            prepared_samples[sample] += time_one_block(tier);
+                        }
+                    }
+                    prepared_samples[sample] /= repeats;
+                    dynarmic_samples[sample] /= repeats;
+                }
+                std::sort(prepared_samples.begin(), prepared_samples.end());
+                std::sort(dynarmic_samples.begin(), dynarmic_samples.end());
+                std::cout << "Amberlith bridge rank=" << rank
+                          << " prepared_first_ns=" << prepared_first_ns
+                          << " dynarmic_first_with_jit_ns=" << dynarmic_first_ns
+                          << " prepared_warm_median_ns=" << prepared_samples[3]
+                          << " dynarmic_warm_median_ns=" << dynarmic_samples[3] << '\n';
+            }
+
             for (int trial = 0; trial < 12; ++trial) {
                 std::array<std::uint64_t, 31> regs{};
                 for (auto& reg : regs) reg = trial % 3 == 0 ? 0x1000 + bridge_random() % 96 : bridge_random();
