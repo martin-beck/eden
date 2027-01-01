@@ -55,6 +55,7 @@ if (ARCHITECTURE_x86_64)
         A64/fp_fused_nan.cpp
         A64/fp_to_fixed_flags.cpp
         A64/hot_tier_benchmark.cpp
+        A64/precompiled_block_dispatch.cpp
         x64_cpu_info.cpp
         native/preserve_xmm.cpp
     )

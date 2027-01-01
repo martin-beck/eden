@@ -42,6 +42,7 @@ public:
     }
 
     std::uint64_t ImageOffset() const { return image_offset; }
+    std::size_t ByteSize() const { return words.size() * sizeof(std::uint32_t); }
 
     // Validate before precompilation at a new load address. A later code write
     // requires invalidation even if this method previously succeeded.
