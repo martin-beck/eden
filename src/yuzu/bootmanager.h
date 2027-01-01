@@ -109,7 +109,7 @@ public:
 
     void focusOutEvent(QFocusEvent* event) override;
 
-    bool InitRenderTarget();
+    bool InitRenderTarget(bool show_error_dialog);
 
     /// Destroy the previous run's child_widget which should also destroy the child_window
     void ReleaseRenderTarget();
@@ -151,7 +151,7 @@ private:
 
     void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
 
-    bool InitializeOpenGL();
+    bool InitializeOpenGL(bool show_error_dialog);
     bool InitializeVulkan();
     void InitializeNull();
     bool LoadOpenGL();
@@ -172,6 +172,7 @@ private:
     QWidget* child_widget = nullptr;
 
     bool first_frame = false;
+    bool show_opengl_error_dialog = true;
     InputCommon::TasInput::TasState last_tas_state;
 
 #if YUZU_USE_QT_MULTIMEDIA

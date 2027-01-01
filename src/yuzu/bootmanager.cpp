@@ -733,8 +733,9 @@ std::unique_ptr<Core::Frontend::GraphicsContext> GRenderWindow::CreateSharedCont
     return std::make_unique<DummyContext>();
 }
 
-bool GRenderWindow::InitRenderTarget() {
+bool GRenderWindow::InitRenderTarget(bool show_error_dialog) {
     ReleaseRenderTarget();
+    show_opengl_error_dialog = show_error_dialog;
 
     {
         // Create a dummy render widget so that Qt
@@ -748,7 +749,7 @@ bool GRenderWindow::InitRenderTarget() {
     case Settings::RendererBackend::OpenGL_GLSL:
     case Settings::RendererBackend::OpenGL_GLASM:
     case Settings::RendererBackend::OpenGL_SPIRV:
-        if (!InitializeOpenGL())
+        if (!InitializeOpenGL(show_error_dialog))
             return false;
         break;
     case Settings::RendererBackend::Vulkan:
@@ -838,11 +839,14 @@ void GRenderWindow::OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal
     setMinimumSize(minimal_size.first, minimal_size.second);
 }
 
-bool GRenderWindow::InitializeOpenGL() {
+bool GRenderWindow::InitializeOpenGL(bool show_error_dialog) {
 #ifdef HAS_OPENGL
     if (!QOpenGLContext::supportsThreadedOpenGL()) {
-        QMessageBox::warning(this, tr("OpenGL not available!"),
-                             tr("OpenGL shared contexts are not supported."));
+        LOG_ERROR(Frontend, "OpenGL shared contexts are not supported");
+        if (show_error_dialog) {
+            QMessageBox::warning(this, tr("OpenGL not available!"),
+                                 tr("OpenGL shared contexts are not supported."));
+        }
         return false;
     }
 
@@ -858,8 +862,11 @@ bool GRenderWindow::InitializeOpenGL() {
 
     return true;
 #else
-    QMessageBox::warning(this, tr("OpenGL not available!"),
-                         tr("Eden has not been compiled with OpenGL support."));
+    LOG_ERROR(Frontend, "Eden has not been compiled with OpenGL support");
+    if (show_error_dialog) {
+        QMessageBox::warning(this, tr("OpenGL not available!"),
+                             tr("Eden has not been compiled with OpenGL support."));
+    }
     return false;
 #endif
 }
@@ -882,9 +889,12 @@ bool GRenderWindow::LoadOpenGL() {
     auto context = CreateSharedContext();
     auto scope = context->Acquire();
     if (!gladLoadGL()) {
-        QtCommon::Frontend::Warning(
-            tr("Error while initializing OpenGL!"),
-            tr("Your GPU may not support OpenGL, or you do not have the latest graphics driver."));
+        LOG_ERROR(Frontend, "Failed to load OpenGL functions");
+        if (show_opengl_error_dialog) {
+            QtCommon::Frontend::Warning(
+                tr("Error while initializing OpenGL!"),
+                tr("Your GPU may not support OpenGL, or you do not have the latest graphics driver."));
+        }
         return false;
     }
     // Display various warnings (but not fatal errors) for missing OpenGL extensions or lack of
@@ -892,27 +902,35 @@ bool GRenderWindow::LoadOpenGL() {
     const QString renderer =
         QString::fromUtf8(reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     if (!GLAD_GL_VERSION_4_6) {
-        QtCommon::Frontend::Warning(
-            tr("Error while initializing OpenGL 4.6!"),
-            tr("Your GPU may not support OpenGL 4.6, or you do not have the "
-            "latest graphics driver.<br><br>GL Renderer:<br>%1")
-                .arg(renderer));
+        LOG_ERROR(Frontend, "OpenGL 4.6 unavailable; renderer: {}", renderer.toStdString());
+        if (show_opengl_error_dialog) {
+            QtCommon::Frontend::Warning(
+                tr("Error while initializing OpenGL 4.6!"),
+                tr("Your GPU may not support OpenGL 4.6, or you do not have the "
+                "latest graphics driver.<br><br>GL Renderer:<br>%1")
+                    .arg(renderer));
+        }
         return false;
     }
     if (QStringList missing_ext = GetUnsupportedGLExtensions(); !missing_ext.empty()) {
-        QtCommon::Frontend::Warning(
-            tr("Error while initializing OpenGL!"),
-            tr("Your GPU may not support one or more required OpenGL extensions. Please ensure you "
-               "have the latest graphics driver.<br><br>GL Renderer:<br>%1<br><br>Unsupported "
-               "extensions:<br>%2")
-                .arg(renderer, missing_ext.join(QStringLiteral("<br>"))));
+        if (show_opengl_error_dialog) {
+            QtCommon::Frontend::Warning(
+                tr("Error while initializing OpenGL!"),
+                tr("Your GPU may not support one or more required OpenGL extensions. Please ensure you "
+                   "have the latest graphics driver.<br><br>GL Renderer:<br>%1<br><br>Unsupported "
+                   "extensions:<br>%2")
+                    .arg(renderer, missing_ext.join(QStringLiteral("<br>"))));
+        }
         // Non fatal
     }
     return true;
 #else
-    QtCommon::Frontend::Warning(
-        tr("Error while initializing OpenGL!"),
-        tr("This build doesn't have OpenGL support."));
+    LOG_ERROR(Frontend, "Eden has not been compiled with OpenGL support");
+    if (show_opengl_error_dialog) {
+        QtCommon::Frontend::Warning(
+            tr("Error while initializing OpenGL!"),
+            tr("This build doesn't have OpenGL support."));
+    }
     return false;
 #endif
 }
