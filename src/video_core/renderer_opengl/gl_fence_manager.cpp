@@ -20,6 +20,8 @@ void GLInnerFence::Queue() {
     }
     ASSERT(sync_object.handle == 0);
     sync_object.Create();
+    // The fence may be the only command queued since the last frame swap.
+    glFlush();
 }
 
 bool GLInnerFence::IsSignaled() const {
