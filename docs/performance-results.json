@@ -34,6 +34,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-f86-filter16-stopped-20270101",
+      "domain": "CPU",
+      "kind": "Excluded workstation diagnostic",
+      "experiment": "Amberlith filtered hybrid linked-dispatch compatibility attempt",
+      "workload": "quick game level=3 frames=120 skip=game; min_words=16; 620 of 10,000 candidates prepared",
+      "candidate": "No completed execution time or game result; CPU timer invalid",
+      "baseline": "No valid matched comparison",
+      "assessment": "Excluded from all compatibility and throughput conclusions. Manually stopped after more than ten minutes of high CPU use without observed further case progress. The log contains 718 early passing cases and ends during reference cases, without DONE or summary. Manifest status failed, exit -1, no valid timer or frame verdicts. A stall or severe slowdown is suspected, but the artifacts do not identify the active case or component and do not prove a deadlock. Raw manifest and log are retained.",
+      "review": "Reviewed independently; failed diagnostic and excluded",
+      "source_sha256": "693ada02dbd2ecad415ce66b49efb40afaede02cdcd6e2bbe5ac2e49461b887d",
+      "source": {
+        "path": "../../benchmarks/hot-tier-f86-filter16/manifest.json",
+        "label": "hot-tier-f86-filter16/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
