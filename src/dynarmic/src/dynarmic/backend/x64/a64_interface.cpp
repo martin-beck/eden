@@ -26,6 +26,9 @@
 #include "dynarmic/backend/x64/a64_jitstate.h"
 #include "dynarmic/backend/x64/block_of_code.h"
 #include "dynarmic/backend/x64/devirtualize.h"
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "dynarmic/backend/x64/hot_tier_liveness.h"
+#endif
 #include "dynarmic/backend/x64/jitstate_info.h"
 #include "dynarmic/common/atomic.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
@@ -136,6 +139,9 @@ public:
     {
         ASSERT(this->conf.page_table_address_space_bits >= 12 && this->conf.page_table_address_space_bits <= 64);
         if (!prepared_blocks.empty()) {
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+            liveness = HotTier::Liveness::AcquireFromEnv();
+#endif
             ::Common::PerformanceProfile::EnableNativeTransitions(emitter.ProfileSession());
         }
         InstallPreparedBlocks();
@@ -334,9 +340,16 @@ private:
     }
 
     CodePtr GetCurrentPrecompiledBlock() {
-        if (const auto it = precompiled.find(jit_state.GetUniqueHash()); it != precompiled.end()) {
+        const auto descriptor = jit_state.GetUniqueHash();
+        if (const auto it = precompiled.find(descriptor); it != precompiled.end()) {
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+            if (liveness) liveness->Dispatch(descriptor, true);
+#endif
             return it->second.entry;
         }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        if (liveness) liveness->Dispatch(descriptor, false);
+#endif
         return GetCurrentBlock();
     }
 
@@ -349,7 +362,11 @@ private:
     }
 
     CodePtr GetCurrentSingleStep() {
-        return GetBlock(A64::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true));
+        const auto descriptor = A64::LocationDescriptor{GetCurrentLocation()}.SetSingleStepping(true);
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        if (liveness && conf.precompiled_blocks) liveness->Dispatch(descriptor.UniqueHash(), false);
+#endif
+        return GetBlock(descriptor);
     }
 
     CodePtr GetBlock(IR::LocationDescriptor descriptor) {
@@ -446,6 +463,9 @@ private:
     std::unordered_map<u64, PrecompiledEntry> precompiled;
     const u64 prepared_load_base;
     std::vector<ValidatedPrecompiledBlock> prepared_blocks;
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    std::shared_ptr<HotTier::Liveness> liveness;
+#endif
     bool is_executing = false;
     bool invalidate_entire_cache = false;
     boost::icl::interval_set<u64> invalid_cache_ranges;

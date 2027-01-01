@@ -1,0 +1,216 @@
+// SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "dynarmic/backend/x64/hot_tier_liveness.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+#ifdef _WIN32
+#include <io.h>
+#include <share.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace Dynarmic::A64::HotTier {
+namespace {
+
+constexpr std::uint64_t pc_mask = (1ULL << 56) - 1;
+
+struct Registry {
+    std::mutex mutex;
+    std::weak_ptr<Liveness> active;
+    std::filesystem::path path;
+};
+
+Registry& GetRegistry() {
+    // Keep setup-time synchronization available through late static teardown.
+    static auto* registry = new Registry;
+    return *registry;
+}
+
+std::uint64_t PC(std::uint64_t descriptor) noexcept {
+    const auto pc = descriptor & pc_mask;
+    return pc & (1ULL << 55) ? pc | ~pc_mask : pc;
+}
+
+std::uint64_t Load(const std::atomic<std::uint64_t>& value) noexcept {
+    return value.load(std::memory_order_relaxed);
+}
+
+std::string Hex(std::uint64_t value) {
+    std::ostringstream result;
+    result << "0x" << std::hex << std::setfill('0') << std::setw(16) << value;
+    return result.str();
+}
+
+#ifdef _WIN32
+bool IsLocalFixedPath(const std::filesystem::path& path) {
+    const auto& text = path.native();
+    if (text.size() < 4 || !((text[0] >= L'A' && text[0] <= L'Z') ||
+                             (text[0] >= L'a' && text[0] <= L'z')) ||
+        text[1] != L':' || (text[2] != L'\\' && text[2] != L'/') ||
+        text.find(L':', 2) != std::wstring::npos) return false;
+    const wchar_t root[] = {text[0], L':', L'\\', L'\0'};
+    if (GetDriveTypeW(root) != DRIVE_FIXED) return false;
+
+    auto prefix = path.root_path();
+    for (const auto& part : path.relative_path()) {
+        prefix /= part;
+        const auto attributes = GetFileAttributesW(prefix.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            return prefix == path && GetLastError() == ERROR_FILE_NOT_FOUND;
+        }
+        if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+    }
+    return true;
+}
+#endif
+
+} // namespace
+
+std::shared_ptr<Liveness> Liveness::AcquireFromEnv() noexcept {
+    const char* text = std::getenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL");
+    if (!text || !*text || std::strlen(text) > 4096) return {};
+    try {
+        const auto path = std::filesystem::path{text}.lexically_normal();
+        if (!path.is_absolute() || path.filename().empty()) return {};
+#ifdef _WIN32
+        if (!IsLocalFixedPath(path)) return {};
+#endif
+        // Setup-time registry only: concurrent cores share one writer per path.
+        auto& registry = GetRegistry();
+        std::lock_guard lock{registry.mutex};
+        if (auto existing = registry.active.lock()) {
+            if (registry.path == path) return existing;
+            return {};
+        }
+        auto reporter = std::shared_ptr<Liveness>(new Liveness(path));
+        if (!reporter->file) return {};
+        registry.path = path;
+        reporter->worker = std::jthread([ptr = reporter.get()](std::stop_token stop) { ptr->Run(stop); });
+        registry.active = reporter;
+        return reporter;
+    } catch (...) {
+        return {};
+    }
+}
+
+Liveness::Liveness(const std::filesystem::path& path) noexcept {
+    session_start_unix_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+#ifdef _WIN32
+    file = _wfsopen(path.c_str(), L"ab", _SH_DENYNO);
+#else
+    file = std::fopen(path.c_str(), "ab");
+#endif
+}
+
+Liveness::~Liveness() {
+    if (worker.joinable()) {
+        std::lock_guard lock{GetRegistry().mutex};
+        worker.request_stop();
+        wake.notify_all();
+        worker.join();
+    }
+    if (file) std::fclose(file);
+}
+
+void Liveness::Dispatch(std::uint64_t descriptor, bool selected) noexcept {
+    last_descriptor.store(descriptor, std::memory_order_relaxed);
+    (selected ? selected_dispatches : jit_dispatches).fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint8_t Liveness::BridgeEnter(std::uint8_t core, std::uint64_t descriptor) noexcept {
+    last_bridge_descriptor.store(descriptor, std::memory_order_relaxed);
+    bridge_in_flight.fetch_add(1, std::memory_order_relaxed);
+    bridge_entries.fetch_add(1, std::memory_order_relaxed);
+    for (std::uint8_t i = 0; i < active_slots.size(); ++i) {
+        auto& slot = active_slots[i];
+        std::uint8_t empty = 0;
+        if (!slot.occupied.compare_exchange_strong(empty, 1, std::memory_order_relaxed)) continue;
+        slot.core.store(core, std::memory_order_relaxed);
+        slot.descriptor.store(descriptor, std::memory_order_relaxed);
+        slot.occupied.store(2, std::memory_order_release);
+        return i;
+    }
+    active_untracked.fetch_add(1, std::memory_order_relaxed);
+    return untracked_slot;
+}
+
+void Liveness::BridgeExit(std::uint8_t slot) noexcept {
+    if (slot < active_slots.size()) active_slots[slot].occupied.store(0, std::memory_order_release);
+    else active_untracked.fetch_sub(1, std::memory_order_relaxed);
+    bridge_exits.fetch_add(1, std::memory_order_relaxed);
+    bridge_in_flight.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void Liveness::ScalarCallbackRead() noexcept { scalar_callback_reads.fetch_add(1, std::memory_order_relaxed); }
+void Liveness::ScalarCallbackWrite() noexcept { scalar_callback_writes.fetch_add(1, std::memory_order_relaxed); }
+void Liveness::PageTableHit() noexcept { page_table_hits.fetch_add(1, std::memory_order_relaxed); }
+void Liveness::PageTableFallback() noexcept { page_table_fallbacks.fetch_add(1, std::memory_order_relaxed); }
+
+void Liveness::Run(std::stop_token stop) noexcept {
+    if (!Snapshot(false)) return;
+    std::unique_lock lock{wait_mutex};
+    while (!stop.stop_requested()) {
+        wake.wait_for(lock, stop, std::chrono::seconds{1}, [] { return false; });
+        lock.unlock();
+        const bool final = stop.stop_requested();
+        if (!Snapshot(final) || final) return;
+        lock.lock();
+    }
+}
+
+bool Liveness::Snapshot(bool final) noexcept {
+    try {
+        const auto dispatch_descriptor = Load(last_descriptor);
+        const auto bridge_descriptor = Load(last_bridge_descriptor);
+        std::ostringstream line;
+        line << "{\"schema\":1,\"session_start_unix_ms\":" << session_start_unix_ms
+             << ",\"seq\":" << sequence++ << ",\"final\":" << (final ? "true" : "false")
+             << ",\"dispatch_scope\":\"lookup\",\"sample_consistency\":\"relaxed\""
+             << ",\"selected_dispatches\":" << Load(selected_dispatches)
+             << ",\"jit_dispatches\":" << Load(jit_dispatches)
+             << ",\"last_descriptor\":\"" << Hex(dispatch_descriptor) << '"'
+             << ",\"last_pc\":\"" << Hex(PC(dispatch_descriptor)) << '"'
+             << ",\"bridge_entries\":" << Load(bridge_entries)
+             << ",\"bridge_exits\":" << Load(bridge_exits)
+             << ",\"bridge_in_flight\":" << Load(bridge_in_flight)
+             << ",\"last_bridge_descriptor\":\"" << Hex(bridge_descriptor) << '"'
+             << ",\"last_bridge_pc\":\"" << Hex(PC(bridge_descriptor)) << '"'
+             << ",\"active\":[";
+        bool first = true;
+        for (const auto& slot : active_slots) {
+            if (slot.occupied.load(std::memory_order_acquire) != 2) continue;
+            const auto descriptor = Load(slot.descriptor);
+            const auto core = slot.core.load(std::memory_order_relaxed);
+            if (!first) line << ',';
+            first = false;
+            line << "{\"core\":" << static_cast<unsigned>(core) << ",\"descriptor\":\"" << Hex(descriptor)
+                 << "\",\"pc\":\"" << Hex(PC(descriptor)) << "\"}";
+        }
+        line << "],\"active_untracked\":" << Load(active_untracked)
+             << ",\"scalar_callback_reads\":" << Load(scalar_callback_reads)
+             << ",\"scalar_callback_writes\":" << Load(scalar_callback_writes)
+             << ",\"page_table_hits\":" << Load(page_table_hits)
+             << ",\"page_table_fallbacks\":" << Load(page_table_fallbacks) << "}\n";
+        const std::string data = line.str();
+        if (std::fwrite(data.data(), 1, data.size(), file) != data.size() || std::fflush(file) != 0) return false;
+#ifdef _WIN32
+        return _commit(_fileno(file)) == 0;
+#else
+        return fsync(fileno(file)) == 0;
+#endif
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace Dynarmic::A64::HotTier

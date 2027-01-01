@@ -1,0 +1,397 @@
+// SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "dynarmic/backend/x64/hot_tier_liveness.h"
+#include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
+#include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/interface/A64/precompiled_blocks.h"
+#include "dynarmic/tests/A64/testenv.h"
+
+namespace {
+
+struct ScopedLivenessPath {
+    std::optional<std::string> previous;
+
+    ScopedLivenessPath() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL")) previous = value;
+    }
+    ~ScopedLivenessPath() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_LIVENESS_JSONL", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL");
+#endif
+    }
+};
+
+struct ScopedPageTableReads {
+    std::optional<std::string> previous;
+
+    ScopedPageTableReads() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS")) previous = value;
+        Set("1");
+    }
+    ~ScopedPageTableReads() {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", previous ? previous->c_str() : "");
+#else
+        if (previous) setenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", previous->c_str(), 1);
+        else unsetenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
+#endif
+    }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", value);
+#else
+        setenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", value, 1);
+#endif
+    }
+};
+
+struct ScopedMinWords {
+    std::optional<std::string> previous;
+
+    ScopedMinWords() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) previous = value;
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_MIN_WORDS", "");
+#else
+        unsetenv("EDEN_A64_HOT_TIER_MIN_WORDS");
+#endif
+    }
+    ~ScopedMinWords() {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_MIN_WORDS", previous ? previous->c_str() : "");
+#else
+        if (previous) setenv("EDEN_A64_HOT_TIER_MIN_WORDS", previous->c_str(), 1);
+        else unsetenv("EDEN_A64_HOT_TIER_MIN_WORDS");
+#endif
+    }
+};
+
+struct TemporaryJsonl {
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("eden-hot-liveness-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
+
+    ~TemporaryJsonl() {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }
+};
+
+struct Snapshot {
+    bool final{};
+    std::uint64_t selected_dispatches{};
+    std::uint64_t jit_dispatches{};
+    std::string last_descriptor;
+    std::string last_pc;
+    std::uint64_t bridge_entries{};
+    std::uint64_t bridge_exits{};
+    std::uint64_t bridge_in_flight{};
+    std::string last_bridge_descriptor;
+    std::string last_bridge_pc;
+    struct Active {
+        std::uint64_t core{};
+        std::string descriptor;
+        std::string pc;
+    };
+    std::vector<Active> active;
+    std::uint64_t active_untracked{};
+    std::uint64_t scalar_callback_reads{};
+    std::uint64_t scalar_callback_writes{};
+    std::uint64_t page_table_hits{};
+    std::uint64_t page_table_fallbacks{};
+};
+
+// The reporter emits a fixed, whitespace-free schema; reject partial or changed records.
+struct SnapshotReader {
+    std::string_view text;
+
+    bool Consume(std::string_view token) {
+        if (!text.starts_with(token)) return false;
+        text.remove_prefix(token.size());
+        return true;
+    }
+    bool UInt(std::uint64_t& value) {
+        const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (result.ec != std::errc{} || result.ptr == text.data()) return false;
+        text.remove_prefix(result.ptr - text.data());
+        return true;
+    }
+    bool String(std::string& value) {
+        if (!Consume("\"")) return false;
+        const auto end = text.find('"');
+        if (end == text.npos) return false;
+        value.assign(text.substr(0, end));
+        text.remove_prefix(end + 1);
+        return true;
+    }
+    bool Field(std::string_view name) {
+        return Consume(",\"") && Consume(name) && Consume("\":");
+    }
+    bool Field(std::string_view name, std::uint64_t& value) { return Field(name) && UInt(value); }
+    bool Field(std::string_view name, std::string& value) { return Field(name) && String(value); }
+};
+
+std::optional<Snapshot> ParseSnapshot(std::string_view line) {
+    SnapshotReader r{line};
+    Snapshot s;
+    std::uint64_t ignored{};
+    std::string scope;
+    std::string consistency;
+    if (!r.Consume("{\"schema\":") || !r.UInt(ignored) || ignored != 1 ||
+        !r.Field("session_start_unix_ms", ignored) || !r.Field("seq", ignored) ||
+        !r.Field("final") || !(r.Consume("true") ? (s.final = true) : r.Consume("false")) ||
+        !r.Field("dispatch_scope", scope) || scope != "lookup" ||
+        !r.Field("sample_consistency", consistency) || consistency != "relaxed" ||
+        !r.Field("selected_dispatches", s.selected_dispatches) ||
+        !r.Field("jit_dispatches", s.jit_dispatches) ||
+        !r.Field("last_descriptor", s.last_descriptor) || !r.Field("last_pc", s.last_pc) ||
+        !r.Field("bridge_entries", s.bridge_entries) || !r.Field("bridge_exits", s.bridge_exits) ||
+        !r.Field("bridge_in_flight", s.bridge_in_flight) ||
+        !r.Field("last_bridge_descriptor", s.last_bridge_descriptor) ||
+        !r.Field("last_bridge_pc", s.last_bridge_pc) || !r.Field("active") || !r.Consume("[")) return {};
+    while (!r.Consume("]")) {
+        Snapshot::Active entry;
+        if ((!s.active.empty() && !r.Consume(",")) || !r.Consume("{\"core\":") || !r.UInt(entry.core) ||
+            !r.Field("descriptor", entry.descriptor) || !r.Field("pc", entry.pc) || !r.Consume("}")) return {};
+        s.active.push_back(std::move(entry));
+    }
+    if (!r.Field("active_untracked", s.active_untracked) ||
+        !r.Field("scalar_callback_reads", s.scalar_callback_reads) ||
+        !r.Field("scalar_callback_writes", s.scalar_callback_writes) ||
+        !r.Field("page_table_hits", s.page_table_hits) ||
+        !r.Field("page_table_fallbacks", s.page_table_fallbacks) || !r.Consume("}") || !r.text.empty()) return {};
+    return s;
+}
+
+std::optional<Snapshot> FindSnapshot(const std::filesystem::path& path,
+                                     std::uint64_t selected, std::uint64_t in_flight) {
+    std::ifstream input{path};
+    std::string line;
+    std::optional<Snapshot> found;
+    while (std::getline(input, line)) {
+        auto snapshot = ParseSnapshot(line);
+        if (snapshot && snapshot->selected_dispatches == selected &&
+            snapshot->bridge_in_flight == in_flight) found = std::move(snapshot);
+    }
+    return found;
+}
+
+std::string LastLine(const std::filesystem::path& path) {
+    std::ifstream input{path};
+    std::string line, last;
+    while (std::getline(input, line)) last = std::move(line);
+    return last;
+}
+
+void SelectedEntry(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    ++*static_cast<int*>(context);
+    jit.SetPC(0x1044);
+    remaining -= 2;
+}
+
+} // namespace
+
+TEST_CASE("A64 hot-tier liveness requires an absolute opt-in path", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    TemporaryJsonl output;
+    const auto relative = output.path.filename().string();
+    ScopedLivenessPath::Set(nullptr);
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+    ScopedLivenessPath::Set(relative.c_str());
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+    REQUIRE_FALSE(std::filesystem::exists(relative));
+#ifdef _WIN32
+    ScopedLivenessPath::Set(R"(\\localhost\unreachable\snapshot.jsonl)");
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+#endif
+}
+
+TEST_CASE("A64 hot-tier liveness snapshots dispatcher and concurrent bridge state", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    TemporaryJsonl output;
+    const auto path = output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(reporter);
+    auto second = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(second == reporter);
+
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000000};
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, env.code_mem);
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, SelectedEntry, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    {
+        Dynarmic::A64::Jit jit{config};
+        jit.SetPC(0x1040);
+        env.ticks_left = 2;
+        REQUIRE_FALSE(jit.Run());
+        REQUIRE(calls == 1);
+        jit.SetPC(0x1044);
+        env.ticks_left = 1;
+        REQUIRE_FALSE(jit.Run());
+    }
+
+    constexpr std::uint64_t high_dispatch = 0xa500000000001040ULL;
+    constexpr std::uint64_t high_bridge = 0xff00000000001080ULL;
+    reporter->Dispatch(high_dispatch, false);
+    std::uint8_t slot0{}, slot1{};
+    std::thread core0{[&] {
+        slot0 = reporter->BridgeEnter(0, high_dispatch);
+        for (int i = 0; i < 1000; ++i) reporter->ScalarCallbackRead();
+    }};
+    std::thread core1{[&] {
+        slot1 = second->BridgeEnter(0, high_bridge);
+        for (int i = 0; i < 1000; ++i) second->PageTableHit();
+    }};
+    core0.join();
+    core1.join();
+    REQUIRE(slot0 != slot1);
+    reporter->PageTableFallback();
+    reporter->ScalarCallbackWrite();
+
+    std::optional<Snapshot> snapshot;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    do {
+        snapshot = FindSnapshot(output.path, 1, 2);
+        if (snapshot && snapshot->scalar_callback_reads == 1000 && snapshot->page_table_hits == 1000) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    } while (std::chrono::steady_clock::now() < deadline);
+    INFO(output.path.string() << ": " << LastLine(output.path));
+    REQUIRE(snapshot);
+    REQUIRE(snapshot->jit_dispatches >= 2);
+    REQUIRE(snapshot->last_descriptor == "0xa500000000001040");
+    REQUIRE(snapshot->last_pc == "0x0000000000001040");
+    REQUIRE(((snapshot->last_bridge_descriptor == "0xa500000000001040" &&
+              snapshot->last_bridge_pc == "0x0000000000001040") ||
+             (snapshot->last_bridge_descriptor == "0xff00000000001080" &&
+              snapshot->last_bridge_pc == "0x0000000000001080")));
+    REQUIRE(snapshot->bridge_entries == 2);
+    REQUIRE(snapshot->bridge_exits == 0);
+    REQUIRE(snapshot->scalar_callback_reads == 1000);
+    REQUIRE(snapshot->scalar_callback_writes == 1);
+    REQUIRE(snapshot->page_table_hits == 1000);
+    REQUIRE(snapshot->page_table_fallbacks == 1);
+    REQUIRE(snapshot->active.size() == 2);
+    REQUIRE(snapshot->active_untracked == 0);
+    bool saw_dispatch = false;
+    bool saw_bridge = false;
+    for (const auto& entry : snapshot->active) {
+        REQUIRE(entry.core == 0);
+        const bool is_dispatch = entry.descriptor == "0xa500000000001040" && entry.pc == "0x0000000000001040";
+        const bool is_bridge = entry.descriptor == "0xff00000000001080" && entry.pc == "0x0000000000001080";
+        REQUIRE((is_dispatch || is_bridge));
+        REQUIRE_FALSE((is_dispatch && saw_dispatch));
+        REQUIRE_FALSE((is_bridge && saw_bridge));
+        saw_dispatch |= is_dispatch;
+        saw_bridge |= is_bridge;
+    }
+    REQUIRE(saw_dispatch);
+    REQUIRE(saw_bridge);
+
+    reporter->BridgeExit(slot0);
+    reporter.reset();
+    REQUIRE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv() == second);
+    second->BridgeExit(slot1);
+    second.reset();
+    const auto final = FindSnapshot(output.path, 1, 0);
+    REQUIRE(final);
+    REQUIRE(final->final);
+    REQUIRE(final->bridge_exits == 2);
+}
+
+TEST_CASE("A64 hot-tier liveness records real prepared scalar bridge calls", "[a64][hot-block][liveness][llvm]") {
+    struct ReadEnv : A64TestEnv {
+        bool direct{true};
+        int callbacks{};
+        int writes{};
+
+        bool TryReadHotTierScalar(std::uint64_t address, std::size_t size, std::uint64_t& value) override {
+            if (!direct || address != 0x2000 || size != 8) return false;
+            value = 0x1234;
+            return true;
+        }
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            if (address == 0x2000 && size == 8) ++callbacks;
+            return A64TestEnv::MemoryRead(address, size);
+        }
+        void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+            if (address == 0x2008 && size == 8) ++writes;
+            A64TestEnv::MemoryWrite(address, value, size);
+        }
+    } env;
+    ScopedLivenessPath setting;
+    ScopedPageTableReads page_reads;
+    ScopedMinWords min_words;
+    TemporaryJsonl output;
+    const auto path = output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0xf9400020, 0xf9000420, 0x14000000}; // LDR X0, [X1]; STR X0, [X1,#8]; B .
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, env.code_mem);
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.processor_id = 2;
+    auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, 0x1000, config);
+    REQUIRE(batch.blocks->blocks.size() == 1);
+    config.precompiled_blocks = batch.blocks;
+    {
+        Dynarmic::A64::Jit jit{config};
+        for (int i = 0; i < 2; ++i) {
+            env.direct = i == 0;
+            jit.SetPC(0x1040);
+            jit.SetRegister(1, 0x2000);
+            env.ticks_left = 3;
+            REQUIRE_FALSE(jit.Run());
+        }
+    }
+    REQUIRE(env.callbacks == 1);
+    REQUIRE(env.writes == 2);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    std::optional<Snapshot> snapshot;
+    do {
+        snapshot = FindSnapshot(output.path, 2, 0);
+        if (snapshot && snapshot->bridge_exits == 2) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds{25});
+    } while (std::chrono::steady_clock::now() < deadline);
+    INFO(output.path.string() << ": " << LastLine(output.path));
+    REQUIRE(snapshot);
+    REQUIRE(snapshot->bridge_entries == 2);
+    REQUIRE(snapshot->bridge_exits == 2);
+    REQUIRE(snapshot->scalar_callback_reads == 1);
+    REQUIRE(snapshot->scalar_callback_writes == 2);
+    REQUIRE(snapshot->page_table_hits == 1);
+    REQUIRE(snapshot->page_table_fallbacks == 1);
+}

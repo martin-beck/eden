@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "dynarmic/backend/x64/llvm_hot_tier.h"
+#include "dynarmic/backend/x64/hot_tier_liveness.h"
 #include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
 
 namespace Dynarmic::A64::HotTier {
@@ -23,6 +24,9 @@ struct Bridge {
     bool check_memory_abort;
     bool enable_cycle_counting;
     bool page_table_reads;
+    std::shared_ptr<Liveness> liveness;
+    std::uint64_t descriptor;
+    std::uint8_t core;
 };
 
 struct CallbackContext {
@@ -31,6 +35,7 @@ struct CallbackContext {
     ProbeState* state;
     bool check_memory_abort;
     bool page_table_reads;
+    Liveness* liveness;
 
     void CheckAbort() const noexcept {
         if (check_memory_abort && jit->HasHaltReason(HaltReason::MemoryAbort)) {
@@ -44,8 +49,13 @@ std::uint64_t ReadMemory(void* context, std::uint64_t address, std::uint64_t siz
     try {
         std::uint64_t direct{};
         if (bridge.page_table_reads && bridge.callbacks->TryReadHotTierScalar(address, static_cast<std::size_t>(size), direct)) {
+            if (bridge.liveness) bridge.liveness->PageTableHit();
             bridge.CheckAbort();
             return direct;
+        }
+        if (bridge.liveness) {
+            if (bridge.page_table_reads) bridge.liveness->PageTableFallback();
+            bridge.liveness->ScalarCallbackRead();
         }
         const auto value = bridge.callbacks->MemoryRead(address, static_cast<std::size_t>(size));
         bridge.CheckAbort();
@@ -58,6 +68,7 @@ std::uint64_t ReadMemory(void* context, std::uint64_t address, std::uint64_t siz
 void WriteMemory(void* context, std::uint64_t address, std::uint64_t value, std::uint64_t size) noexcept {
     const auto& bridge = *static_cast<CallbackContext*>(context);
     try {
+        if (bridge.liveness) bridge.liveness->ScalarCallbackWrite();
         bridge.callbacks->MemoryWrite(address, value, static_cast<std::size_t>(size));
         bridge.CheckAbort();
     } catch (...) {
@@ -89,6 +100,13 @@ void WriteMemory128(void* context, std::uint64_t address, std::uint64_t low, std
 
 void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
     const auto& bridge = *static_cast<Bridge*>(context);
+    Liveness* const liveness = bridge.liveness.get();
+    const auto active_slot = liveness ? liveness->BridgeEnter(bridge.core, bridge.descriptor) : std::uint8_t{};
+    struct Exit {
+        Liveness* liveness;
+        std::uint8_t slot;
+        ~Exit() { if (liveness) liveness->BridgeExit(slot); }
+    } exit{liveness, active_slot};
     try {
         ProbeState state{};
         state.reg = jit.GetRegisters();
@@ -106,7 +124,8 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         for (auto mask = bridge.compiled->vector_reads; mask; mask &= mask - 1) {
             state.vector[std::countr_zero(mask)] = jit.GetVector(std::countr_zero(mask));
         }
-        CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort, bridge.page_table_reads};
+        CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort,
+                               bridge.page_table_reads, liveness};
         state.memory_context = &memory;
         state.read_memory = ReadMemory;
         state.write_memory = WriteMemory;
@@ -143,6 +162,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     if (!config.callbacks) return {blocks, candidates.size()};
     const char* page_table_reads_env = std::getenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
     const bool page_table_reads = page_table_reads_env && std::strcmp(page_table_reads_env, "1") == 0;
+    const auto liveness = Liveness::AcquireFromEnv();
     std::uint32_t min_words = 0;
     if (const char* text = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) {
         const char* end = text + std::strlen(text);
@@ -177,7 +197,8 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                                                                config.check_halt_on_memory_access);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
-                                                   config.enable_cycle_counting, page_table_reads);
+                                                   config.enable_cycle_counting, page_table_reads,
+                                                   liveness, location->UniqueHash(), config.processor_id);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         } catch (...) {
             ++rejected;

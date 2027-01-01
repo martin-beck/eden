@@ -200,6 +200,8 @@ endif()
 
 if (DYNARMIC_LLVM_HOT_TIER_RUNTIME)
     target_sources(dynarmic PRIVATE
+        backend/x64/hot_tier_liveness.cpp
+        backend/x64/hot_tier_liveness.h
         backend/x64/llvm_hot_tier.h
         backend/x64/llvm_hot_tier_runtime.cpp
         backend/x64/llvm_hot_tier_runtime.h)

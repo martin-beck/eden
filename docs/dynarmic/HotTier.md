@@ -941,6 +941,19 @@ the helper and prepared dispatch with a mock callback separately; they do not
 yet exercise a real `Core::Memory` remap through a prepared game block. The
 flag is off by default, and this work has no measured Amberlith speed result.
 
+For failed-run diagnosis only, set `EDEN_A64_HOT_TIER_LIVENESS_JSONL` to an
+absolute output path before constructing the hybrid JIT. On Windows the
+path must be on a fixed local volume without a reparse component. A worker
+flushes an initial JSONL snapshot, then approximately once per second and on
+orderly teardown, with lookup dispatch counts for prepared
+and JIT blocks, bridge entry/exit and active descriptors, scalar callback
+counts and page-table read hit/fallback counts. Descriptors and PCs are lossless
+hex strings; samples are relaxed, not atomic whole-process snapshots. Linking
+can bypass lookup counts, so the bridge counters are reported separately.
+Interrupted processes can retain partial snapshots, but a completed diagnostic
+requires at least one well-formed record and no malformed lines. This probe is
+off by default and must not be used for throughput comparisons.
+
 ### Test-only mapped memory experiment
 
 The LLVM test lowering now optionally checks a supplied contiguous byte span
