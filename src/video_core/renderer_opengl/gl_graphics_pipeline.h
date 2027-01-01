@@ -13,6 +13,7 @@
 
 
 #include "shader_recompiler/shader_info.h"
+#include "video_core/deferred_instance.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/renderer_opengl/gl_buffer_cache.h"
 #include "video_core/renderer_opengl/gl_resource_manager.h"
@@ -106,6 +107,11 @@ public:
 
     [[nodiscard]] bool UsesLocalMemory() const noexcept {
         return uses_local_memory;
+    }
+
+    [[nodiscard]] bool CanAdvanceDeferredInstance(
+        const Tegra::Engines::Maxwell3D::Regs& regs) const noexcept {
+        return VideoCommon::CanAdvanceDeferredInstance(stage_infos, regs);
     }
 
     [[nodiscard]] bool IsBuilt() noexcept;

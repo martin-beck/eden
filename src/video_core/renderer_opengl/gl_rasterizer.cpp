@@ -253,7 +253,7 @@ void RasterizerOpenGL::PrepareDraw(bool is_indexed, Func&& draw_func) {
     const GLenum primitive_mode = MaxwellToGL::PrimitiveTopology(draw_state.topology);
     BeginTransformFeedback(pipeline, primitive_mode);
 
-    draw_func(primitive_mode);
+    draw_func(primitive_mode, pipeline);
 
     EndTransformFeedback();
 
@@ -262,10 +262,15 @@ void RasterizerOpenGL::PrepareDraw(bool is_indexed, Func&& draw_func) {
 }
 
 void RasterizerOpenGL::Draw(bool is_indexed, u32 instance_count) {
-    PrepareDraw(is_indexed, [this, is_indexed, instance_count](GLenum primitive_mode) {
+    PrepareDraw(is_indexed, [this, is_indexed, instance_count](GLenum primitive_mode,
+                                                               GraphicsPipeline* pipeline) {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        const GLuint base_instance = GLuint(draw_state.base_instance);
-        const GLsizei num_instances = GLsizei(instance_count);
+        GLuint base_instance = GLuint(draw_state.base_instance);
+        GLsizei num_instances = GLsizei(instance_count);
+        if (draw_state.deferred_instance_draw && pipeline->CanAdvanceDeferredInstance(maxwell3d->regs)) {
+            --num_instances;
+            ++base_instance;
+        }
         if (is_indexed) {
             const GLint base_vertex = GLint(draw_state.base_index);
             const GLsizei num_vertices = GLsizei(draw_state.index_buffer.count);
@@ -307,7 +312,7 @@ void RasterizerOpenGL::Draw(bool is_indexed, u32 instance_count) {
 void RasterizerOpenGL::DrawIndirect() {
     const auto& params = maxwell3d->draw_manager.indirect_state;
     buffer_cache.SetDrawIndirect(&params);
-    PrepareDraw(params.is_indexed, [this, &params](GLenum primitive_mode) {
+    PrepareDraw(params.is_indexed, [this, &params](GLenum primitive_mode, GraphicsPipeline*) {
         if (params.is_byte_count) {
             const GPUVAddr tfb_object_base_addr = params.indirect_start_address - 4U;
             const GLuint tfb_object =
