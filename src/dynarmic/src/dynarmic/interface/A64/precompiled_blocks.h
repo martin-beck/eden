@@ -30,6 +30,8 @@ struct PrecompiledBlockSet {
     UserCallbacks* callbacks{};
     const std::uint64_t* tpidrro_el0{};
     bool check_halt_on_memory_access{};
+    bool enable_cycle_counting{true};
+    bool wall_clock_cntpct{};
 };
 
 }  // namespace Dynarmic::A64

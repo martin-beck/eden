@@ -74,12 +74,21 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
 
 A64EmitX64::~A64EmitX64() = default;
 
-CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit,
+CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                         void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
                                         void* context) {
     code.EnableWriting();
     code.align();
     const CodePtr entry = code.getCurr();
+    const auto location = A64::LocationDescriptor{IR::LocationDescriptor{descriptor}};
+    if (auto* counter = ::Common::PerformanceProfile::NativeBlockCounter(profile_session,
+            descriptor, location.PC())) {
+        code.push(rax);
+        code.mov(rax, reinterpret_cast<std::uintptr_t>(counter));
+        code.inc(code.qword[rax]);
+        code.pop(rax);
+    }
+    EmitNativeTransition(true);
     code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(jit));
     code.lea(code.ABI_PARAM2, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
     code.mov(code.ABI_PARAM3, reinterpret_cast<u64>(context));
@@ -90,6 +99,24 @@ CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit,
     code.ReturnFromRunCode();
     code.DisableWriting();
     return entry;
+}
+
+void A64EmitX64::EmitNativeTransition(bool precompiled) {
+    const auto probe = ::Common::PerformanceProfile::NativeTransitionProbe(profile_session, precompiled);
+    if (!probe.counters) return;
+    using Counters = ::Common::PerformanceProfile::HotTransitionCounters;
+    Xbyak::Label no_crossing;
+    code.push(rax);
+    code.mov(rax, reinterpret_cast<std::uintptr_t>(probe.counters));
+    code.inc(code.qword[rax + (precompiled ? offsetof(Counters, selected_entries) :
+                                            offsetof(Counters, other_entries))]);
+    code.cmp(code.qword[rax + offsetof(Counters, previous_class)], precompiled ? 0 : 1);
+    code.jne(no_crossing);
+    code.inc(code.qword[rax + (precompiled ? offsetof(Counters, other_to_selected) :
+                                            offsetof(Counters, selected_to_other))]);
+    code.L(no_crossing);
+    code.mov(code.qword[rax + offsetof(Counters, previous_class)], precompiled ? 1 : 0);
+    code.pop(rax);
 }
 
 A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
@@ -135,6 +162,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         code.mov(code.qword[rax + offsetof(Counters, previous_class)], probe.selected ? 1 : 0);
         code.pop(rax);
     }
+    EmitNativeTransition(false);
     code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 

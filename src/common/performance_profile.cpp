@@ -37,6 +37,7 @@ struct Totals {
 struct Block {
     std::uint64_t guest_pc{0};
     std::uint64_t executions{0};
+    std::uint64_t native_executions{0};
     std::uint64_t compilations{0};
     std::uint64_t compile_ns{0};
     std::size_t guest_cycles{0};
@@ -51,6 +52,7 @@ struct State {
     std::mutex mutex;
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::unique_ptr<Block>> blocks;
     std::map<std::uint64_t, std::unique_ptr<HotTransitionCounters>> transition_sessions;
+    std::map<std::uint64_t, std::unique_ptr<HotTransitionCounters>> native_transition_sessions;
     std::unordered_set<std::uint64_t> selected_descriptors;
     std::uint64_t candidate_load_base = 0;
     std::uint64_t runtime_load_base = 0;
@@ -256,6 +258,19 @@ std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
     return nullptr;
 }
 
+std::uint64_t* NativeBlockCounter(std::uint64_t session, std::uint64_t descriptor,
+                                  std::uint64_t guest_pc) noexcept try {
+    if (!Enabled()) return nullptr;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    auto& block = state.blocks[{session, descriptor}];
+    if (!block) block = std::make_unique<Block>();
+    block->guest_pc = guest_pc;
+    return &block->native_executions;
+} catch (...) {
+    return nullptr;
+}
+
 HotTransitionProbe TransitionProbe(std::uint64_t session, std::uint64_t descriptor) noexcept try {
     if (!Enabled()) return {};
     auto& state = GetState();
@@ -268,11 +283,34 @@ HotTransitionProbe TransitionProbe(std::uint64_t session, std::uint64_t descript
     return {};
 }
 
+void EnableNativeTransitions(std::uint64_t session) noexcept try {
+    if (!Enabled()) return;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    state.native_transition_sessions.try_emplace(session, std::make_unique<HotTransitionCounters>());
+} catch (...) {
+    // Profiling must not prevent JIT construction.
+}
+
+HotTransitionProbe NativeTransitionProbe(std::uint64_t session, bool precompiled) noexcept try {
+    if (!Enabled()) return {};
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    if (const auto it = state.native_transition_sessions.find(session);
+        it != state.native_transition_sessions.end()) return {it->second.get(), precompiled};
+    return {};
+} catch (...) {
+    return {};
+}
+
 void ResetTransitionHistory(std::uint64_t session) noexcept {
     if (!Enabled()) return;
     auto& state = GetState();
     std::scoped_lock lock{state.mutex};
     if (auto it = state.transition_sessions.find(session); it != state.transition_sessions.end()) {
+        it->second->previous_class = 2;
+    }
+    if (auto it = state.native_transition_sessions.find(session); it != state.native_transition_sessions.end()) {
         it->second->previous_class = 2;
     }
 }
@@ -326,15 +364,16 @@ void WriteReport() {
         blocks.emplace_back(key, block.get());
     }
     std::ranges::sort(blocks, [](const auto& a, const auto& b) {
-        return a.second->executions > b.second->executions;
+        return a.second->executions + a.second->native_executions >
+               b.second->executions + b.second->native_executions;
     });
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         if (i != 0) {
             out << ",\n";
         }
         const auto [key, block] = blocks[i];
-        out << std::format("{{\"jit_session\":{},\"location_descriptor\":\"{:#x}\",\"guest_pc\":\"{:#x}\",\"executions\":{},\"compilations\":{},\"compile_ns\":{},\"guest_cycles\":{},\"ir_ops\":{},\"host_bytes\":{}}}",
-                           key.first, key.second, block->guest_pc, block->executions,
+        out << std::format("{{\"jit_session\":{},\"location_descriptor\":\"{:#x}\",\"guest_pc\":\"{:#x}\",\"executions\":{},\"native_executions\":{},\"compilations\":{},\"compile_ns\":{},\"guest_cycles\":{},\"ir_ops\":{},\"host_bytes\":{}}}",
+                           key.first, key.second, block->guest_pc, block->executions, block->native_executions,
                            block->compilations, block->compile_ns, block->guest_cycles,
                            block->ir_ops, block->host_bytes);
     }
@@ -361,6 +400,18 @@ void WriteReport() {
                                totals.other_to_selected, state.transition_sessions.size());
         }
         out << '}';
+    }
+    if (!state.native_transition_sessions.empty()) {
+        HotTransitionCounters totals{};
+        for (const auto& [session, counters] : state.native_transition_sessions) {
+            totals.selected_entries += counters->selected_entries;
+            totals.other_entries += counters->other_entries;
+            totals.selected_to_other += counters->selected_to_other;
+            totals.other_to_selected += counters->other_to_selected;
+        }
+        out << std::format(",\"native_boundaries\":{{\"mode\":\"actual_precompiled_jit\",\"precompiled_entries\":{},\"jit_entries\":{},\"precompiled_to_jit\":{},\"jit_to_precompiled\":{},\"jit_sessions\":{}}}",
+                           totals.selected_entries, totals.other_entries, totals.selected_to_other,
+                           totals.other_to_selected, state.native_transition_sessions.size());
     }
     out << "}\n";
     if (!out) {

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <map>
+#include <vector>
 
 #include "core/arm/arm_interface.h"
 #include "core/file_sys/program_metadata.h"
@@ -23,6 +24,12 @@
 #include "core/memory.h"
 
 import common.container;
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+namespace Dynarmic::A64 {
+class HotBlockCandidate;
+}
+#endif
 
 namespace Kernel {
 
@@ -525,6 +532,10 @@ public:
     Result LoadFromMetadata(KernelCore& kernel, const FileSys::ProgramMetadata& metadata, std::size_t code_size, KProcessAddress aslr_space_start, size_t aslr_space_offset);
 
     void LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress base_addr);
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    std::size_t InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base);
+#endif
 
     void InitializeInterfaces(KernelCore& kernel);
 

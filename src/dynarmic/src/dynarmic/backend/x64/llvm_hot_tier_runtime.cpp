@@ -18,6 +18,7 @@ struct Bridge {
     UserCallbacks* callbacks;
     const std::uint64_t* tpidrro;
     bool check_memory_abort;
+    bool enable_cycle_counting;
 };
 
 struct CallbackContext {
@@ -86,7 +87,9 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.nzcv = jit.GetPstate();
         // Return to Dynarmic after each block so halt and cache invalidation
         // requests are observed at the same dispatch boundary as JIT blocks.
-        state.ticks = remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), bridge.compiled->cycle_count) : 0;
+        state.ticks = bridge.enable_cycle_counting
+                          ? (remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), bridge.compiled->cycle_count) : 0)
+                          : bridge.compiled->cycle_count;
         state.fpcr = jit.GetFpcr();
         state.fpsr = jit.GetFpsr();
         state.tpidrro = bridge.tpidrro ? *bridge.tpidrro : 0;
@@ -109,7 +112,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         for (auto mask = bridge.compiled->vector_writes; mask; mask &= mask - 1) {
             jit.SetVector(std::countr_zero(mask), state.vector[std::countr_zero(mask)]);
         }
-        remaining -= static_cast<std::int64_t>(state.consumed_cycles);
+        if (bridge.enable_cycle_counting) remaining -= static_cast<std::int64_t>(state.consumed_cycles);
     } catch (...) {
         // A native entry must not silently replay a partially executed block.
         std::terminate();
@@ -125,7 +128,9 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     blocks->callbacks = config.callbacks;
     blocks->tpidrro_el0 = config.tpidrro_el0;
     blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
-    if (!config.callbacks || !config.enable_cycle_counting) return {blocks, candidates.size()};
+    blocks->enable_cycle_counting = config.enable_cycle_counting;
+    blocks->wall_clock_cntpct = config.wall_clock_cntpct;
+    if (!config.callbacks) return {blocks, candidates.size()};
     auto session = std::make_shared<LLVMCompileSession>();
     std::size_t rejected = 0;
     for (const auto& candidate : candidates) {
@@ -146,7 +151,8 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
                                                                config.check_halt_on_memory_access);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
-                                                   config.tpidrro_el0, config.check_halt_on_memory_access);
+                                                   config.tpidrro_el0, config.check_halt_on_memory_access,
+                                                   config.enable_cycle_counting);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         } catch (...) {
             ++rejected;

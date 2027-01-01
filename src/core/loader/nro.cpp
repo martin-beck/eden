@@ -4,11 +4,20 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
 #include <optional>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -26,6 +35,10 @@
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/nro.h"
 #include "core/memory.h"
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "dynarmic/interface/A64/hot_block_manifest.h"
+#endif
 
 #ifdef HAS_NCE
 #include "core/arm/nce/patcher.h"
@@ -153,6 +166,78 @@ bool AppLoader_NRO::IsHomebrew() {
 static constexpr u32 PageAlignSize(u32 size) {
     return static_cast<u32>((size + Core::Memory::YUZU_PAGEMASK) & ~Core::Memory::YUZU_PAGEMASK);
 }
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+static std::optional<std::vector<Dynarmic::A64::HotBlockCandidate>> ReadHotTierManifest(
+    const std::string& path, const std::vector<u8>& image, const NroHeader& header) try {
+    const auto file_path = std::filesystem::u8path(path);
+    if (std::filesystem::file_size(file_path) > 4 * 1024 * 1024) return std::nullopt;
+    std::ifstream input{file_path};
+    if (!input) return std::nullopt;
+    const auto number = [](std::string_view text, int base) -> std::optional<u64> {
+        if (base == 16 && text.starts_with("0x")) text.remove_prefix(2);
+        u64 value{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value, base);
+        if (text.empty() || error != std::errc{} || end != text.data() + text.size()) return std::nullopt;
+        return value;
+    };
+    std::string line, magic, version, base_text, work_text, offset_text, size_text, count_text, hash, extra;
+    if (!std::getline(input, line)) return std::nullopt;
+    std::istringstream fields{line};
+    if (!(fields >> magic >> version >> base_text >> work_text >> offset_text >> size_text >> count_text >> hash) ||
+        fields >> extra || magic != "EDEN_A64_IR_CANDIDATES" || version != "3" || hash.size() != 64) {
+        return std::nullopt;
+    }
+    const auto base = number(base_text, 16), work = number(work_text, 10);
+    const auto offset = number(offset_text, 10), size = number(size_text, 10), count = number(count_text, 10);
+    const u64 text_offset = header.segments[0].offset;
+    const u64 text_size = header.segments[0].size;
+    if (!base || !work || *work == 0 || !offset || !size || !count || *count == 0 || *count > 4096 ||
+        *offset != text_offset || *size != text_size || text_offset > image.size() ||
+        text_size > image.size() - text_offset ||
+        !std::ranges::all_of(hash, [](unsigned char ch) { return (ch >= '0' && ch <= '9') ||
+                                                             (ch >= 'a' && ch <= 'f'); })) {
+        return std::nullopt;
+    }
+    std::vector<Dynarmic::A64::HotBlockCandidate> candidates;
+    candidates.reserve(static_cast<std::size_t>(*count));
+    std::unordered_set<u64> seen;
+    for (u64 i = 0; i < *count; ++i) {
+        std::string pc_text, descriptor_text, cycles_text, executions_text;
+        if (!std::getline(input, line)) return std::nullopt;
+        std::istringstream entry{line};
+        if (!(entry >> pc_text >> descriptor_text >> cycles_text >> executions_text)) return std::nullopt;
+        const auto pc = number(pc_text, 16), descriptor = number(descriptor_text, 16);
+        const auto cycles = number(cycles_text, 10), executions = number(executions_text, 10);
+        if (!pc || !descriptor || !cycles || *cycles == 0 || *cycles > 1024 || !executions || *executions == 0) {
+            return std::nullopt;
+        }
+        std::vector<u32> words;
+        words.reserve(static_cast<std::size_t>(*cycles));
+        for (u64 j = 0; j < *cycles; ++j) {
+            std::string encoded;
+            if (!(entry >> encoded)) return std::nullopt;
+            const auto word = number(encoded, 16);
+            if (!word || *word > UINT32_MAX) return std::nullopt;
+            words.push_back(static_cast<u32>(*word));
+        }
+        if (entry >> extra) return std::nullopt;
+        auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            *pc, *descriptor, *base, static_cast<u32>(text_offset), static_cast<u32>(text_size), words);
+        if (!candidate || !seen.insert(candidate->ImageOffset()).second) return std::nullopt;
+        for (u64 j = 0; j < *cycles; ++j) {
+            u32 encoded{};
+            std::memcpy(&encoded, image.data() + candidate->ImageOffset() + j * 4, sizeof(encoded));
+            if (encoded != words[j]) return std::nullopt;
+        }
+        candidates.push_back(std::move(*candidate));
+    }
+    while (std::getline(input, line)) if (!line.empty()) return std::nullopt;
+    return candidates;
+} catch (...) {
+    return std::nullopt;
+}
+#endif
 
 static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
                         const std::vector<u8>& data) {
@@ -299,6 +384,17 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     // Load codeset for current process
     codeset.memory = std::move(program_image);
     process.LoadModule(system.Kernel(), std::move(codeset), process.GetEntryPoint());
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    if (const char* manifest_path = std::getenv("EDEN_A64_HOT_TIER_MANIFEST"); manifest_path && *manifest_path) {
+        const auto candidates = ReadHotTierManifest(manifest_path, data, nro_header);
+        if (!candidates) {
+            LOG_WARNING(Loader, "Invalid A64 hot-tier manifest for this NRO: {}", manifest_path);
+        } else {
+            const auto prepared = process.InstallHotTier(*candidates, GetInteger(process.GetEntryPoint()));
+            LOG_INFO(Loader, "Prepared {} of {} A64 hot-tier NRO blocks", prepared, candidates->size());
+        }
+    }
+#endif
     if (!Common::PerformanceProfile::SetCandidateLoadBase(GetInteger(process.GetEntryPoint()))) {
         LOG_ERROR(Loader, "Unable to load performance-profile candidates for NRO base {:#x}",
                   GetInteger(process.GetEntryPoint()));

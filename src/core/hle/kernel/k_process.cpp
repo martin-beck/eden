@@ -1306,6 +1306,17 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
 #endif
 }
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+std::size_t KProcess::InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base) {
+    if (!Is64Bit() || Settings::IsNceEnabled()) return 0;
+    std::size_t minimum = candidates.size();
+    for (auto& arm : m_arm_interfaces) {
+        minimum = std::min(minimum, static_cast<Core::ArmDynarmic64*>(arm.get())->InstallHotTier(candidates, load_base));
+    }
+    return minimum;
+}
+#endif
+
 void KProcess::InitializeInterfaces(KernelCore& kernel) {
     m_exclusive_monitor =
         Core::MakeExclusiveMonitor(this->GetMemory(), Core::Hardware::NUM_CPU_CORES);

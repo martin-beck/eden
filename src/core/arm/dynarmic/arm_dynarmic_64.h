@@ -11,6 +11,9 @@
 
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/code_page.h>
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include <dynarmic/interface/A64/hot_block_manifest.h>
+#endif
 
 #include "core/arm/arm_interface.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
@@ -102,6 +105,10 @@ public:
     void InvalidateCacheRange(u64 addr, std::size_t size) override;
     void RequestStallHalt() override;
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    std::size_t InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base);
+#endif
+
 protected:
     const Kernel::DebugWatchpoint* HaltedWatchpoint() const override;
     void RewindBreakpointInstruction() override;
@@ -119,6 +126,9 @@ private:
     StallGate* m_gate{};
 
     std::optional<Dynarmic::A64::Jit> m_jit{};
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    std::optional<Dynarmic::A64::UserConfig> m_initial_config{};
+#endif
 
     // SVC callback
     u32 m_svc{};

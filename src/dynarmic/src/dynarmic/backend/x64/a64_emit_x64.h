@@ -50,9 +50,10 @@ public:
     /// Emit host machine code for a basic block with intermediate representation `block`.
     /// @note block is modified.
     BlockDescriptor Emit(IR::Block& block) noexcept;
-    CodePtr EmitPrecompiledStub(A64::Jit* jit,
+    CodePtr EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                 void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
                                 void* context);
+    void EmitNativeTransition(bool precompiled);
     u64 ProfileSession() const { return profile_session; }
 
     void ClearCache() override;

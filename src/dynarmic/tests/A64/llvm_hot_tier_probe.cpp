@@ -531,6 +531,59 @@ TEST_CASE("A64: prepared entry rejects changed system-register and abort configu
     REQUIRE(counter.hits == 0);
 }
 
+TEST_CASE("A64: prepared wall-clock block observes halt without cycle callbacks", "[a64][llvm-probe][hot-block]") {
+    struct WallClockEnv : RecordingA64TestEnv {
+        A64::Jit* jit{};
+        std::size_t tick_calls{};
+        std::size_t reads{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            ++reads;
+            const auto value = RecordingA64TestEnv::MemoryRead(address, size);
+            jit->HaltExecution(HaltReason::UserDefined1);
+            return value;
+        }
+        void AddTicks(std::uint64_t) override { ++tick_calls; }
+        std::uint64_t GetTicksRemaining() override { ++tick_calls; return 100; }
+    } native_env, baseline_env;
+    native_env.code_mem = {0xf9400020, 0x17ffffff}; // ldr x0, [x1]; b to 0
+    baseline_env.code_mem = native_env.code_mem;
+    A64::UserConfig config{};
+    config.callbacks = &native_env;
+    config.enable_cycle_counting = false;
+    config.wall_clock_cntpct = true;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 0);
+    auto counted = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counter{counted->blocks[0].execute, counted->blocks[0].context, 0};
+    counted->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted->blocks[0].context = &counter;
+    config.precompiled_blocks = counted;
+    A64::Jit native{config};
+    native_env.jit = &native;
+
+    config.callbacks = &baseline_env;
+    config.precompiled_blocks.reset();
+    config.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                              OptimizationFlag::ReturnStackBuffer);
+    A64::Jit baseline{config};
+    baseline_env.jit = &baseline;
+    for (auto* jit : {&native, &baseline}) {
+        jit->SetPC(0);
+        jit->SetRegister(1, 0x1000);
+    }
+    REQUIRE(native.Run() == HaltReason::UserDefined1);
+    REQUIRE(baseline.Run() == HaltReason::UserDefined1);
+    REQUIRE(counter.hits == 1);
+    REQUIRE(native_env.reads > 0);
+    REQUIRE(native_env.reads == baseline_env.reads);
+    REQUIRE(native_env.tick_calls == 0);
+    REQUIRE(baseline_env.tick_calls == 0);
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+}
+
 TEST_CASE("A64: prepared FP and integer countdown matches Dynarmic", "[a64][llvm-probe][hot-block]") {
     A64TestEnv native_env;
     native_env.code_mem = {

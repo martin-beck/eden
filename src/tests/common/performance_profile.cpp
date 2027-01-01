@@ -5,11 +5,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/performance_profile.h"
+#include "dynarmic/interface/A64/hot_block_manifest.h"
+#include "dynarmic/interface/A64/precompiled_blocks.h"
 #include "dynarmic/tests/A64/testenv.h"
 
 TEST_CASE("Performance profile records block activity and writes JSON", "[common]") {
@@ -51,6 +54,9 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
     *executions += 3;
+    auto* const native_executions = profile::NativeBlockCounter(session, 0x1234, 0x1234);
+    REQUIRE(native_executions != nullptr);
+    *native_executions += 2;
     profile::RecordBlockCompilation(session, 0x1234, 0x1234, std::chrono::nanoseconds{100}, 2, 5, 42);
     profile::RecordBlockCompilation(session, 0x1234, 0x1234, std::chrono::nanoseconds{25}, 7, 9, 84);
     auto* const other_location = profile::BlockCounter(session, 0x100000001234, 0x1234);
@@ -71,6 +77,34 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     env.ticks_left = 2;
     jit.Run();
     REQUIRE(jit.GetPC() == 0);
+
+    A64TestEnv hybrid_env;
+    hybrid_env.code_mem_start_address = 0x1040;
+    hybrid_env.code_mem = {0x91000400, 0x17ffffff}; // ADD X0, X0, #1; B back to 0x1040.
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, {hybrid_env.code_mem[0]});
+    REQUIRE(candidate);
+    int native_calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate,
+        +[](Dynarmic::A64::Jit& guest, std::int64_t& remaining, void* context) noexcept {
+            ++*static_cast<int*>(context);
+            guest.SetRegister(0, guest.GetRegister(0) + 1);
+            guest.SetPC(0x1044);
+            --remaining;
+        }, &native_calls, {}});
+    config.callbacks = &hybrid_env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit hybrid{config};
+    hybrid.SetPC(0x1040);
+    hybrid_env.ticks_left = 4;
+    REQUIRE(!hybrid.Run());
+    REQUIRE(native_calls == 2);
+    REQUIRE(hybrid.GetPC() == 0x1040);
+    hybrid_env.ticks_left = 2;
+    REQUIRE(!hybrid.Run());
+    REQUIRE(native_calls == 3);
 #endif
     profile::WriteReport();
     REQUIRE_FALSE(profile::Enabled());
@@ -81,12 +115,14 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     const std::string report{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
     REQUIRE(report.find("\"jit_translate\":{\"count\":") != std::string::npos);
     REQUIRE(report.find("\"vulkan_worker_execute\":{\"count\":1,\"total_ns\":125}") != std::string::npos);
-    REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
+    REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"native_executions\":2,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
     REQUIRE(report.find("\"selected_boundaries\":{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"resolved\"") != std::string::npos);
 #if defined(__x86_64__) || defined(_M_X64)
-    REQUIRE(report.find("\"selected_descriptors\":1,\"observed_selected_descriptors\":1,\"selected_entries\":4,\"other_entries\":4,\"selected_to_other\":4,\"other_to_selected\":2") != std::string::npos);
+    REQUIRE(report.find("\"native_boundaries\":{\"mode\":\"actual_precompiled_jit\",\"precompiled_entries\":3,\"jit_entries\":3,\"precompiled_to_jit\":3,\"jit_to_precompiled\":1") != std::string::npos);
+    REQUIRE(report.find("\"selected_descriptors\":1,\"observed_selected_descriptors\":1,\"selected_entries\":4,\"other_entries\":7,\"selected_to_other\":4,\"other_to_selected\":2") != std::string::npos);
 #else
+    REQUIRE(report.find("\"native_boundaries\"") == std::string::npos);
     REQUIRE(report.find("\"selected_descriptors\":1,\"observed_selected_descriptors\":0,\"selected_entries\":0,\"other_entries\":0") != std::string::npos);
 #endif
     input.close();

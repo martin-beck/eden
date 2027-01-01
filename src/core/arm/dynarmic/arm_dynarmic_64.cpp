@@ -15,6 +15,9 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
 #include "dynarmic/interface/A64/config.h"
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
+#endif
 
 import common.memory;
 import common.settings;
@@ -362,8 +365,25 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.fastmem_pointer = std::nullopt;
         config.fastmem_exclusive_access = false;
     }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    m_initial_config = config;
+#endif
     m_jit.emplace(config);
 }
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+std::size_t ArmDynarmic64::InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates,
+                                         u64 load_base) {
+    auto config = *m_initial_config;
+    auto prepared = Dynarmic::A64::HotTier::Prepare(candidates, load_base, config);
+    const auto count = prepared.blocks->blocks.size();
+    if (count == 0) return 0;
+    config.precompiled_blocks = std::move(prepared.blocks);
+    m_jit.reset();
+    m_jit.emplace(config);
+    return count;
+}
+#endif
 
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
     m_jit->ClearExclusiveState();

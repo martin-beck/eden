@@ -68,6 +68,7 @@ struct ValidatedPrecompiledBlock {
     u64 descriptor;
     u64 start;
     u64 end;
+    A64::HotBlockCandidate candidate;
     void (*execute)(Jit&, std::int64_t&, void*) noexcept;
     void* context;
     std::shared_ptr<void> owner;
@@ -76,15 +77,18 @@ struct ValidatedPrecompiledBlock {
 struct PreparedConfig {
     UserConfig conf;
     std::vector<ValidatedPrecompiledBlock> blocks;
+    u64 load_base;
 };
 
 static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
     std::vector<ValidatedPrecompiledBlock> blocks;
-    if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() || !conf.enable_cycle_counting ||
+    if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() ||
         (conf.precompiled_blocks->callbacks &&
          (conf.precompiled_blocks->callbacks != conf.callbacks ||
           conf.precompiled_blocks->tpidrro_el0 != conf.tpidrro_el0 ||
-          conf.precompiled_blocks->check_halt_on_memory_access != conf.check_halt_on_memory_access))) {
+          conf.precompiled_blocks->check_halt_on_memory_access != conf.check_halt_on_memory_access ||
+          conf.precompiled_blocks->enable_cycle_counting != conf.enable_cycle_counting ||
+          conf.precompiled_blocks->wall_clock_cntpct != conf.wall_clock_cntpct))) {
         conf.precompiled_blocks.reset();
     } else {
         std::unordered_set<u64> seen;
@@ -95,7 +99,7 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
             const auto location = block.candidate.Validate(*conf.callbacks, conf.precompiled_blocks->load_base);
             if (!location || !seen.insert(location->UniqueHash()).second) continue;
             const auto pc = location->PC();
-            blocks.push_back({location->UniqueHash(), pc, pc + block.candidate.ByteSize() - 1,
+            blocks.push_back({location->UniqueHash(), pc, pc + block.candidate.ByteSize() - 1, block.candidate,
                               block.execute, block.context, block.owner});
         }
     }
@@ -105,7 +109,8 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
         conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
                                 OptimizationFlag::ReturnStackBuffer);
     }
-    return {std::move(conf), std::move(blocks)};
+    const u64 load_base = conf.precompiled_blocks ? conf.precompiled_blocks->load_base : 0;
+    return {std::move(conf), std::move(blocks), load_base};
 }
 
 struct Jit::Impl final {
@@ -114,22 +119,21 @@ public:
         : Impl(jit, PreparePrecompiledConfig(std::move(conf))) {}
 
     Impl(Jit* jit, PreparedConfig prepared)
-        : conf(std::move(prepared.conf))
+        : parent_jit(jit)
+        , conf(std::move(prepared.conf))
         , block_of_code(GenRunCodeCallbacks(this->conf.callbacks,
               this->conf.precompiled_blocks ? &GetCurrentPrecompiledBlockThunk : &GetCurrentBlockThunk,
               this, this->conf), JitStateInfo{jit_state}, this->conf.code_cache_size, GenRCP(this->conf))
         , emitter(block_of_code, this->conf, jit)
         , polyfill_options(GenPolyfillOptions(block_of_code))
+        , prepared_load_base(prepared.load_base)
+        , prepared_blocks(std::move(prepared.blocks))
     {
         ASSERT(this->conf.page_table_address_space_bits >= 12 && this->conf.page_table_address_space_bits <= 64);
-        for (const auto& block : prepared.blocks) {
-            constexpr std::size_t stub_reserve = 512;
-            if (block_of_code.SpaceRemaining() < stub_reserve) break;
-            block_of_code.EnsureMemoryCommitted(stub_reserve);
-            const auto entry = emitter.EmitPrecompiledStub(jit, block.execute, block.context);
-            precompiled.emplace(block.descriptor, PrecompiledEntry{
-                entry, block.start, block.end, block.owner});
+        if (!prepared_blocks.empty()) {
+            ::Common::PerformanceProfile::EnableNativeTransitions(emitter.ProfileSession());
         }
+        InstallPreparedBlocks();
     }
 
     ~Impl() = default;
@@ -302,6 +306,19 @@ public:
     }
 
 private:
+    void InstallPreparedBlocks() {
+        constexpr std::size_t stub_reserve = 512;
+        for (const auto& block : prepared_blocks) {
+            if (block_of_code.SpaceRemaining() < stub_reserve) break;
+            const auto location = block.candidate.Validate(*conf.callbacks, prepared_load_base);
+            if (!location || location->UniqueHash() != block.descriptor) continue;
+            block_of_code.EnsureMemoryCommitted(stub_reserve);
+            const auto entry = emitter.EmitPrecompiledStub(parent_jit, block.descriptor,
+                                                           block.execute, block.context);
+            precompiled.emplace(block.descriptor, PrecompiledEntry{entry, block.start, block.end, block.owner});
+        }
+    }
+
     static CodePtr GetCurrentBlockThunk(void* thisptr) {
         Jit::Impl* this_ = static_cast<Jit::Impl*>(thisptr);
         return this_->GetCurrentBlock();
@@ -391,6 +408,7 @@ private:
                 precompiled.clear();
                 block_of_code.ClearCache();
                 emitter.ClearCache();
+                if (conf.precompiled_blocks) InstallPreparedBlocks();
             } else {
                 for (auto it = precompiled.begin(); it != precompiled.end();) {
                     const auto range = boost::icl::discrete_interval<u64>::closed(it->second.start, it->second.end);
@@ -404,6 +422,7 @@ private:
     }
 
     IR::Block ir_block = {LocationDescriptor(0, FP::FPCR(0), false)};
+    Jit* const parent_jit;
     const UserConfig conf;
     A64JitState jit_state;
     BlockOfCode block_of_code;
@@ -416,6 +435,8 @@ private:
         std::shared_ptr<void> owner;
     };
     std::unordered_map<u64, PrecompiledEntry> precompiled;
+    const u64 prepared_load_base;
+    std::vector<ValidatedPrecompiledBlock> prepared_blocks;
     bool is_executing = false;
     bool invalidate_entire_cache = false;
     boost::icl::interval_set<u64> invalid_cache_ranges;

@@ -57,7 +57,11 @@ void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std
                             std::size_t ir_ops, std::size_t host_bytes) noexcept;
 std::uint64_t* BlockCounter(std::uint64_t session, std::uint64_t descriptor,
                             std::uint64_t guest_pc) noexcept;
+std::uint64_t* NativeBlockCounter(std::uint64_t session, std::uint64_t descriptor,
+                                  std::uint64_t guest_pc) noexcept;
 HotTransitionProbe TransitionProbe(std::uint64_t session, std::uint64_t descriptor) noexcept;
+void EnableNativeTransitions(std::uint64_t session) noexcept;
+HotTransitionProbe NativeTransitionProbe(std::uint64_t session, bool precompiled) noexcept;
 void ResetTransitionHistory(std::uint64_t session) noexcept;
 // Only call after emulation worker threads have stopped. Normal exits call this automatically.
 void WriteReport();

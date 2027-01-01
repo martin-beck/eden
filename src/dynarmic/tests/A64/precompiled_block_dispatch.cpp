@@ -115,7 +115,70 @@ TEST_CASE("A64 precompiled entry preserves halt and consumed cycles", "[a64][hot
     REQUIRE(env.ticks_left == 3);
 }
 
-TEST_CASE("A64 precompiled entry owns its context despite caller mutation", "[a64][hot-block]") {
+TEST_CASE("A64 precompiled entry reinstalls after full clear when code is unchanged", "[a64][hot-block]") {
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000000};
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, env.code_mem);
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecuteIncrement, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetPC(0x1040);
+    env.ticks_left = 2;
+    jit.Run();
+    REQUIRE(calls == 1);
+    jit.ClearCache();
+    jit.SetPC(0x1040);
+    env.ticks_left = 2;
+    jit.Run();
+    REQUIRE(calls == 2);
+    REQUIRE(jit.GetRegister(0) == 2);
+}
+
+TEST_CASE("A64 full clear revalidates the original load base", "[a64][hot-block]") {
+    struct MirroredEnv : A64TestEnv {
+        std::optional<std::uint32_t> MemoryReadCode(u64 address) override {
+            if (address == 0x2040) return 0x91000400;
+            if (address == 0x2044) return 0x14000000;
+            return A64TestEnv::MemoryReadCode(address);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000000};
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, env.code_mem);
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecuteIncrement, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetPC(0x1040);
+    env.ticks_left = 2;
+    jit.Run();
+    REQUIRE(calls == 1);
+
+    prepared->load_base = 0x2000;
+    env.code_mem[0] = 0x91000800; // Old address now adds two; new base retains original words.
+    jit.ClearCache();
+    jit.SetPC(0x1040);
+    env.ticks_left = 2;
+    jit.Run();
+    REQUIRE(calls == 1);
+    REQUIRE(jit.GetRegister(0) == 3);
+}
+
+TEST_CASE("A64 precompiled entry owns its context across full clears", "[a64][hot-block]") {
     A64TestEnv env;
     env.code_mem_start_address = 0x1040;
     env.code_mem = {0x91000400, 0x14000000};
@@ -145,7 +208,7 @@ TEST_CASE("A64 precompiled entry owns its context despite caller mutation", "[a6
     jit.SetPC(0x1040);
     env.ticks_left = 2;
     jit.Run();
-    REQUIRE(weak_calls.expired());
+    REQUIRE(*weak_calls.lock() == 2);
     REQUIRE(jit.GetRegister(0) == 2);
 }
 
