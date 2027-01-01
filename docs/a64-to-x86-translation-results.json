@@ -47,16 +47,17 @@
   ],
   "actual_precompiled_to_jit_transitions": null,
   "runtime_preparation": {
-    "status": "Opt-in test-reported preparation diagnostic; subset arithmetic independently reviewed, accepted identities not independently reproduced",
+    "status": "Opt-in test-reported preparation and 12-state-per-block production-bridge differential; independent review pending",
     "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
     "candidate_manifest_fnv1a64": "0x121d239c1e9eede1",
-    "prepared_blocks": 420,
-    "rejected_blocks": 580,
-    "recorded_entries": "18888231929",
-    "recorded_guest_work": "66484192512",
-    "static_instruction_instances": 1836,
-    "distinct_encoded_words": 1385,
-    "configuration": "Default A64 test configuration; memory-callback IR rejected; not installed in Eden"
+    "prepared_blocks": 1000,
+    "rejected_blocks": 0,
+    "recorded_entries": "56177240896",
+    "recorded_guest_work": "415522334812",
+    "static_instruction_instances": 8608,
+    "distinct_encoded_words": 5440,
+    "production_bridge_randomized_states_per_block": 12,
+    "configuration": "A64 test configuration with memory-abort checks and callback-backed memory; not installed in Eden"
   },
   "dynarmic_boundary_proxy": {
     "status": "resolved",

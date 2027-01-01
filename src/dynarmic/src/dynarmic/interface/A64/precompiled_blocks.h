@@ -26,6 +26,10 @@ struct PrecompiledBlock {
 struct PrecompiledBlockSet {
     std::uint64_t load_base;
     std::vector<PrecompiledBlock> blocks;
+    // A prepared memory bridge is tied to the callbacks that own its address space.
+    UserCallbacks* callbacks{};
+    const std::uint64_t* tpidrro_el0{};
+    bool check_halt_on_memory_access{};
 };
 
 }  // namespace Dynarmic::A64

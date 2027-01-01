@@ -792,12 +792,12 @@ not install entries. LLVM lowering can now be linked into the x64 backend with
 `DYNARMIC_LLVM_HOT_TIER_RUNTIME=ON` and exposed through
 `A64::HotTier::Prepare`, but Eden does not configure this table for a loaded
 game. The runtime preparation validates the entire translated instruction
-span, rejects guest-memory callback blocks until state can be committed after
-a callback failure, and bounds native self-loops to one block per dispatch so
-halt and cache invalidation remain observable. This narrower accepted set has
-been checked against the pinned Amberlith manifest with the opt-in
+span and bounds native self-loops to one block per dispatch so halt and cache
+invalidation remain observable. Before callback-backed memory support was
+added, a narrower accepted set was checked against the pinned Amberlith manifest
+with the opt-in
 `EDEN_AMBERLITH_RUNTIME_ACCEPTANCE=1` census: 420 of 1,000 candidates
-prepared and 580 declined. Those 420 contain 1,836 static instruction
+were prepared and 580 declined. Those 420 contain 1,836 static instruction
 instances and 1,385 distinct encoded words; their recorded Dynarmic weights
 are 18,888,231,929 entries and 66,484,192,512 nominal guest-work units.
 The reviewer verified manifest hashes, spans, corpus totals, and the subset
@@ -969,9 +969,26 @@ verified all 1,000 rebased descriptors and 8,608 NRO instruction words. The
 local profile is `../../../benchmarks/hot-boundary-auto-20270101/cpu-profile.json`
 (SHA-256 `df42fa4a2fe5a98019456a3d711572744f9302ed0e12cc4fa5710ae60a4836c1`).
 These are descriptor-class boundaries in Dynarmic, **not** precompiled-to-JIT
-transfers. An integrated dispatcher does not yet exist. Instrumentation affects
+transfers. Dynarmic now has an opt-in prepared-block dispatcher, but Eden does
+not install game blocks yet. Instrumentation affects
 timing, so this run is not an execution-speed comparison. The first two manual
 base attempts are rejected because NRO ASLR changed between launches.
+
+## Production bridge preparation diagnostic
+
+With the pinned Amberlith NRO and 1,000-candidate manifest, the opt-in
+`EDEN_AMBERLITH_RUNTIME_ACCEPTANCE=1` test prepared all 1,000 blocks through
+`HotTier::Prepare`, covering 8,608 static instruction instances and 5,440
+distinct encoded words. Their historical Dynarmic profile weights total
+56,177,240,896 entries and 415,522,334,812 nominal guest-work units. In
+`EDEN_AMBERLITH_RUNTIME_DIFFERENTIAL=1`, each prepared entry ran against a
+baseline Dynarmic JIT for 12 randomized register and vector states with varied
+memory addresses;
+the test compared exit, PC, ticks, registers, flags, memory and callback
+effects. The comparison passed on the pinned corpus. This is finite test
+coverage, not proof for every input or a game run. Memory operations use
+callback-backed access, which may be slower than Eden's mapped fastmem path.
+No precompiled-to-JIT transitions or ROM-level speedup have been measured.
 
 ## Proposed hybrid execution
 

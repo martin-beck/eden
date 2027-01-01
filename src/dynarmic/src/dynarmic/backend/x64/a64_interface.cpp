@@ -80,7 +80,11 @@ struct PreparedConfig {
 
 static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
     std::vector<ValidatedPrecompiledBlock> blocks;
-    if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() || !conf.enable_cycle_counting) {
+    if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() || !conf.enable_cycle_counting ||
+        (conf.precompiled_blocks->callbacks &&
+         (conf.precompiled_blocks->callbacks != conf.callbacks ||
+          conf.precompiled_blocks->tpidrro_el0 != conf.tpidrro_el0 ||
+          conf.precompiled_blocks->check_halt_on_memory_access != conf.check_halt_on_memory_access))) {
         conf.precompiled_blocks.reset();
     } else {
         std::unordered_set<u64> seen;
@@ -196,6 +200,10 @@ public:
 
     void ClearHalt(HaltReason hr) {
         Atomic::And(&jit_state.halt_reason, ~static_cast<u32>(hr));
+    }
+
+    bool HasHaltReason(HaltReason hr) {
+        return Has(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)), hr);
     }
 
     u64 GetSP() const {
@@ -447,6 +455,10 @@ void Jit::HaltExecution(HaltReason hr) {
 
 void Jit::ClearHalt(HaltReason hr) {
     impl->ClearHalt(hr);
+}
+
+bool Jit::HasHaltReason(HaltReason hr) {
+    return impl->HasHaltReason(hr);
 }
 
 u64 Jit::GetSP() const {
