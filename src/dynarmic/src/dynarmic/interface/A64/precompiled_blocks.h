@@ -29,6 +29,7 @@ struct PrecompiledBlockSet {
     // A prepared memory bridge is tied to the callbacks that own its address space.
     UserCallbacks* callbacks{};
     const std::uint64_t* tpidrro_el0{};
+    std::uint32_t dczid_el0{4};
     bool check_halt_on_memory_access{};
     bool enable_cycle_counting{true};
     bool wall_clock_cntpct{};

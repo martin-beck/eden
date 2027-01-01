@@ -176,6 +176,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     blocks->load_base = load_base;
     blocks->callbacks = config.callbacks;
     blocks->tpidrro_el0 = config.tpidrro_el0;
+    blocks->dczid_el0 = config.dczid_el0;
     blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
     blocks->enable_cycle_counting = config.enable_cycle_counting;
     blocks->wall_clock_cntpct = config.wall_clock_cntpct;
@@ -223,7 +224,8 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 continue;
             }
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
-                                                               config.check_halt_on_memory_access);
+                                                               config.check_halt_on_memory_access,
+                                                               config.dczid_el0);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
                                                    config.enable_cycle_counting, page_table_reads,

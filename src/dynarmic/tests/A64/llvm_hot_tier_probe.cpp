@@ -1121,6 +1121,103 @@ TEST_CASE("A64: LLVM non-looping check-bit exits", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM DCZID config and prepared-set compatibility", "[a64][llvm-probe]") {
+    constexpr std::array code{0xd53b00e5u, 0x14000000u}; // mrs x5, dczid_el0; b .
+    constexpr std::array configurations{0u, 1u, 4u, 0x10u, 0x14u, 0x80000004u, 0xffffffffu};
+    std::mt19937_64 random{0xdc21d0};
+    for (const auto dczid : configurations) {
+        RecordingA64TestEnv env;
+        A64::UserConfig config{};
+        config.dczid_el0 = dczid;
+        auto block = MakeLoop(env, config, std::vector<std::uint32_t>{code.begin(), code.end()});
+        INFO("dczid=" << dczid);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == 2);
+        REQUIRE_THROWS_AS(LLVMIntegerLoop{block}, std::runtime_error);
+        LLVMIntegerLoop probe{block, nullptr, false, false, dczid};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 48; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = 0;
+            state.fpsr = static_cast<std::uint32_t>(random() & 0x0800001f);
+            state.ticks = block.CycleCount();
+            const auto initial = state;
+            probe.Run(&state);
+            baseline.Reset();
+            baseline.SetRegisters(initial.reg);
+            baseline.SetVectors(initial.vector);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(initial.fpcr);
+            baseline.SetFpsr(initial.fpsr);
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            REQUIRE(state.reg[5] == dczid);
+            for (std::size_t i = 0; i < state.vector.size(); ++i)
+                REQUIRE(state.vector[i] == baseline.GetVector(i));
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+
+        const auto candidate = A64::HotBlockCandidate::FromProfile(
+            0, 0, 0, 0, 8, std::vector<std::uint32_t>{code.begin(), code.end()});
+        REQUIRE(candidate);
+        const auto batch = A64::HotTier::Prepare({*candidate}, 0, config);
+        REQUIRE(batch.blocks->blocks.size() == 1);
+        REQUIRE(batch.rejected == 0);
+        REQUIRE(batch.blocks->dczid_el0 == dczid);
+        auto counted = std::make_shared<A64::PrecompiledBlockSet>(*batch.blocks);
+        CountedPreparedBlock counter{counted->blocks[0].execute, counted->blocks[0].context, 0};
+        counted->blocks[0].execute = ExecuteCountedPreparedBlock;
+        counted->blocks[0].context = &counter;
+        auto native_config = config;
+        native_config.precompiled_blocks = counted;
+        A64::Jit native{native_config};
+        native.SetPC(0);
+        env.ticks_left = 2;
+        native.Run();
+        REQUIRE(counter.hits == 1);
+        REQUIRE(native.GetRegister(5) == dczid);
+        REQUIRE(native.GetPC() == 4);
+        REQUIRE(env.ticks_left == 0);
+
+        auto mismatch_config = native_config;
+        mismatch_config.dczid_el0 ^= 0x10;
+        A64::Jit fallback{mismatch_config};
+        fallback.SetPC(0);
+        env.ticks_left = 2;
+        fallback.Run();
+        REQUIRE(counter.hits == 1);
+        REQUIRE(fallback.GetRegister(5) == mismatch_config.dczid_el0);
+        REQUIRE(fallback.GetPC() == 4);
+        REQUIRE(env.ticks_left == 0);
+
+        auto unbound = std::make_shared<A64::PrecompiledBlockSet>(*counted);
+        unbound->callbacks = nullptr;
+        mismatch_config.precompiled_blocks = unbound;
+        A64::Jit unbound_fallback{mismatch_config};
+        unbound_fallback.SetPC(0);
+        env.ticks_left = 2;
+        unbound_fallback.Run();
+        REQUIRE(counter.hits == 1);
+        REQUIRE(unbound_fallback.GetRegister(5) == mismatch_config.dczid_el0);
+        REQUIRE(unbound_fallback.GetPC() == 4);
+        REQUIRE(env.ticks_left == 0);
+    }
+}
+
 TEST_CASE("A64: LLVM true-arm self-loop and exit differential", "[a64][llvm-probe]") {
     std::mt19937_64 random{0xcb2a641};
     for (int variant = 0; variant < 3; ++variant) {

@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -289,6 +290,7 @@ public:
 bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeature features) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::A64GetTPIDRRO:
+    case IR::Opcode::A64GetDCZID:
         break;
     case IR::Opcode::A64GetX:
     case IR::Opcode::A64SetX:
@@ -656,13 +658,19 @@ public:
     using Entry = void (*)(ProbeState*);
 
     explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr,
-                             bool mapped_memory = false, bool check_memory_abort = false)
+                             bool mapped_memory = false, bool check_memory_abort = false,
+                             std::optional<std::uint32_t> dczid_el0 = std::nullopt)
         : cycle_count{block.CycleCount()}, shared_session{session} {
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
         }
         if (!SupportedTerminal(block)) {
             throw std::runtime_error{"unsupported terminal"};
+        }
+        if (!dczid_el0 && std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+                return inst.GetOpcode() == IR::Opcode::A64GetDCZID;
+            })) {
+            throw std::runtime_error{"DCZID requires a bound guest config"};
         }
         for (const auto& inst : block.instructions) {
             const auto opcode = inst.GetOpcode();
@@ -2847,6 +2855,9 @@ public:
                 }
                 case IR::Opcode::A64GetTPIDRRO:
                     value = LLVMBuildLoad2(builder, i64, slot(106), "tpidrro");
+                    break;
+                case IR::Opcode::A64GetDCZID:
+                    value = LLVMConstInt(i32, *dczid_el0, 0);
                     break;
                 case IR::Opcode::A64SetW: {
                     auto* address = slot(static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()));
