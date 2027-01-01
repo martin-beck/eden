@@ -159,7 +159,8 @@ void Liveness::PageTableFallback() noexcept { page_table_fallbacks.fetch_add(1, 
 void Liveness::Run(std::stop_token stop) noexcept {
     if (!Snapshot(false)) return;
     std::unique_lock lock{wait_mutex};
-    while (!stop.stop_requested()) {
+    // A stop arriving during a snapshot must still produce a final record.
+    while (true) {
         wake.wait_for(lock, stop, std::chrono::seconds{1}, [] { return false; });
         lock.unlock();
         const bool final = stop.stop_requested();

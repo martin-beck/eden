@@ -228,6 +228,22 @@ TEST_CASE("A64 hot-tier liveness requires an absolute opt-in path", "[a64][hot-b
 #endif
 }
 
+TEST_CASE("A64 hot-tier liveness finalizes an immediately released reporter", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        TemporaryJsonl output;
+        const auto path = output.path.string();
+        ScopedLivenessPath::Set(path.c_str());
+        auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+        REQUIRE(reporter);
+        reporter.reset();
+        INFO(path);
+        const auto final = FindSnapshot(output.path, 0, 0);
+        REQUIRE(final);
+        REQUIRE(final->final);
+    }
+}
+
 TEST_CASE("A64 hot-tier liveness snapshots dispatcher and concurrent bridge state", "[a64][hot-block][liveness]") {
     ScopedLivenessPath setting;
     TemporaryJsonl output;
