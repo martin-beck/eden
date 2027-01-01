@@ -5056,7 +5056,7 @@ TEST_CASE("A64: LLVM residual integer vector differential", "[a64][llvm-probe]")
         0x4e205ad5, // cnt v21.16b, v22.16b
         0x0e205b17, // cnt v23.8b, v24.8b
         0x6efb8f59, // cmeq v25.2d, v26.2d, v27.2d
-        0xb5fffeb4, // cbnz x20, start
+        0xb5fffed4, // cbnz x20, start
     });
     for (const auto& inst : block.instructions) {
         INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
@@ -5094,6 +5094,93 @@ TEST_CASE("A64: LLVM residual integer vector differential", "[a64][llvm-probe]")
             }
         }
         state.vector[27] = trial % 2 == 0 ? state.vector[26] : state.vector[27];
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
+TEST_CASE("A64: LLVM residual lane arithmetic differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4e628420, // add v0.8h, v1.8h, v2.8h
+        0x0e658483, // add v3.4h, v4.4h, v5.4h
+        0x6ea884e6, // sub v6.4s, v7.4s, v8.4s
+        0x2eab8549, // sub v9.2s, v10.2s, v11.2s
+        0x6e2e65ac, // umax v12.16b, v13.16b, v14.16b
+        0x2e31660f, // umax v15.8b, v16.8b, v17.8b
+        0x6eb46e72, // umin v18.4s, v19.4s, v20.4s
+        0x2eb76ed5, // umin v21.2s, v22.2s, v23.2s
+        0x4e9a7b38, // zip2 v24.4s, v25.4s, v26.4s
+        0x0f10a79b, // sxtl v27.4s, v28.4h
+        0x6e600bdd, // rev32 v29.8h, v30.8h
+        0x2e600820, // rev32 v0.4h, v1.4h
+        0xb5fffe94, // cbnz x20, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 13);
+    for (const auto opcode : {IR::Opcode::VectorAdd16, IR::Opcode::VectorSub32,
+                              IR::Opcode::VectorMaxU8, IR::Opcode::VectorMinU32,
+                              IR::Opcode::VectorInterleaveUpper32, IR::Opcode::VectorSignExtend16,
+                              IR::Opcode::VectorReverseElementsInWordGroups16}) {
+        INFO("IR opcode=" << IR::GetNameOf(opcode));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [opcode](const auto& inst) {
+            return inst.GetOpcode() == opcode;
+        }));
+    }
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x0001000100010001ULL},
+        std::uint64_t{0x7f80ff007f80ff00ULL}, std::uint64_t{0x8000800080008000ULL},
+        std::uint64_t{0x5555aaaa5555aaaaULL}, std::uint64_t{0xfefdfcfbfaf9f8f7ULL},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0x927136aa64};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 320) {
+            for (const auto source : {1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 19, 20, 22, 23, 25, 26, 28, 30}) {
+                state.vector[source] = {boundaries[(trial + source) % boundaries.size()],
+                                        boundaries[(trial / 8 + source) % boundaries.size()]};
+            }
+        }
         state.reg[20] = trial % 2;
         state.ticks = block.CycleCount();
         state.nzcv = random() & 0xf0000000;
