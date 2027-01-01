@@ -50,6 +50,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-live-min16-timeout-20270101",
+      "domain": "CPU",
+      "kind": "Excluded workstation diagnostic",
+      "experiment": "Amberlith filtered hybrid linked-dispatch liveness attempt",
+      "workload": "quick game level=3 frames=120 skip=game; min_words=16; 624 of 10,000 candidates prepared; liveness enabled",
+      "candidate": "No completed execution time or game result; CPU timer invalid",
+      "baseline": "No valid matched comparison",
+      "assessment": "Excluded from all compatibility and throughput comparisons. The one-run 900-second timeout stopped Eden before DONE, summary, frame verdicts or CPU timer output; the log has 718 complete early case records. The 866 valid JSONL snapshots show lookup and bridge counters continuing through the final sample, without proving a specific slow component or deadlock. Manifest failed, timed_out=true, exit -1. Raw manifest, log, liveness snapshots and lock owner are retained.",
+      "review": "Reviewed independently; timed-out compatibility diagnostic and excluded",
+      "source_sha256": "c23f7f52aaf1a8b4b5ecb03fe63f29898b5fd2eb89aea195d53e4c3008195cfe",
+      "source": {
+        "path": "../../benchmarks/hot-tier-live-min16-20270101/manifest.json",
+        "label": "hot-tier-live-min16-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
