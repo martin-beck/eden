@@ -82,11 +82,101 @@ struct ScopedMinWords {
 #endif
     }
 };
+
+struct ScopedPageTableReads {
+    std::optional<std::string> previous;
+
+    ScopedPageTableReads() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS")) previous = value;
+    }
+    ~ScopedPageTableReads() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
+#endif
+    }
+};
 #endif
 
 }  // namespace
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM page-table read opt-in preserves fallback and abort", "[a64][hot-block][llvm]") {
+    struct ReadEnv : A64TestEnv {
+        int direct_reads{};
+        int fallback_reads{};
+        bool direct_available{true};
+        bool abort_on_fallback{};
+        Dynarmic::A64::Jit* jit{};
+
+        bool TryReadHotTierScalar(std::uint64_t address, std::size_t size, std::uint64_t& value) override {
+            if (!direct_available || address != 0x2000 || size != 8) return false;
+            ++direct_reads;
+            value = 0x12345678;
+            return true;
+        }
+
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            if (address == 0x2000 && size == 8) ++fallback_reads;
+            const auto value = A64TestEnv::MemoryRead(address, size);
+            if (abort_on_fallback && address == 0x2000 && size == 8) {
+                jit->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+            }
+            return value;
+        }
+    } env;
+    ScopedMinWords min_words;
+    ScopedMinWords::Set(nullptr);
+    ScopedPageTableReads setting;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0xf9400020, 0x91000442, 0x14000000}; // LDR X0, [X1]; ADD X2, X2, #1; B .
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x100, env.code_mem);
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.check_halt_on_memory_access = true;
+
+    auto run = [&](const char* setting_value, bool direct, bool abort) {
+        ScopedPageTableReads::Set(setting_value);
+        env.direct_available = direct;
+        env.abort_on_fallback = abort;
+        env.direct_reads = 0;
+        env.fallback_reads = 0;
+        const auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, 0x1000, config);
+        REQUIRE(batch.rejected == 0);
+        REQUIRE(batch.blocks->blocks.size() == 1);
+        config.precompiled_blocks = batch.blocks;
+        Dynarmic::A64::Jit jit{config};
+        env.jit = &jit;
+        jit.SetPC(0x1040);
+        jit.SetRegister(1, 0x2000);
+        env.ticks_left = 3;
+        const auto reason = jit.Run();
+        REQUIRE(env.direct_reads == (setting_value && std::string{setting_value} == "1" && direct ? 1 : 0));
+        REQUIRE(env.fallback_reads == (env.direct_reads ? 0 : 1));
+        if (abort) {
+            REQUIRE(reason == Dynarmic::HaltReason::MemoryAbort);
+            REQUIRE(jit.GetPC() == 0x1040);
+            REQUIRE(jit.GetRegister(2) == 0);
+        } else {
+            REQUIRE_FALSE(reason);
+            REQUIRE(jit.GetRegister(2) == 1);
+            REQUIRE(jit.GetRegister(0) == (env.direct_reads ? 0x12345678 : env.A64TestEnv::MemoryRead(0x2000, 8)));
+        }
+        env.jit = nullptr;
+    };
+    run(nullptr, true, false);
+    run("invalid", true, false);
+    run("1", true, false);
+    run("1", false, false); // A live mark/unmap forces the ordinary callback.
+    run("1", false, true); // The fallback still stops at the faulting PC.
+}
+
 TEST_CASE("A64 LLVM minimum words filters installs without changing the manifest", "[a64][hot-block][llvm]") {
     ScopedMinWords setting;
     constexpr std::uint64_t load_base = 0x1000;

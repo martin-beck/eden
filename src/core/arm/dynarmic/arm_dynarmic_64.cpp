@@ -43,6 +43,12 @@ u64 DynarmicCallbacks64::MemoryRead(u64 vaddr, size_t size) {
     default: UNREACHABLE();
     }
 }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+bool DynarmicCallbacks64::TryReadHotTierScalar(u64 vaddr, size_t size, u64& value) {
+    if (m_debugger_enabled || m_parent.m_system.DebuggerEnabled()) return false;
+    return m_memory.TryReadHotTierScalar(vaddr, size, value);
+}
+#endif
 Dynarmic::A64::Vector DynarmicCallbacks64::MemoryRead128(u64 vaddr) {
     Common::PerformanceProfile::ScopedTimer timer{Common::PerformanceProfile::Metric::MemoryFallback};
     CheckMemoryAccess(vaddr, 16, Kernel::DebugWatchpointType::Read);

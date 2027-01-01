@@ -44,6 +44,9 @@ public:
     explicit DynarmicCallbacks64(ArmDynarmic64& parent, Kernel::KProcess* process);
 
     u64 MemoryRead(u64 vaddr, size_t size) override;
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    bool TryReadHotTierScalar(u64 vaddr, size_t size, u64& value) override;
+#endif
     Dynarmic::A64::Vector MemoryRead128(u64 vaddr) override;
     std::optional<u32> MemoryReadCode(u64 vaddr) override;
     void InstructionSynchronizationBarrierRaised() override {

@@ -22,6 +22,7 @@ struct Bridge {
     const std::uint64_t* tpidrro;
     bool check_memory_abort;
     bool enable_cycle_counting;
+    bool page_table_reads;
 };
 
 struct CallbackContext {
@@ -29,6 +30,7 @@ struct CallbackContext {
     Jit* jit;
     ProbeState* state;
     bool check_memory_abort;
+    bool page_table_reads;
 
     void CheckAbort() const noexcept {
         if (check_memory_abort && jit->HasHaltReason(HaltReason::MemoryAbort)) {
@@ -40,6 +42,11 @@ struct CallbackContext {
 std::uint64_t ReadMemory(void* context, std::uint64_t address, std::uint64_t size) noexcept {
     const auto& bridge = *static_cast<CallbackContext*>(context);
     try {
+        std::uint64_t direct{};
+        if (bridge.page_table_reads && bridge.callbacks->TryReadHotTierScalar(address, static_cast<std::size_t>(size), direct)) {
+            bridge.CheckAbort();
+            return direct;
+        }
         const auto value = bridge.callbacks->MemoryRead(address, static_cast<std::size_t>(size));
         bridge.CheckAbort();
         return value;
@@ -99,7 +106,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         for (auto mask = bridge.compiled->vector_reads; mask; mask &= mask - 1) {
             state.vector[std::countr_zero(mask)] = jit.GetVector(std::countr_zero(mask));
         }
-        CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort};
+        CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort, bridge.page_table_reads};
         state.memory_context = &memory;
         state.read_memory = ReadMemory;
         state.write_memory = WriteMemory;
@@ -134,6 +141,8 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     blocks->enable_cycle_counting = config.enable_cycle_counting;
     blocks->wall_clock_cntpct = config.wall_clock_cntpct;
     if (!config.callbacks) return {blocks, candidates.size()};
+    const char* page_table_reads_env = std::getenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
+    const bool page_table_reads = page_table_reads_env && std::strcmp(page_table_reads_env, "1") == 0;
     std::uint32_t min_words = 0;
     if (const char* text = std::getenv("EDEN_A64_HOT_TIER_MIN_WORDS")) {
         const char* end = text + std::strlen(text);
@@ -168,7 +177,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                                                                config.check_halt_on_memory_access);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
-                                                   config.enable_cycle_counting);
+                                                   config.enable_cycle_counting, page_table_reads);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         } catch (...) {
             ++rejected;

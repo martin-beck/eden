@@ -18,6 +18,7 @@ add_executable(tests
     common/undefined_fix.cpp
     common/unique_function.cpp
     core/amberlith_cpu_timer.cpp
+    core/arm_hot_tier_page_table.cpp
     core/amiibo_crypto.cpp
     core/arm_simd_round_narrow.cpp
     core/arm_simd_round_int.cpp

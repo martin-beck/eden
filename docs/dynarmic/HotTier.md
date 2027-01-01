@@ -919,6 +919,15 @@ LLVM/Dynarmic ordering still favored Dynarmic. These callbacks are a synthetic
 test boundary, not Eden's fastmem path; matching page-table, fault and
 invalidation semantics remains necessary before a gameplay throughput claim.
 
+An experimental Eden runtime path enables live page-table scalar reads only
+with `EDEN_A64_HOT_TIER_PAGE_TABLE_READS=1`. It reads ordinary unmarked pages
+within a single page and otherwise retains the memory callback, including for
+debug, unmapped and rasterizer-tracked read-protected pages. Writes, 128-bit reads
+and exclusives are unchanged. Focused tests cover live page-entry changes in
+the helper and prepared dispatch with a mock callback separately; they do not
+yet exercise a real `Core::Memory` remap through a prepared game block. The
+flag is off by default, and this work has no measured Amberlith speed result.
+
 ### Test-only mapped memory experiment
 
 The LLVM test lowering now optionally checks a supplied contiguous byte span

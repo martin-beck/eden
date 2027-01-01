@@ -26,6 +26,9 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+#include "core/arm/dynarmic/hot_tier_page_table.h"
+#endif
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/host1x/host1x.h"
@@ -911,6 +914,13 @@ bool Memory::IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) c
 
     return true;
 }
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+bool Memory::TryReadHotTierScalar(Common::ProcessAddress address, std::size_t width, u64& value) const {
+    return impl->current_page_table && !impl->IsReadProtected(GetInteger(address), width) &&
+           Core::Memory::TryReadHotTierScalar(*impl->current_page_table, GetInteger(address), width, value);
+}
+#endif
 
 u8* Memory::GetPointer(Common::ProcessAddress vaddr) {
     return impl->GetPointer(vaddr);

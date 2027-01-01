@@ -131,6 +131,10 @@ public:
      */
     [[nodiscard]] bool IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) const;
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    [[nodiscard]] bool TryReadHotTierScalar(Common::ProcessAddress address, std::size_t width, u64& value) const;
+#endif
+
     /**
      * Gets a pointer to the given address.
      *

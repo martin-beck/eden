@@ -99,6 +99,11 @@ struct UserCallbacks {
     virtual std::uint64_t MemoryRead(VAddr vaddr, std::size_t size) = 0;
     virtual Vector MemoryRead128(VAddr vaddr) = 0;
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    // Optional live page-table scalar read for the prepared LLVM bridge only.
+    virtual bool TryReadHotTierScalar(VAddr, std::size_t, std::uint64_t&) { return false; }
+#endif
+
     // Writes through these callbacks may not be aligned.
     virtual void MemoryWrite(VAddr vaddr, std::uint64_t value, std::size_t size) = 0;
     virtual void MemoryWrite128(VAddr vaddr, Vector value) = 0;
