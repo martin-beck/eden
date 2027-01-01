@@ -488,6 +488,8 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::VectorEqual8:
     case IR::Opcode::VectorEqual16:
     case IR::Opcode::VectorEqual32:
+    case IR::Opcode::VectorEqual64:
+    case IR::Opcode::VectorGreaterS16:
     case IR::Opcode::VectorAdd32:
     case IR::Opcode::VectorAdd64:
     case IR::Opcode::VectorMinS32:
@@ -495,15 +497,21 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::VectorMaxU32:
     case IR::Opcode::VectorDeinterleaveEven16:
     case IR::Opcode::VectorDeinterleaveEven32:
+    case IR::Opcode::VectorDeinterleaveEven8:
+    case IR::Opcode::VectorDeinterleaveEven64:
     case IR::Opcode::VectorInterleaveUpper8:
     case IR::Opcode::VectorInterleaveUpper16:
     case IR::Opcode::VectorInterleaveLower8:
     case IR::Opcode::VectorInterleaveLower16:
+    case IR::Opcode::VectorInterleaveLower32:
     case IR::Opcode::VectorInterleaveLower64:
+    case IR::Opcode::VectorPopulationCount:
     case IR::Opcode::VectorMultiply32:
     case IR::Opcode::VectorPairedMaxU32:
     case IR::Opcode::VectorPairedMaxU8:
     case IR::Opcode::VectorPairedMinU8:
+    case IR::Opcode::VectorPairedAdd8:
+    case IR::Opcode::VectorPairedAddLower8:
     case IR::Opcode::VectorBroadcast8:
     case IR::Opcode::VectorBroadcast16:
     case IR::Opcode::VectorBroadcast32:
@@ -1034,6 +1042,17 @@ public:
                         i128, "equal_word_vector");
                     break;
                 }
+                case IR::Opcode::VectorEqual64:
+                case IR::Opcode::VectorGreaterS16: {
+                    const bool half = inst.GetOpcode() == IR::Opcode::VectorGreaterS16;
+                    auto* lanes = LLVMVectorType(half ? i16 : i64, half ? 8 : 2);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "compare_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "compare_rhs");
+                    auto* compared = LLVMBuildICmp(builder, half ? LLVMIntSGT : LLVMIntEQ, lhs, rhs, "compared_lanes");
+                    value = LLVMBuildBitCast(builder, LLVMBuildSExt(builder, compared, lanes, "compare_masks"),
+                        i128, "compare_vector");
+                    break;
+                }
                 case IR::Opcode::VectorMinS32:
                 case IR::Opcode::VectorMaxS32:
                 case IR::Opcode::VectorMaxU32: {
@@ -1047,22 +1066,29 @@ public:
                         i128, "selected_word_vector");
                     break;
                 }
+                case IR::Opcode::VectorDeinterleaveEven8:
                 case IR::Opcode::VectorDeinterleaveEven16:
                 case IR::Opcode::VectorDeinterleaveEven32:
+                case IR::Opcode::VectorDeinterleaveEven64:
                 case IR::Opcode::VectorInterleaveUpper8:
                 case IR::Opcode::VectorInterleaveUpper16:
                 case IR::Opcode::VectorInterleaveLower8:
                 case IR::Opcode::VectorInterleaveLower16:
+                case IR::Opcode::VectorInterleaveLower32:
                 case IR::Opcode::VectorInterleaveLower64: {
-                    const bool deinterleave = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven16 ||
-                                              inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven32;
+                    const bool deinterleave = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven8 ||
+                                              inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven16 ||
+                                              inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven32 ||
+                                              inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven64;
                     const bool upper = inst.GetOpcode() == IR::Opcode::VectorInterleaveUpper8 ||
                                        inst.GetOpcode() == IR::Opcode::VectorInterleaveUpper16;
                     const bool half_lanes = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven16 ||
                                             inst.GetOpcode() == IR::Opcode::VectorInterleaveUpper16 ||
                                             inst.GetOpcode() == IR::Opcode::VectorInterleaveLower16;
-                    const bool word_lanes = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven32;
-                    const bool long_lanes = inst.GetOpcode() == IR::Opcode::VectorInterleaveLower64;
+                    const bool word_lanes = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven32 ||
+                                            inst.GetOpcode() == IR::Opcode::VectorInterleaveLower32;
+                    const bool long_lanes = inst.GetOpcode() == IR::Opcode::VectorDeinterleaveEven64 ||
+                                            inst.GetOpcode() == IR::Opcode::VectorInterleaveLower64;
                     const unsigned count = long_lanes ? 2 : word_lanes ? 4 : half_lanes ? 8 : 16;
                     auto* lanes = LLVMVectorType(long_lanes ? i64 : word_lanes ? i32 : half_lanes ? i16 : i8, count);
                     auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "shuffle_lhs");
@@ -1158,6 +1184,48 @@ public:
                     auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "add_long_lhs");
                     auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "add_long_rhs");
                     value = LLVMBuildBitCast(builder, LLVMBuildAdd(builder, lhs, rhs, "add_long_lanes"), i128, "add_long_vector");
+                    break;
+                }
+                case IR::Opcode::VectorPairedAdd8:
+                case IR::Opcode::VectorPairedAddLower8: {
+                    const bool lower = inst.GetOpcode() == IR::Opcode::VectorPairedAddLower8;
+                    const unsigned half = lower ? 4 : 8;
+                    auto* lanes = LLVMVectorType(i8, 16);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "paired_add_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "paired_add_rhs");
+                    LLVMValueRef even_indices[16], odd_indices[16];
+                    for (unsigned index = 0; index < 16; ++index) {
+                        const unsigned source = index < half ? index * 2 :
+                                                index < 2 * half ? 16 + (index - half) * 2 : 0;
+                        even_indices[index] = LLVMConstInt(i32, source, 0);
+                        odd_indices[index] = LLVMConstInt(i32, source + 1, 0);
+                    }
+                    auto* even = LLVMBuildShuffleVector(builder, lhs, rhs, LLVMConstVector(even_indices, 16), "paired_even");
+                    auto* odd = LLVMBuildShuffleVector(builder, lhs, rhs, LLVMConstVector(odd_indices, 16), "paired_odd");
+                    auto* sum = LLVMBuildBitCast(builder, LLVMBuildAdd(builder, even, odd, "paired_byte_sums"),
+                        i128, "paired_add_vector");
+                    value = lower ? LLVMBuildZExt(builder, LLVMBuildTrunc(builder, sum, i64, "lower_sums"),
+                        i128, "zero_upper_sums") : sum;
+                    break;
+                }
+                case IR::Opcode::VectorPopulationCount: {
+                    auto* lanes = LLVMVectorType(i8, 16);
+                    auto* input = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "count_bytes");
+                    auto splat = [&](unsigned byte) {
+                        LLVMValueRef elements[16];
+                        for (auto& element : elements) element = LLVMConstInt(i8, byte, 0);
+                        return LLVMConstVector(elements, 16);
+                    };
+                    auto* first = LLVMBuildSub(builder, input,
+                        LLVMBuildAnd(builder, LLVMBuildLShr(builder, input, splat(1), "count_shift_1"),
+                            splat(0x55), "count_mask_1"), "count_pairs");
+                    auto* second = LLVMBuildAdd(builder, LLVMBuildAnd(builder, first, splat(0x33), "count_low_pairs"),
+                        LLVMBuildAnd(builder, LLVMBuildLShr(builder, first, splat(2), "count_shift_2"),
+                            splat(0x33), "count_high_pairs"), "count_quads");
+                    auto* result = LLVMBuildAnd(builder,
+                        LLVMBuildAdd(builder, second, LLVMBuildLShr(builder, second, splat(4), "count_shift_4"),
+                            "count_eights"), splat(0x0f), "count_result");
+                    value = LLVMBuildBitCast(builder, result, i128, "population_vector");
                     break;
                 }
                 case IR::Opcode::VectorPairedMaxU32:
