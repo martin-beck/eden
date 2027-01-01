@@ -114,6 +114,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-perf-c1-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed candidate",
+      "experiment": "Amberlith same-binary filtered LLVM/Dynarmic hybrid bracket C1",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 167/10,000 blocks prepared with min_words=16, guarded reads and write rejection",
+      "candidate": "642.603491 s guest-main-thread Run to DONE; render-thread mean 12.052 ms",
+      "baseline": "B1 same-binary Dynarmic-only guest timer 428.223255 s; C2/B2 bracket still pending",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and settings pins match B1. The observed one-pair timer difference is 214.380236 s; this includes host/graphics work and cannot establish a stable regression or isolated CPU cost without the completed bracket and host-load review. Pre-run LLVM preparation is outside the timer; runtime JIT is included.",
+      "review": "Reviewed independently; valid descriptive candidate only, no speedup or slowdown conclusion",
+      "source_sha256": "cd128ce5255961c0977ee43185407383b17aee37240eef7df4f63465e87e23bb",
+      "source": {
+        "path": "../../benchmarks/hot-tier-perf-c1-20270101/manifest.json",
+        "label": "hot-tier-perf-c1-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
