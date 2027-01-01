@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 966 / 1,000 |
-| Share of full-profile guest-work proxy for those 966 blocks | 97.1442% |
+| Eligible and isolated differential-tested at optimized-IR level | 967 / 1,000 |
+| Share of full-profile guest-work proxy for those 967 blocks | 97.2819% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -461,6 +461,16 @@ The fixed hidden census admits 966 / 1,000 blocks, 97.1442% of full-profile
 guest-work proxy, and passes 10,100,102 assertions. This remains a test-only
 probe result; no emulator dispatcher routes execution to it.
 
+`A64GetTPIDRRO` reads an explicit value in the probe state. A 512-trial linked
+loop differential checks both a null configured pointer (zero) and a live
+configured pointer whose value changes on every run, comparing full register
+and vector state, PC, ticks, NZCV, FPCR and FPSR (34,824 assertions). The fixed
+hidden census admits 967 / 1,000 blocks, 97.2819% of full-profile guest-work
+proxy, with 10,106,152 assertions passed. The hidden census config uses a
+null thread-register pointer; its per-block result alone would not prove the
+non-null case. A production ABI must supply the current thread value at each
+entry and retain the baseline pointer-read timing semantics.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -477,8 +487,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 966 isolated
-differential blocks represent 97.1442%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 967 isolated
+differential blocks represent 97.2819%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -500,8 +510,8 @@ unlocked another three, including rank zero; nearest-even D-to-S conversion
 unlocked two; callback-backed vector128 memory and zero initialization
 unlocked five more; integer near-miss lowerings unlocked 33 more; zero-scale
 signed FP64-to-S64 toward-zero conversion unlocked ten more; conditional NZCV
-selection unlocked twelve more. The leading remaining near misses are vector
-arithmetic, thread state and FP sqrt. Next prioritize those and the remaining
+selection unlocked twelve more; thread-register reads unlocked one. The leading
+remaining near misses are vector arithmetic and FP sqrt. Next prioritize those and the remaining
 signed rounding mode, then memory fault
 semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must

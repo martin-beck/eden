@@ -71,6 +71,7 @@ struct ProbeState {
     std::uint64_t fpcr{};
     void (*read_memory128)(void*, std::uint64_t, std::uint64_t*){};
     void (*write_memory128)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
+    std::uint64_t tpidrro{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -84,6 +85,7 @@ static_assert(offsetof(ProbeState, fpsr) == 102 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, fpcr) == 103 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, read_memory128) == 104 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, write_memory128) == 105 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, tpidrro) == 106 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     bool contaminate_host_fp = false;
@@ -199,6 +201,8 @@ void CheckLLVM(LLVMErrorRef error) {
 
 bool SupportedOperation(const IR::Inst& inst) {
     switch (inst.GetOpcode()) {
+    case IR::Opcode::A64GetTPIDRRO:
+        break;
     case IR::Opcode::A64GetX:
     case IR::Opcode::A64SetX:
     case IR::Opcode::A64GetW:
@@ -1328,6 +1332,9 @@ public:
                     LLVMBuildStore(builder, resolve(inst.GetArg(1), i64), address);
                     break;
                 }
+                case IR::Opcode::A64GetTPIDRRO:
+                    value = LLVMBuildLoad2(builder, i64, slot(106), "tpidrro");
+                    break;
                 case IR::Opcode::A64SetW: {
                     auto* address = slot(static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()));
                     LLVMBuildStore(builder, LLVMBuildZExt(builder, resolve(inst.GetArg(1), i32), i64, "set_w"), address);
@@ -4024,6 +4031,65 @@ TEST_CASE("A64: LLVM integer near-miss mixed block differential", "[a64][llvm-pr
         REQUIRE(state.nzcv == baseline.GetPstate());
         REQUIRE(state.fpcr == baseline.GetFpcr());
         REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
+TEST_CASE("A64: LLVM TPIDRRO linked loop differential", "[a64][llvm-probe]") {
+    std::mt19937_64 random{0x71d220};
+    for (bool configured : {false, true}) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        std::uint64_t tpidrro = 0;
+        config.tpidrro_el0 = configured ? &tpidrro : nullptr;
+        auto block = MakeLoop(env, config, {
+            0xd53bd060, // mrs x0, tpidrro_el0
+            0xca020001, // eor x1, x0, x2
+            0xb5ffffc9, // cbnz x9, start
+        });
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == 3);
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::A64GetTPIDRRO;
+        }));
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (int trial = 0; trial < 256; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+            tpidrro = trial % 4 == 0 ? 0 : trial % 4 == 1 ? 0xffffffffffffffffULL : random();
+            state.tpidrro = configured ? tpidrro : 0;
+            state.reg[9] = trial % 2;
+            state.ticks = block.CycleCount() * (state.reg[9] ? 1 + trial % 3 : 1);
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = trial % 2 ? 0 : 1ULL << 24;
+            state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+            const auto initial = state;
+            probe.Run(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("configured=" << configured << " trial=" << trial);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
     }
 }
 
