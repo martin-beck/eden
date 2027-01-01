@@ -31,6 +31,7 @@
 
 #include "dynarmic/frontend/A64/a64_location_descriptor.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
+#include "dynarmic/backend/x64/host_feature.h"
 #include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
 #include "dynarmic/common/fp/info.h"
@@ -225,6 +226,27 @@ std::uint32_t ProbeDoubleToSignedWordFallback(std::uint64_t bits, ProbeState* st
     return static_cast<std::uint32_t>(result);
 }
 
+std::uint32_t ProbeDoubleToSignedWordFloor(std::uint64_t bits, ProbeState* state) {
+    ScopedProbeHostMxcsr host_fp;
+    FP::FPSR fpsr{0};
+    const auto result = FP::FPToFixed<std::uint64_t>(32, bits, 0, false,
+        FP::FPCR{static_cast<std::uint32_t>(state->fpcr)}, FP::RoundingMode::TowardsMinusInfinity, fpsr);
+    constexpr std::uint64_t fraction_mask = 0x000fffffffffffffULL;
+    const auto magnitude = bits & 0x7fffffffffffffffULL;
+    const auto exponent = (magnitude >> 52) & 0x7ff;
+    const auto fraction = magnitude & fraction_mask;
+    const bool nan = exponent == 0x7ff && fraction != 0;
+    const bool signaling_nan = nan && (fraction & 0x0008000000000000ULL) == 0;
+    const bool negative_overflow = (bits >> 63) && !nan && magnitude > 0x41e0000000000000ULL;
+    const bool flushed = (state->fpcr & (1ULL << 24)) && exponent == 0;
+    const bool fractional = exponent < 1023 ||
+        (exponent < 1075 && (fraction & ((1ULL << (1075 - exponent)) - 1)) != 0);
+    // The x64 JIT rounds before clamping positive values; it reports the host conversion flags.
+    state->fpsr |= (signaling_nan || negative_overflow ? 1U : 0U) |
+                   (exponent != 0x7ff && magnitude != 0 && !flushed && fractional ? 0x10U : 0U);
+    return static_cast<std::uint32_t>(result);
+}
+
 std::uint32_t ProbeDoubleToUnsignedWordCeil(std::uint64_t bits, ProbeState* state) {
     ScopedProbeHostMxcsr host_fp;
     FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
@@ -264,7 +286,7 @@ public:
     std::uint64_t next_symbol{};
 };
 
-bool SupportedOperation(const IR::Inst& inst) {
+bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeature features) {
     switch (inst.GetOpcode()) {
     case IR::Opcode::A64GetTPIDRRO:
         break;
@@ -433,6 +455,9 @@ bool SupportedOperation(const IR::Inst& inst) {
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
                (inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero) ||
+                (inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32 &&
+                 (features & Backend::X64::HostFeature::SSE41) == Backend::X64::HostFeature::SSE41 &&
+                 inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity)) ||
                 (inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 &&
                  inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieAwayFromZero)));
     case IR::Opcode::FPRoundInt32:
@@ -567,6 +592,10 @@ bool SupportedOperation(const IR::Inst& inst) {
         return false;
     }
     return true;
+}
+
+bool SupportedOperation(const IR::Inst& inst) {
+    return SupportedOperationWithFeatures(inst, Backend::X64::GetHostFeatures());
 }
 
 bool SupportedOperations(const IR::Block& block) {
@@ -2012,6 +2041,16 @@ public:
                     const bool word = inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32;
                     auto* result_type = word ? i32 : i64;
                     auto* bits = resolve(inst.GetArg(0), i64);
+                    if (word && inst.GetArg(2).GetImmediateAsU64() ==
+                        static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity)) {
+                        LLVMTypeRef params[] = {i64, pointer};
+                        auto* callback_type = LLVMFunctionType(i32, params, 2, 0);
+                        auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                            reinterpret_cast<std::uintptr_t>(&ProbeDoubleToSignedWordFloor), 0), pointer);
+                        LLVMValueRef args[] = {bits, state};
+                        value = LLVMBuildCall2(builder, callback_type, callback, args, 2, "floor_signed_word");
+                        break;
+                    }
                     if (inst.GetArg(2).GetImmediateAsU64() ==
                         static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieAwayFromZero)) {
                         LLVMTypeRef params[] = {i64, pointer};

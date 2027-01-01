@@ -29,11 +29,11 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 </dl></section>
 <section><h2>Top 10,000 expansion</h2><dl>
 <div><dt>Selected profiled blocks</dt><dd>10,000 / 41,125<small>99.9998% of recorded nominal guest work</small></dd></div>
-<div><dt>LLVM-prepared and differential-tested</dt><dd>9,934 / 10,000<small>66 rejected; 12 randomized states per prepared block</small></dd></div>
-<div><dt>Prepared guest-work proxy</dt><dd>99.9986%<small>418,210,575,760 nominal units; not host performance</small></dd></div>
-<div><dt>Prepared block entries</dt><dd>99.9985%<small>56,878,401,624 recorded Dynarmic entries, not LLVM executions</small></dd></div>
-<div><dt>Static encoded instruction instances</dt><dd>72,537 / 73,507<small>34,554 distinct encodings in prepared blocks</small></dd></div>
-</dl><p class="meta">Offline opt-in preparation and differential against Dynarmic; no workstation ROM execution or performance comparison. The 10,000-row manifest SHA-256 is <code>cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d</code> and FNV-1a is <code>0xc089ddb91819928b</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+<div><dt>LLVM-prepared and differential-tested</dt><dd>9,940 / 10,000<small>60 rejected; 12 randomized states per prepared block</small></dd></div>
+<div><dt>Prepared guest-work proxy</dt><dd>99.9989%<small>418,211,829,061 nominal units; not host performance</small></dd></div>
+<div><dt>Prepared block entries</dt><dd>99.9987%<small>56,878,534,983 recorded Dynarmic entries, not LLVM executions</small></dd></div>
+<div><dt>Static encoded instruction instances</dt><dd>72,587 / 73,507<small>34,564 distinct encodings in prepared blocks</small></dd></div>
+</dl><p class="meta">Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1; no completed matched workstation performance comparison. The 10,000-row manifest SHA-256 is <code>cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d</code> and FNV-1a is <code>0xc089ddb91819928b</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
 <section><h2>Instruction families</h2><p>5 broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected 1,000, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody><tr><th scope="row">Integer</th><td>29.35%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
 <tr><th scope="row">FP / SIMD</th><td>29.98%</td><td>Observed in fully tested selected blocks; no family-wide certification</td></tr>
