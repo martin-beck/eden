@@ -1763,12 +1763,17 @@ static void EmitRSqrtEstimate(BlockOfCode& code, EmitContext& ctx, IR::Inst* ins
             code.vptest(result, result);
             code.jnz(*bad_values, code.T_NEAR);
 
+            // The estimate's intermediate host arithmetic must not raise guest FP exceptions.
+            code.sub(rsp, 16);
+            code.stmxcsr(code.dword[rsp]);
             FCODE(sqrtp)(value, value);
             code.vmovaps(result, GetVectorOf<fsize, FP::FPValue<FPT, false, 0, 1>()>(code));
             FCODE(divp)(result, value);
 
             ICODE(padd)(result, GetVectorOf<fsize, (fsize == 32 ? 0x00004000 : 0x0000'0800'0000'0000)>(code));
             code.pand(result, xmm0);
+            code.ldmxcsr(code.dword[rsp]);
+            code.add(rsp, 16);
 
             code.L(*end);
 
