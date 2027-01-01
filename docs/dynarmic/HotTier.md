@@ -361,10 +361,10 @@ SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
 and FNV-1a64 `0xc089ddb91819928b`. Its first 1,000 entries are identical to
 the original manifest. It selects 418,215,607,467 of 418,216,379,757 nominal
 guest-work units (99.9998%), but selection is not translation support. With
-the opt-in runtime acceptance and differential flags, 9,919 of the 10,000
+the opt-in runtime acceptance and differential flags, 9,921 of the 10,000
 blocks prepared and passed 12 randomized production-bridge states per block
-against Dynarmic. They represent 418,188,792,786 nominal units (99.9934%).
-The other 81 candidates remain rejected; see the opt-in
+against Dynarmic. They represent 418,198,216,170 nominal units (99.9957%).
+The other 79 candidates remain rejected; see the opt-in
 `EDEN_AMBERLITH_REJECTION_REPORT=1` diagnostic for rank, PC, and first
 unsupported optimized IR operation. The old 24-state optimized-IR census
 still covers the first 1,000 only. These offline tests are not a measured
@@ -379,6 +379,12 @@ guest conversion should not. The recorded top-1,000 IR census now admits
 (previously 879 / 87.6121%); all 9,241,294 hidden assertions passed across
 three cases with zero text-span mismatches. This is eligibility and isolated
 correctness, not actual host CPU share or an installed Eden tier.
+
+A later zero-scale `FPDoubleToFixedU32` toward-plus-infinity lowering uses
+Dynarmic's software `FPToFixed` helper from precompiled code. Its 1,600-trial
+FPCR/FPSR differential and the 12-state production-bridge census admit two
+more pinned top-10,000 blocks. This extends correctness coverage; it does not
+establish a native conversion speed advantage.
 
 An opt-in two-million-iteration conversion loop benchmark ran three times
 with five samples per route on an i7-1360P Windows host. Mean milliseconds

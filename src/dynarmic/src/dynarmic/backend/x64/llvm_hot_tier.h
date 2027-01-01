@@ -225,6 +225,15 @@ std::uint32_t ProbeDoubleToSignedWordFallback(std::uint64_t bits, ProbeState* st
     return static_cast<std::uint32_t>(result);
 }
 
+std::uint32_t ProbeDoubleToUnsignedWordCeil(std::uint64_t bits, ProbeState* state) {
+    ScopedProbeHostMxcsr host_fp;
+    FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
+    const auto result = FP::FPToFixed<std::uint64_t>(32, bits, 0, true,
+        FP::FPCR{static_cast<std::uint32_t>(state->fpcr)}, FP::RoundingMode::TowardsPlusInfinity, fpsr);
+    state->fpsr = fpsr.Value();
+    return static_cast<std::uint32_t>(result);
+}
+
 void CheckLLVM(LLVMErrorRef error) {
     if (!error) {
         return;
@@ -408,7 +417,8 @@ bool SupportedOperation(const IR::Inst& inst) {
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
                (inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero) ||
-                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity));
+                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity) ||
+                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsPlusInfinity));
     case IR::Opcode::FPSingleToFixedU32:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
@@ -1835,6 +1845,16 @@ public:
                 }
                 case IR::Opcode::FPDoubleToFixedU32: {
                     auto* bits = resolve(inst.GetArg(0), i64);
+                    if (inst.GetArg(2).GetImmediateAsU64() ==
+                        static_cast<std::uint64_t>(FP::RoundingMode::TowardsPlusInfinity)) {
+                        LLVMTypeRef params[] = {i64, pointer};
+                        auto* callback_type = LLVMFunctionType(i32, params, 2, 0);
+                        auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                            reinterpret_cast<std::uintptr_t>(&ProbeDoubleToUnsignedWordCeil), 0), pointer);
+                        LLVMValueRef args[] = {bits, state};
+                        value = LLVMBuildCall2(builder, callback_type, callback, args, 2, "ceil_unsigned_word");
+                        break;
+                    }
                     const auto zero = LLVMConstInt(i64, 0, 0);
                     const auto max_word = LLVMConstInt(i64, 0x41efffffffe00000ULL, 0);
                     const auto word_limit = LLVMConstInt(i64, 0x41f0000000000000ULL, 0);

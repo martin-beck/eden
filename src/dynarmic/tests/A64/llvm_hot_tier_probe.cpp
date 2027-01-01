@@ -2096,6 +2096,87 @@ TEST_CASE("A64: LLVM FP64 square root linked differential", "[a64][llvm-probe]")
     }
 }
 
+TEST_CASE("A64: LLVM double-to-unsigned-word ceiling differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e690020, // fcvtpu w0, d1
+        0x1e690062, // fcvtpu w2, d3
+        0x1e6900a4, // fcvtpu w4, d5
+        0xb5ffffa9, // cbnz x9, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 && inst.GetArg(2).IsImmediate() &&
+               inst.GetArg(2).GetImmediateAsU64() ==
+                   static_cast<std::uint64_t>(FP::RoundingMode::TowardsPlusInfinity);
+    }));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::bit_cast<std::uint64_t>(0.25), std::bit_cast<std::uint64_t>(0.5),
+        std::bit_cast<std::uint64_t>(1.5), std::bit_cast<std::uint64_t>(4294967294.5),
+        std::bit_cast<std::uint64_t>(4294967295.0), std::bit_cast<std::uint64_t>(4294967295.5),
+        std::bit_cast<std::uint64_t>(4294967296.0),
+        std::bit_cast<std::uint64_t>(-0.25), std::bit_cast<std::uint64_t>(-0.5),
+        std::bit_cast<std::uint64_t>(-1.0),
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0x7ff0000000000001ULL},
+        std::uint64_t{0xfff8000000000001ULL},
+    };
+    std::mt19937_64 random{0x8c32ce11};
+    for (int trial = 0; trial < 1600; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 1200) {
+            state.vector[1][0] = patterns[trial % patterns.size()];
+            state.vector[3][0] = patterns[(trial / patterns.size()) % patterns.size()];
+            state.vector[5][0] = patterns[(trial * 7) % patterns.size()];
+        }
+        state.reg[9] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = (((trial / 4) % 4) << 22) | ((trial % 2) << 24) | (((trial / 2) % 2) << 25);
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM double-to-unsigned-word conversion and callback isolation differential", "[a64][llvm-probe]") {
     RecordingA64TestEnv env;
     A64::UserConfig config{};
