@@ -769,7 +769,7 @@ That earlier test process peaked at 122.4 MiB working set, including the test
 harness and Dynarmic state. All 1,000
 blocks then passed the existing 24-state-per-block comparisons. These figures
 are preparation cost and process footprint, not an execution throughput result;
-the lowering and ORC session remain test-only and are not linked into Eden.
+this earlier 1,000-block probe does not establish production runtime coverage.
 
 The x64 Dynarmic backend now has an experimental prepared-entry table behind
 `UserConfig::precompiled_blocks`. It validates each candidate at construction,
@@ -788,8 +788,23 @@ memory callbacks. Twelve
 randomized states per block compare registers, PC, flags, ticks, callback events
 and memory effects with Dynarmic. This does not validate production callback
 lifetime, FP mode transitions, or all possible exits. Wall-clock configurations do
-not install entries. LLVM lowering is
-still linked only into tests, and Eden does not configure this table. The test
+not install entries. LLVM lowering can now be linked into the x64 backend with
+`DYNARMIC_LLVM_HOT_TIER_RUNTIME=ON` and exposed through
+`A64::HotTier::Prepare`, but Eden does not configure this table for a loaded
+game. The runtime preparation validates the entire translated instruction
+span, rejects guest-memory callback blocks until state can be committed after
+a callback failure, and bounds native self-loops to one block per dispatch so
+halt and cache invalidation remain observable. This narrower accepted set has
+been checked against the pinned Amberlith manifest with the opt-in
+`EDEN_AMBERLITH_RUNTIME_ACCEPTANCE=1` census: 420 of 1,000 candidates
+prepared and 580 declined. Those 420 contain 1,836 static instruction
+instances and 1,385 distinct encoded words; their recorded Dynarmic weights
+are 18,888,231,929 entries and 66,484,192,512 nominal guest-work units.
+The reviewer verified manifest hashes, spans, corpus totals, and the subset
+calculation method, but did not independently reproduce the accepted identities
+or exact accepted-subset sums. These are preparation
+diagnostics, not native game executions, full instruction-family coverage,
+or a speed result. The test
 bridge copies register state for each entry; the differential test alone is not
 a performance result or a claim that the 1,000 entries run in production.
 

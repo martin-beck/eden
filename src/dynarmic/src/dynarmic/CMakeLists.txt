@@ -198,6 +198,16 @@ if (ARCHITECTURE_x86_64)
     )
 endif()
 
+if (DYNARMIC_LLVM_HOT_TIER_RUNTIME)
+    target_sources(dynarmic PRIVATE
+        backend/x64/llvm_hot_tier.h
+        backend/x64/llvm_hot_tier_runtime.cpp
+        backend/x64/llvm_hot_tier_runtime.h)
+    target_include_directories(dynarmic PRIVATE ${LLVM_C_INCLUDE_DIR})
+    target_link_libraries(dynarmic PUBLIC ${LLVM_C_LIBRARY})
+    target_compile_definitions(dynarmic PUBLIC DYNARMIC_LLVM_HOT_TIER_RUNTIME=1)
+endif()
+
 if (ARCHITECTURE_arm64)
     target_link_libraries(dynarmic PRIVATE merry::oaknut)
 

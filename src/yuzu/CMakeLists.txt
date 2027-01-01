@@ -477,6 +477,10 @@ endif()
 
 # Remember that the linker is incredibly stupid.
 target_link_libraries(yuzu PRIVATE OpenSSL::SSL OpenSSL::Crypto SDL3::SDL3)
+if (WIN32 AND DYNARMIC_LLVM_HOT_TIER_RUNTIME)
+    add_custom_command(TARGET yuzu POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LLVM_C_DLL} $<TARGET_FILE_DIR:yuzu>)
+endif()
 
 create_target_directory_groups(yuzu)
 
