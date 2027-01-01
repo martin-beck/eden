@@ -740,6 +740,18 @@ Next validate code identity and memory fault semantics for routing. The
 be admitted by IR-level differential tests and real block exit tests before
 claiming a top-1,000 block is ready for production routing.
 
+The candidate identity gate now converts recorded PCs to image-relative offsets,
+keeps the FPCR location-descriptor bits, and compares every recorded instruction
+word through `MemoryReadCode` at the actual load address before preparation. The
+1,000-block census exercises this gate and repeats the top three blocks at a
+different load address through the LLVM/Dynarmic differential path. Separate
+tests cover changed
+or missing code, descriptor mismatch, span bounds and address overflow. This is
+not a durable installation guarantee: writes, remapping, and instruction-cache
+invalidation after validation must revoke native entries before they can execute.
+It does not establish a module-wide identity, match dynamic page permissions, or
+route any production execution to LLVM yet.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline

@@ -47,6 +47,7 @@
 #include "dynarmic/common/fp/op/FPConvert.h"
 #include "dynarmic/common/fp/op/FPToFixed.h"
 #include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/interface/A64/hot_block_manifest.h"
 #include "dynarmic/ir/acc_type.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/cond.h"
@@ -8370,6 +8371,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         std::uint64_t pc;
         std::uint32_t cycles;
         std::uint64_t weight;
+        A64::HotBlockCandidate identity;
     };
     std::vector<Candidate> candidates;
     std::set<std::uint64_t> seen_pcs;
@@ -8390,12 +8392,19 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         REQUIRE(seen_pcs.insert(pc).second);
         previous_weight = weight;
         const auto offset = static_cast<std::size_t>(relative);
+        std::vector<std::uint32_t> expected_words;
         for (std::uint32_t j = 0; j < cycles; ++j) {
             std::string expected_text;
             REQUIRE(static_cast<bool>(manifest >> expected_text));
-            REQUIRE(std::stoull(expected_text, nullptr, 0) == word(offset + j * 4));
+            const auto expected = std::stoull(expected_text, nullptr, 0);
+            REQUIRE(expected == word(offset + j * 4));
+            expected_words.push_back(static_cast<std::uint32_t>(expected));
         }
-        candidates.push_back({pc, cycles, weight});
+        auto identity = A64::HotBlockCandidate::FromProfile(pc, std::stoull(descriptor, nullptr, 0),
+                                                            load_base, text_offset, text_size,
+                                                            std::move(expected_words));
+        REQUIRE(identity);
+        candidates.push_back({pc, cycles, weight, std::move(*identity)});
     }
     std::string trailing;
     REQUIRE_FALSE(static_cast<bool>(manifest >> trailing));
@@ -8409,11 +8418,13 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     std::map<std::string, std::pair<std::size_t, std::uint64_t>> near_misses;
     std::vector<std::uint64_t> eligible_pcs;
     std::mt19937_64 random{0xa4b113};
-    for (std::size_t index = 0; index < 1000; ++index) {
-        const auto& candidate = candidates[index];
-        selected_work += candidate.weight;
+    for (std::size_t index = 0; index < 1003; ++index) {
+        const bool relocated = index >= 1000;
+        const auto& candidate = candidates[index % 1000];
+        if (!relocated) selected_work += candidate.weight;
         RecordingA64TestEnv env;
-        env.code_mem_start_address = candidate.pc;
+        const std::uint64_t actual_base = relocated ? 0x90171000 : load_base;
+        env.code_mem_start_address = actual_base + candidate.identity.ImageOffset();
         for (std::uint64_t i = 0; i < 128; ++i) {
             env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 37 + 11);
         }
@@ -8421,12 +8432,15 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         for (std::size_t i = 0; i < candidate.cycles; ++i) {
             env.code_mem.push_back(word(offset + i * 4));
         }
+        const auto verified_location = candidate.identity.Validate(env, actual_base);
+        REQUIRE(verified_location);
+        REQUIRE(verified_location->PC() == env.code_mem_start_address);
         A64::UserConfig config{};
         config.optimizations &= ~OptimizationFlag::BlockLinking;
         config.optimizations &= ~OptimizationFlag::FastDispatch;
         config.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
         config.callbacks = &env;
-        const A64::LocationDescriptor location{candidate.pc, {}};
+        const A64::LocationDescriptor location = *verified_location;
         IR::Block block{location};
         A64::Translate(block, location, config);
         Optimization::Optimize(block, config, {});
@@ -8505,7 +8519,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 if (indirect) {
                     for (auto& reg : state.reg) reg &= 0x0000fffffffffffcULL;
                 }
-                state.pc = candidate.pc;
+                state.pc = location.PC();
                 state.ticks = block.CycleCount();
                 state.nzcv = random() & 0xf0000000;
                 state.sp = trial % 3 == 0 ? 0x1000 + trial * 8 : random();
@@ -8545,7 +8559,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 }
                 env.ticks_left = initial.ticks;
                 baseline.Run();
-                INFO("pc=" << candidate.pc << " rank=" << index << " trial=" << trial);
+                INFO("pc=" << location.PC() << " rank=" << index << " trial=" << trial);
                 for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
                     INFO("register=" << reg);
                     REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
@@ -8574,9 +8588,11 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 env.reads.clear();
                 env.writes.clear();
             }
-            ++eligible_count;
-            eligible_work += candidate.weight;
-            eligible_pcs.push_back(candidate.pc);
+            if (!relocated) {
+                ++eligible_count;
+                eligible_work += candidate.weight;
+                eligible_pcs.push_back(candidate.pc);
+            }
         } else {
             for (const auto& name : missing)
                 blockers[name] += candidate.weight;
