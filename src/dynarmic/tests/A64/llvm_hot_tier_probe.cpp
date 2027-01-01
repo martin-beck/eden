@@ -5002,6 +5002,89 @@ TEST_CASE("A64: prepared DC ZVA write abort and halt match Dynarmic", "[a64][llv
     }
 }
 
+TEST_CASE("A64: LLVM unsigned variable long shifts differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x6ee24420, // ushl v0.2d, v1.2d, v2.2d
+        0x6ee44463, // ushl v3.2d, v3.2d, v4.2d (destination aliases data)
+        0x6ee544c5, // ushl v5.2d, v6.2d, v5.2d (destination aliases counts)
+        0x6ee84507, // ushl v7.2d, v8.2d, v8.2d (data and counts alias)
+        0x6ee94529, // ushl v9.2d, v9.2d, v9.2d (all operands alias)
+        0x6ee3440a, // ushl v10.2d, v0.2d, v3.2d (chained results)
+        0xb5ffff54, // cbnz x20, start
+    });
+    REQUIRE(block.CycleCount() == 7);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorLogicalVShift64;
+    }) == 6);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array<std::uint8_t, 18> counts{
+        0, 1, 2, 31, 32, 62, 63, 64, 65, 66, 127, 128, 129, 191, 192, 193, 254, 255,
+    };
+    constexpr std::array<std::uint64_t, 8> data{
+        0, 1, 0x7fffffffffffffffULL, 0x8000000000000000ULL,
+        0xfffffffffffffffeULL, 0xffffffffffffffffULL, 0x55555555aaaaaaaaULL, 0x8000000000000001ULL,
+    };
+    std::mt19937_64 random{0x6ee24420};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            for (const unsigned reg : {1U, 3U, 6U, 8U, 9U}) {
+                state.vector[reg] = {data[(trial + reg) % data.size()],
+                                     data[(trial / 8 + 3 * reg) % data.size()]};
+            }
+            for (const unsigned reg : {2U, 4U, 5U, 8U, 9U}) {
+                for (unsigned lane = 0; lane < 2; ++lane) {
+                    state.vector[reg][lane] = (state.vector[reg][lane] & ~std::uint64_t{0xff}) |
+                        counts[(trial + 7 * reg + lane * 11) % counts.size()];
+                }
+            }
+        }
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+
+    // USHL on a single 64-bit D lane is a reserved A64 encoding.
+    auto invalid_d = MakeLoop(env, config, {0x2ee24420, 0xd65f03c0});
+    REQUIRE_FALSE((SupportedOperations(invalid_d) && SupportedTerminal(invalid_d)));
+}
+
 TEST_CASE("A64: LLVM vector long subtraction differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};

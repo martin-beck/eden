@@ -594,6 +594,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorLogicalVShift8:
     case IR::Opcode::VectorLogicalVShift16:
     case IR::Opcode::VectorLogicalVShift32:
+    case IR::Opcode::VectorLogicalVShift64:
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
@@ -1299,11 +1300,13 @@ public:
                 }
                 case IR::Opcode::VectorLogicalVShift8:
                 case IR::Opcode::VectorLogicalVShift16:
-                case IR::Opcode::VectorLogicalVShift32: {
+                case IR::Opcode::VectorLogicalVShift32:
+                case IR::Opcode::VectorLogicalVShift64: {
                     const unsigned bits = inst.GetOpcode() == IR::Opcode::VectorLogicalVShift8 ? 8 :
-                                          inst.GetOpcode() == IR::Opcode::VectorLogicalVShift16 ? 16 : 32;
+                                          inst.GetOpcode() == IR::Opcode::VectorLogicalVShift16 ? 16 :
+                                          inst.GetOpcode() == IR::Opcode::VectorLogicalVShift32 ? 32 : 64;
                     const unsigned count = 128 / bits;
-                    auto* lane_type = bits == 8 ? i8 : bits == 16 ? i16 : i32;
+                    auto* lane_type = bits == 8 ? i8 : bits == 16 ? i16 : bits == 32 ? i32 : i64;
                     auto* lanes = LLVMVectorType(lane_type, count);
                     auto* bytes = LLVMVectorType(i8, count);
                     auto* input = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "vshift_words");
