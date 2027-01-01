@@ -22,15 +22,15 @@
     "selected_guest_work": "418215607467",
     "static_instruction_instances": 73507,
     "distinct_encoded_words": 35031,
-    "prepared_blocks": 9955,
-    "prepared_entries": "56878881885",
-    "prepared_guest_work": "418214881634",
-    "prepared_instruction_instances": 72797,
-    "prepared_distinct_encoded_words": 34684,
+    "prepared_blocks": 9959,
+    "prepared_entries": "56878907629",
+    "prepared_guest_work": "418215004592",
+    "prepared_instruction_instances": 72837,
+    "prepared_distinct_encoded_words": 34694,
     "production_bridge_randomized_states_per_prepared_block": 12,
-    "census_source": "../../benchmarks/hot-tier-census-9955-20270101.txt",
-    "census_sha256": "5df26c2afaf552a0fce6a682f4e1b0471dba9bba729391047782da43c11b4191",
-    "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; no completed matched workstation performance comparison"
+    "census_source": "../../benchmarks/hot-tier-census-9959-20270101.txt",
+    "census_sha256": "7d355453469683a0e6ef7cc46cc4b2138469555e55de0269f0af0a35eb86da46",
+    "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; a reviewed same-binary four-run workstation cohort measured 51.07% longer elapsed for a filtered hybrid, without isolating CPU translation cost"
   },
   "validation": {
     "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
@@ -85,7 +85,7 @@
     "jit_lookup_dispatches": "4149713593",
     "page_table_hits": "1604336266",
     "actual_precompiled_to_jit_transitions": null,
-    "evidence": "One reviewed, opt-in and liveness-instrumented workstation Amberlith run; no uninstrumented matched performance comparison"
+    "evidence": "One reviewed, opt-in and liveness-instrumented workstation Amberlith run; a separate uninstrumented same-binary four-run bracket is recorded in the performance table"
   },
   "runtime_preparation": {
     "status": "Opt-in test-reported preparation and 12-state-per-block production-bridge differential; independently reviewed",

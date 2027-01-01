@@ -459,6 +459,30 @@ The focused test transcript is
 `../../../benchmarks/hot-tier-true-arm-self-loop-20270101.txt`
 (SHA-256 `335c1785373d17631644e452e69b7ed032d0d9f52115ccf235cf647288f5c0dd`).
 
+A guest-config-bound `GetDCZID` lowering admits rank 3497 when the JIT's
+DCZID matches the prepared value; unbound preparation and mismatched JIT
+configurations fall back. The seven-config directed test passed 13,580
+assertions. At this earlier GetDCZID stage, the combined pinned census prepared
+9,956 / 10,000 blocks,
+covering 56,878,901,037 historical entries and 418,214,958,242 nominal
+guest-work units, 72,801 static instances and 34,686 distinct encodings.
+All 9,956 passed 12 randomized production-bridge states (12,349,673 census
+assertions). The remaining 44 are unprepared, not proven executed. These
+are offline results, not full-ROM or speedup evidence. The focused transcript
+is `../../../benchmarks/hot-tier-dczid-20270101.txt` (SHA-256
+`84afc8e8122290846ee68fe0335fb8e3b32c7e0d082d4d2116a67f80987bfea2`).
+
+Signed halfword vector widening multiply admits three additional pinned blocks.
+Its lower/upper source-half, accumulate/subtract, alias, and edge-value
+differential passed 79,912 assertions (focused transcript
+`../../../benchmarks/hot-tier-signed-widen16-20270101.txt`, SHA-256
+`95ca48d267afba7aaa6220fd5c92635e20cf34452a7dabdb2e41a60e9eb34829`).
+The combined census prepares 9,959 / 10,000 blocks, with 56,878,907,629
+historical entries, 418,215,004,592 nominal guest-work units, 72,837 static
+instances and 34,694 distinct encodings. All prepared blocks passed 12
+randomized production-bridge states (12,350,147 assertions); 41 remain
+unprepared. This does not certify the full ISA or establish ROM speedup.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
@@ -472,6 +496,18 @@ prepared set is established.
 The archived manifest is
 `../../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json`
 (SHA-256 `c27f1fb6fe7fd4cd535a515da9e43207bbad2eb466e96cd6e7f4ae47ca9b580e`).
+
+A later reviewed B-C-C-B workstation cohort used one pinned executable and
+Amberlith NRO, identical mode and settings, with liveness and profiling off.
+Dynarmic-only B1/B2 measured 428.2232551 / 428.1861525 seconds; the filtered
+167-block hybrid C1/C2 measured 642.6034914 / 651.1518667 seconds. Mean
+measured elapsed was 428.2047038 versus 646.87767905 seconds, 51.07% longer
+for this hybrid configuration. The timer includes runtime Dynarmic JIT and
+other in-run host/graphics work but excludes pre-run LLVM preparation. This is
+not proof that LLVM execution alone caused the penalty: complete host-load and
+graphics-peer lock intervals were not archived, and two runs per mode do not
+establish broad performance behavior. The four pinned manifests are linked in
+`../performance-result.html`; no speedup is claimed.
 
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32

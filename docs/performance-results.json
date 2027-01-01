@@ -104,7 +104,7 @@
       "experiment": "Amberlith same-binary Dynarmic-only bracket baseline B1",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; zero prepared blocks",
       "candidate": "428.223255 s guest-main-thread Run to DONE; render-thread mean 12.115 ms",
-      "baseline": "Executable SHA-256 4507CB3BB2FEB5EC00EF29B790DE0EF7C98EB6A39DA3D63F27CB559E6697CC9C; hybrid cohort pending",
+      "baseline": "Executable SHA-256 4507CB3BB2FEB5EC00EF29B790DE0EF7C98EB6A39DA3D63F27CB559E6697CC9C; completed cohort summarized in B2 row",
       "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Mode, storage paths, settings and input pins unchanged. Guest timer includes runtime Dynarmic JIT and graphics/host work, but excludes pre-run LLVM preparation; it is not isolated CPU time. One descriptive bracket reference, not a speedup or dispersion claim.",
       "review": "Reviewed independently; valid descriptive baseline only",
       "source_sha256": "16790c0ab3bb1921a8b216f7c8db79400668682fe9e27b4a34de1f328f4c41bf",
@@ -120,8 +120,8 @@
       "experiment": "Amberlith same-binary filtered LLVM/Dynarmic hybrid bracket C1",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 167/10,000 blocks prepared with min_words=16, guarded reads and write rejection",
       "candidate": "642.603491 s guest-main-thread Run to DONE; render-thread mean 12.052 ms",
-      "baseline": "B1 same-binary Dynarmic-only guest timer 428.223255 s; C2/B2 bracket still pending",
-      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and settings pins match B1. The observed one-pair timer difference is 214.380236 s; this includes host/graphics work and cannot establish a stable regression or isolated CPU cost without the completed bracket and host-load review. Pre-run LLVM preparation is outside the timer; runtime JIT is included.",
+      "baseline": "B1 same-binary Dynarmic-only guest timer 428.223255 s; completed bracket summarized in B2 row",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and settings pins match B1. The observed one-pair timer difference is 214.380236 s; this includes host/graphics work and cannot alone establish an isolated CPU cost. Pre-run LLVM preparation is outside the timer; runtime JIT is included. See B2 for the reviewed four-run descriptive comparison.",
       "review": "Reviewed independently; valid descriptive candidate only, no speedup or slowdown conclusion",
       "source_sha256": "cd128ce5255961c0977ee43185407383b17aee37240eef7df4f63465e87e23bb",
       "source": {
@@ -136,13 +136,29 @@
       "experiment": "Amberlith same-binary filtered LLVM/Dynarmic hybrid bracket C2",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 167/10,000 blocks prepared with min_words=16, guarded reads and write rejection",
       "candidate": "651.151867 s guest-main-thread Run to DONE; render-thread mean 11.875 ms",
-      "baseline": "B1 same-binary Dynarmic-only guest timer 428.223255 s; B2 bracket closure pending",
-      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and settings pins match B1/C1. C2 is 8.548375 s above C1; without B2 and host-load review, this is a descriptive difference, not a stable regression or isolated CPU cost. Pre-run LLVM preparation is outside the timer; runtime JIT is included.",
-      "review": "Reviewed independently; valid descriptive candidate only, bracket incomplete",
+      "baseline": "B1 same-binary Dynarmic-only guest timer 428.223255 s; completed bracket summarized in B2 row",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and settings pins match B1/C1. C2 is 8.548375 s above C1; this sample alone is descriptive, not an isolated CPU cost. Pre-run LLVM preparation is outside the timer; runtime JIT is included. See B2 for the reviewed four-run comparison and host-load caveat.",
+      "review": "Reviewed independently; valid descriptive candidate, see completed bracket in B2 row",
       "source_sha256": "03b4e75be27a9996ad93ceb0c92ede93da5d2cce38e0562a9197639f5075e131",
       "source": {
         "path": "../../benchmarks/hot-tier-perf-c2-20270101/manifest.json",
         "label": "hot-tier-perf-c2-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "cpu-hot-tier-perf-b2-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed reference",
+      "experiment": "Amberlith same-binary Dynarmic-only bracket baseline B2",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; zero prepared blocks",
+      "candidate": "428.186153 s guest-main-thread Run to DONE; render-thread mean 12.042 ms",
+      "baseline": "B1 428.223255 s; filtered hybrid C1/C2 642.603491 / 651.151867 s, all same executable and workload",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. The reviewed B-C-C-B cohort has baseline mean 428.204704 s and filtered-hybrid mean 646.877679 s, 51.07% longer measured elapsed for the hybrid configuration. This is a descriptive four-run result, not an isolated CPU-translation effect or a universal regression: the timer includes runtime JIT plus graphics/host work, excludes pre-run LLVM preparation, and the archive lacks full host-load and peer-lock interval traces.",
+      "review": "Reviewed independently; valid B-C-C-B descriptive cohort, limited host-load attribution",
+      "source_sha256": "ddbefe0898c40380d7258e97050b0f7c8855977391e2d204f6a33dbdc9b4ed30",
+      "source": {
+        "path": "../../benchmarks/hot-tier-perf-b2-20270101/manifest.json",
+        "label": "hot-tier-perf-b2-20270101/manifest.json (local); see B1/C1/C2 rows"
       }
     },
     {

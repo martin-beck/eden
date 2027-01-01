@@ -138,7 +138,7 @@ if (!runtime || runtime.nro_sha256 !== data.nro_sha256 ||
 }
 if (!expanded || expanded.candidate_blocks !== 10000 ||
     !/^[0-9a-f]{64}$/.test(expanded.manifest_sha256) ||
-    expanded.census_source !== '../../benchmarks/hot-tier-census-9955-20270101.txt' ||
+    expanded.census_source !== '../../benchmarks/hot-tier-census-9959-20270101.txt' ||
     !/^[0-9a-f]{64}$/.test(expanded.census_sha256) ||
     !/^0x[0-9a-f]{16}$/.test(expanded.manifest_fnv1a64) ||
     expanded.prepared_blocks < data.candidate_blocks ||
@@ -179,7 +179,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 .notice{border-left:3px solid #b65b38;padding:8px 14px;background:#fff}.meta{font-size:13px;overflow-wrap:anywhere}a{color:#006e65}a:hover{color:#a84929}
 @media(max-width:600px){main{padding:18px 16px}header{padding:20px 16px}table{font-size:13px}th,td{padding:8px 6px}}
 </style></head><body>
-<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. One filtered opt-in hybrid ROM run completed; full-corpus compatibility and matched workstation performance remain unvalidated.</p></header>
+<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. A filtered opt-in hybrid ROM run completed; a matched four-run cohort measured longer elapsed. Full-corpus compatibility and isolated CPU performance remain unvalidated.</p></header>
 <main><section><h2>Verified corpus coverage</h2><dl>
 <div><dt>Probe-prepared and differential-tested blocks</dt><dd>${integer(validation.tested_blocks)} / ${integer(data.profiled_blocks)}<small>${pct(validation.tested_blocks, data.profiled_blocks)} of distinct profiled blocks; not production-bridge coverage</small></dd></div>
 <div><dt>Instruction instances in those blocks</dt><dd>${integer(data.selected_instruction_instances)}<small>Static instances; ${validation.randomized_states_per_block} randomized states per selected block</small></dd></div>
