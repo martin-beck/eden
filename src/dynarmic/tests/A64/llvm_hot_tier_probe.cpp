@@ -271,6 +271,10 @@ bool SupportedOperation(const IR::Inst& inst) {
                     inst.GetOpcode() == IR::Opcode::VectorSetElement16 ? 8 :
                     inst.GetOpcode() == IR::Opcode::VectorGetElement32 ||
                     inst.GetOpcode() == IR::Opcode::VectorSetElement32 ? 4 : 2);
+    case IR::Opcode::VectorBroadcastElement32:
+    case IR::Opcode::VectorBroadcastElement64:
+        return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <
+            (inst.GetOpcode() == IR::Opcode::VectorBroadcastElement32 ? 4 : 2);
     case IR::Opcode::FPCompare32:
     case IR::Opcode::FPCompare64:
         return inst.GetArg(2).IsImmediate();
@@ -278,6 +282,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::FPAbs64:
     case IR::Opcode::FPNeg32:
     case IR::Opcode::FPNeg64:
+    case IR::Opcode::FPVectorNeg64:
     case IR::Opcode::FPAdd64:
     case IR::Opcode::FPSub64:
     case IR::Opcode::FPMul64:
@@ -356,6 +361,11 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::LogicalShiftLeftMasked32:
     case IR::Opcode::VectorZeroUpper:
     case IR::Opcode::ZeroVector:
+    case IR::Opcode::VectorAnd:
+    case IR::Opcode::VectorEor:
+    case IR::Opcode::VectorBroadcast64:
+    case IR::Opcode::VectorNarrow32:
+    case IR::Opcode::VectorZeroExtend64:
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
@@ -678,12 +688,62 @@ public:
                     value = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i64), i128, "long_to_quad");
                     break;
                 case IR::Opcode::VectorZeroUpper:
+                case IR::Opcode::VectorZeroExtend64:
                     value = LLVMBuildZExt(builder, LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i128), i64, "lower_lane"),
                                          i128, "zero_upper");
                     break;
                 case IR::Opcode::ZeroVector:
                     value = LLVMConstInt(i128, 0, 0);
                     break;
+                case IR::Opcode::VectorAnd:
+                case IR::Opcode::VectorEor:
+                    value = inst.GetOpcode() == IR::Opcode::VectorAnd ?
+                        LLVMBuildAnd(builder, resolve(inst.GetArg(0), i128), resolve(inst.GetArg(1), i128), "vector_and") :
+                        LLVMBuildXor(builder, resolve(inst.GetArg(0), i128), resolve(inst.GetArg(1), i128), "vector_eor");
+                    break;
+                case IR::Opcode::FPVectorNeg64: {
+                    auto* sign = LLVMConstInt(i128, 0x8000000000000000ULL, 0);
+                    auto* both_signs = LLVMBuildOr(builder, sign,
+                        LLVMBuildShl(builder, sign, LLVMConstInt(i128, 64, 0), "upper_sign"), "vector_signs");
+                    value = LLVMBuildXor(builder, resolve(inst.GetArg(0), i128), both_signs, "vector_neg_bits");
+                    break;
+                }
+                case IR::Opcode::VectorBroadcast64:
+                case IR::Opcode::VectorBroadcastElement32:
+                case IR::Opcode::VectorBroadcastElement64: {
+                    const bool scalar = inst.GetOpcode() == IR::Opcode::VectorBroadcast64;
+                    const bool word = inst.GetOpcode() == IR::Opcode::VectorBroadcastElement32;
+                    auto* source = resolve(inst.GetArg(0), scalar ? i64 : i128);
+                    if (!scalar && inst.GetArg(1).GetImmediateAsU64() != 0) {
+                        source = LLVMBuildLShr(builder, source,
+                            LLVMConstInt(i128, inst.GetArg(1).GetImmediateAsU64() * (word ? 32 : 64), 0), "broadcast_lane");
+                    }
+                    auto* lane = scalar ? source : LLVMBuildTrunc(builder, source, i64, "broadcast_low");
+                    if (word) {
+                        auto* element = LLVMBuildTrunc(builder, lane, i32, "broadcast_word");
+                        lane = LLVMBuildZExt(builder, element, i64, "broadcast_word64");
+                        lane = LLVMBuildOr(builder, lane,
+                            LLVMBuildShl(builder, lane, LLVMConstInt(i64, 32, 0), "broadcast_word_high"), "broadcast_dword_pair");
+                    }
+                    auto* low = LLVMBuildZExt(builder, lane, i128, "broadcast_low128");
+                    value = LLVMBuildOr(builder, low,
+                        LLVMBuildShl(builder, low, LLVMConstInt(i128, 64, 0), "broadcast_upper"), "broadcast_vector");
+                    break;
+                }
+                case IR::Opcode::VectorNarrow32: {
+                    auto* input = resolve(inst.GetArg(0), i128);
+                    value = LLVMConstInt(i128, 0, 0);
+                    for (unsigned index = 0; index < 4; ++index) {
+                        auto* shifted = index == 0 ? input : LLVMBuildLShr(builder, input,
+                            LLVMConstInt(i128, index * 32, 0), "narrow_source");
+                        auto* element = LLVMBuildZExt(builder, LLVMBuildTrunc(builder, shifted, i16, "narrow_half"),
+                            i128, "narrow_element");
+                        if (index != 0) element = LLVMBuildShl(builder, element,
+                            LLVMConstInt(i128, index * 16, 0), "narrow_position");
+                        value = LLVMBuildOr(builder, value, element, "narrow_vector");
+                    }
+                    break;
+                }
                 case IR::Opcode::VectorGetElement8:
                 case IR::Opcode::VectorGetElement16:
                 case IR::Opcode::VectorGetElement32:
@@ -4398,6 +4458,97 @@ TEST_CASE("A64: LLVM vector128 memory and zero differential", "[a64][llvm-probe]
         REQUIRE(env.events == probe_events);
         REQUIRE(env.modified_memory == probe_memory);
         REQUIRE_FALSE(env.code_mem_modified_by_guest);
+    }
+}
+
+TEST_CASE("A64: LLVM vector integer lane and bitwise differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4e180420, // dup v0.2d, v1.d[1]
+        0x4e140462, // dup v2.4s, v3.s[2]
+        0x4e080ca4, // dup v4.2d, x5
+        0x4e281ce6, // and v6.16b, v7.16b, v8.16b
+        0x6e2b1d49, // eor v9.16b, v10.16b, v11.16b
+        0x0e6129ac, // xtn v12.4h, v13.4s
+        0x5e0805ee, // mov d14, v15.d[0]
+        0x6ee0fa30, // fneg v16.2d, v17.2d
+        0xb5ffff14, // cbnz x20, start
+    });
+    auto source = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64GetQ &&
+               static_cast<std::size_t>(inst.GetArg(0).GetA64VecRef()) == 17;
+    });
+    auto destination = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64SetQ &&
+               static_cast<std::size_t>(inst.GetArg(0).GetA64VecRef()) == 16;
+    });
+    REQUIRE(source != block.instructions.end());
+    REQUIRE(destination != block.instructions.end());
+    auto negate = block.PrependNewInst(destination, IR::Opcode::FPVectorNeg64, {IR::Value{&*source}});
+    destination->SetArg(1, IR::Value{&*negate});
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 9);
+    std::set<IR::Opcode> operations;
+    for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+    REQUIRE(operations.contains(IR::Opcode::VectorBroadcastElement32));
+    REQUIRE(operations.contains(IR::Opcode::VectorBroadcastElement64));
+    REQUIRE(operations.contains(IR::Opcode::VectorBroadcast64));
+    REQUIRE(operations.contains(IR::Opcode::VectorAnd));
+    REQUIRE(operations.contains(IR::Opcode::VectorEor));
+    REQUIRE(operations.contains(IR::Opcode::VectorNarrow32));
+    REQUIRE(operations.contains(IR::Opcode::VectorZeroExtend64));
+    REQUIRE(operations.contains(IR::Opcode::FPVectorNeg64));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0xffff},
+        std::uint64_t{0x80000000}, std::uint64_t{0xffffffff},
+        std::uint64_t{0x8000000000000000ULL}, std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0x5eed123};
+    for (int trial = 0; trial < 320; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 196) {
+            state.reg[5] = boundaries[trial % boundaries.size()];
+            state.vector[1] = {boundaries[trial % boundaries.size()], boundaries[(trial / 7) % boundaries.size()]};
+            state.vector[3] = {boundaries[(trial / 7) % boundaries.size()], boundaries[trial % boundaries.size()]};
+            state.vector[13] = {boundaries[trial % boundaries.size()], boundaries[(trial / 7) % boundaries.size()]};
+            state.vector[17] = {trial % 2 ? 0x7ff8000000000001ULL : 0x8000000000000000ULL,
+                                trial % 3 ? 0x7ff0000000000001ULL : 0xfff0000000000000ULL};
+        }
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = trial % 2 ? 0 : 1ULL << 24;
+        state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
     }
 }
 
