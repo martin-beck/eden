@@ -841,6 +841,26 @@ does not isolate a generated-instruction throughput advantage or disadvantage.
 Profile the callbacks and each boundary component before changing the
 production CPU path.
 
+A test-only bridge experiment now copies only vector registers referenced by
+optimized `A64GetS/D/Q` instructions into the LLVM state and only registers
+written by `A64SetS/D/Q` back out. Full-state differential checks still pass
+for all 1,000 census blocks. The opt-in benchmark compares this path with the
+original 32-register copy in the same process, after checking identical fixed
+outputs. Three serial process runs on the same Release build gave these paired
+warmed medians (microseconds per block):
+
+| Profile rank | Vectors read/written | Selective copy | Full copy | Dynarmic |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 3 / 3 | 2.94-3.48 | 2.97-3.56 | 2.13-2.48 |
+| 1 | 0 / 1 | 3.76-5.89 | 3.84-6.03 | 2.69-4.65 |
+| 2 | 29 / 9 | 4.03-4.68 | 4.02-4.75 | 2.93-3.47 |
+
+Selective copy was faster in eight of nine paired rank/process medians, by
+about 0.03-0.13 us. The difference is small relative to host variation and
+does not close the warmed Dynarmic gap. It narrows test-bridge overhead, but
+does not establish an integrated runtime improvement or justify enabling the
+tier for gameplay.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline

@@ -608,6 +608,16 @@ public:
         if (!SupportedTerminal(block)) {
             throw std::runtime_error{"unsupported terminal"};
         }
+        for (const auto& inst : block.instructions) {
+            const auto opcode = inst.GetOpcode();
+            if (opcode != IR::Opcode::A64GetS && opcode != IR::Opcode::A64GetD &&
+                opcode != IR::Opcode::A64GetQ && opcode != IR::Opcode::A64SetS &&
+                opcode != IR::Opcode::A64SetD && opcode != IR::Opcode::A64SetQ) continue;
+            const auto mask = std::uint32_t{1} << static_cast<std::size_t>(inst.GetArg(0).GetA64VecRef());
+            if (opcode == IR::Opcode::A64GetS || opcode == IR::Opcode::A64GetD ||
+                opcode == IR::Opcode::A64GetQ) vector_reads |= mask;
+            else vector_writes |= mask;
+        }
         has_fp_arithmetic = std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
             return inst.GetOpcode() == IR::Opcode::FPAdd64 || inst.GetOpcode() == IR::Opcode::FPSub64 ||
                    inst.GetOpcode() == IR::Opcode::FPAdd32 || inst.GetOpcode() == IR::Opcode::FPSub32 ||
@@ -2329,6 +2339,8 @@ public:
 
     Entry entry{};
     std::chrono::steady_clock::duration preparation_time{};
+    std::uint32_t vector_reads{};
+    std::uint32_t vector_writes{};
 
 private:
     bool has_fp_arithmetic{};
@@ -2343,6 +2355,7 @@ struct PreparedProbeBridge {
     RecordingA64TestEnv* memory{};
     std::uint64_t tpidrro{};
     std::uint64_t entries{};
+    bool copy_all_vectors{};
 };
 
 void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
@@ -2361,7 +2374,14 @@ void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context)
     state.fpcr = jit.GetFpcr();
     state.fpsr = jit.GetFpsr();
     state.tpidrro = bridge.tpidrro;
-    for (std::size_t i = 0; i < state.vector.size(); ++i) state.vector[i] = jit.GetVector(i);
+    if (bridge.copy_all_vectors) {
+        for (std::size_t i = 0; i < state.vector.size(); ++i) state.vector[i] = jit.GetVector(i);
+    } else {
+        for (auto mask = bridge.compiled->vector_reads; mask; mask &= mask - 1) {
+            const auto i = std::countr_zero(mask);
+            state.vector[i] = jit.GetVector(i);
+        }
+    }
     if (bridge.memory) {
         state.memory_context = bridge.memory;
         state.read_memory = ProbeMemoryRead;
@@ -2376,7 +2396,14 @@ void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context)
     jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
     jit.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
     jit.SetFpsr(static_cast<std::uint32_t>(state.fpsr));
-    for (std::size_t i = 0; i < state.vector.size(); ++i) jit.SetVector(i, state.vector[i]);
+    if (bridge.copy_all_vectors) {
+        for (std::size_t i = 0; i < state.vector.size(); ++i) jit.SetVector(i, state.vector[i]);
+    } else {
+        for (auto mask = bridge.compiled->vector_writes; mask; mask &= mask - 1) {
+            const auto i = std::countr_zero(mask);
+            jit.SetVector(i, state.vector[i]);
+        }
+    }
     remaining -= static_cast<std::int64_t>(state.consumed_cycles);
 }
 
@@ -8708,6 +8735,15 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 const double prepared_first_ns = time_one_block(tier, &prepared_result);
                 const double dynarmic_first_ns = time_one_block(baseline, &dynarmic_result);
                 REQUIRE(prepared_result == dynarmic_result);
+                auto time_full_vector_copy = [&](BenchResult* result = nullptr) {
+                    bridge->copy_all_vectors = true;
+                    const auto elapsed = time_one_block(tier, result);
+                    bridge->copy_all_vectors = false;
+                    return elapsed;
+                };
+                BenchResult full_vector_result;
+                time_full_vector_copy(&full_vector_result);
+                REQUIRE(full_vector_result == prepared_result);
                 auto time_native_entry = [&](BenchResult* result = nullptr) {
                     ProbeState state{};
                     state.reg = bench_regs;
@@ -8745,6 +8781,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 time_native_entry(&native_result);
                 REQUIRE(native_result == prepared_result);
                 std::array<double, 7> prepared_samples{};
+                std::array<double, 7> full_vector_samples{};
                 std::array<double, 7> dynarmic_samples{};
                 std::array<double, 7> native_samples{};
                 for (std::size_t sample = 0; sample < prepared_samples.size(); ++sample) {
@@ -8752,25 +8789,32 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                     for (int repeat = 0; repeat < repeats; ++repeat) {
                         if (sample % 2 == 0) {
                             prepared_samples[sample] += time_one_block(tier);
+                            full_vector_samples[sample] += time_full_vector_copy();
                             dynarmic_samples[sample] += time_one_block(baseline);
                             native_samples[sample] += time_native_entry();
                         } else {
                             native_samples[sample] += time_native_entry();
                             dynarmic_samples[sample] += time_one_block(baseline);
+                            full_vector_samples[sample] += time_full_vector_copy();
                             prepared_samples[sample] += time_one_block(tier);
                         }
                     }
                     prepared_samples[sample] /= repeats;
+                    full_vector_samples[sample] /= repeats;
                     dynarmic_samples[sample] /= repeats;
                     native_samples[sample] /= repeats;
                 }
                 std::sort(prepared_samples.begin(), prepared_samples.end());
+                std::sort(full_vector_samples.begin(), full_vector_samples.end());
                 std::sort(dynarmic_samples.begin(), dynarmic_samples.end());
                 std::sort(native_samples.begin(), native_samples.end());
                 std::cout << "Amberlith bridge rank=" << rank
+                          << " vector_reads=" << std::popcount(bridge->compiled->vector_reads)
+                          << " vector_writes=" << std::popcount(bridge->compiled->vector_writes)
                           << " prepared_first_ns=" << prepared_first_ns
                           << " dynarmic_first_with_jit_ns=" << dynarmic_first_ns
                           << " prepared_warm_median_ns=" << prepared_samples[3]
+                          << " full_vector_warm_median_ns=" << full_vector_samples[3]
                           << " dynarmic_warm_median_ns=" << dynarmic_samples[3]
                           << " native_entry_median_ns=" << native_samples[3] << '\n';
             }
