@@ -68,6 +68,8 @@ struct ProbeState {
     std::array<std::array<std::uint64_t, 2>, 32> vector{};
     std::uint64_t fpsr{};
     std::uint64_t fpcr{};
+    void (*read_memory128)(void*, std::uint64_t, std::uint64_t*){};
+    void (*write_memory128)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -79,6 +81,8 @@ static_assert(offsetof(ProbeState, write_memory) == 37 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, vector) == 38 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, fpsr) == 102 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, fpcr) == 103 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, read_memory128) == 104 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, write_memory128) == 105 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     bool contaminate_host_fp = false;
@@ -127,6 +131,18 @@ std::uint64_t ProbeMemoryRead(void* context, std::uint64_t address, std::uint64_
 void ProbeMemoryWrite(void* context, std::uint64_t address, std::uint64_t value, std::uint64_t size) {
     ScopedProbeHostMxcsr host_fp;
     static_cast<RecordingA64TestEnv*>(context)->MemoryWrite(address, value, static_cast<std::size_t>(size));
+}
+
+void ProbeMemoryRead128(void* context, std::uint64_t address, std::uint64_t* out) {
+    ScopedProbeHostMxcsr host_fp;
+    const auto value = static_cast<RecordingA64TestEnv*>(context)->MemoryRead128(address);
+    out[0] = value[0];
+    out[1] = value[1];
+}
+
+void ProbeMemoryWrite128(void* context, std::uint64_t address, std::uint64_t low, std::uint64_t high) {
+    ScopedProbeHostMxcsr host_fp;
+    static_cast<RecordingA64TestEnv*>(context)->MemoryWrite128(address, {low, high});
 }
 
 std::uint64_t ProbeFmaFallback(std::uint64_t addend, std::uint64_t lhs, std::uint64_t rhs,
@@ -306,17 +322,20 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::ArithmeticShiftRightMasked64:
     case IR::Opcode::LogicalShiftLeftMasked64:
     case IR::Opcode::VectorZeroUpper:
+    case IR::Opcode::ZeroVector:
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
     case IR::Opcode::A64ReadMemory32:
     case IR::Opcode::A64ReadMemory64:
+    case IR::Opcode::A64ReadMemory128:
         return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(2).GetAccType() == IR::AccType::VEC;
     case IR::Opcode::A64WriteMemory8:
     case IR::Opcode::A64WriteMemory16:
     case IR::Opcode::A64WriteMemory32:
     case IR::Opcode::A64WriteMemory64:
+    case IR::Opcode::A64WriteMemory128:
         return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(3).GetAccType() == IR::AccType::VEC;
     default:
@@ -453,6 +472,7 @@ public:
             auto* sp_slot = slot(36);
             auto* fpsr_slot = slot(102);
             auto* fpcr_slot = slot(103);
+            auto* vector_read_slot = LLVMBuildAlloca(builder, i128, "vector_read_buffer");
             LLVMBuildBr(builder, body);
             LLVMPositionBuilderAtEnd(builder, body);
             auto* remaining = LLVMBuildLoad2(builder, i64, tick_slot, "remaining");
@@ -593,6 +613,18 @@ public:
                             inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? LLVMBuildTrunc(builder, result, i32, "word") : result;
                     break;
                 }
+                case IR::Opcode::A64ReadMemory128: {
+                    LLVMTypeRef params[] = {pointer, i64, pointer};
+                    auto* callback_type = LLVMFunctionType(LLVMVoidTypeInContext(ctx), params, 3, 0);
+                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(104), "read128_callback");
+                    LLVMValueRef args[] = {
+                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                        resolve(inst.GetArg(1), i64), vector_read_slot,
+                    };
+                    LLVMBuildCall2(builder, callback_type, callback, args, 3, "");
+                    value = LLVMBuildLoad2(builder, i128, vector_read_slot, "read_vector");
+                    break;
+                }
                 case IR::Opcode::ZeroExtendByteToWord:
                     value = LLVMBuildZExt(builder, resolve(inst.GetArg(0), i8), i32, "byte_to_word");
                     break;
@@ -614,6 +646,9 @@ public:
                 case IR::Opcode::VectorZeroUpper:
                     value = LLVMBuildZExt(builder, LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i128), i64, "lower_lane"),
                                          i128, "zero_upper");
+                    break;
+                case IR::Opcode::ZeroVector:
+                    value = LLVMConstInt(i128, 0, 0);
                     break;
                 case IR::Opcode::VectorGetElement8:
                 case IR::Opcode::VectorGetElement16:
@@ -1089,6 +1124,21 @@ public:
                     LLVMBuildCall2(builder, write_type, callback, args, 4, "");
                     break;
                 }
+                case IR::Opcode::A64WriteMemory128: {
+                    LLVMTypeRef params[] = {pointer, i64, i64, i64};
+                    auto* callback_type = LLVMFunctionType(LLVMVoidTypeInContext(ctx), params, 4, 0);
+                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(105), "write128_callback");
+                    auto* written = resolve(inst.GetArg(2), i128);
+                    LLVMValueRef args[] = {
+                        LLVMBuildLoad2(builder, pointer, slot(34), "memory_context"),
+                        resolve(inst.GetArg(1), i64),
+                        LLVMBuildTrunc(builder, written, i64, "write_low"),
+                        LLVMBuildTrunc(builder, LLVMBuildLShr(builder, written,
+                            LLVMConstInt(i128, 64, 0), "write_high_shift"), i64, "write_high"),
+                    };
+                    LLVMBuildCall2(builder, callback_type, callback, args, 4, "");
+                    break;
+                }
                 case IR::Opcode::Add64: {
                     auto* lhs = resolve(inst.GetArg(0), i64);
                     auto* rhs = resolve(inst.GetArg(1), i64);
@@ -1474,7 +1524,7 @@ TEST_CASE("A64: LLVM integer loop differential", "[a64][llvm-probe]") {
     }
 
     A64TestEnv unsupported_env;
-    unsupported_env.code_mem = {0x3dc00020, 0x14000000}; // ldr q0, [x1]; b .
+    unsupported_env.code_mem = {0xc85f7c20, 0x14000000}; // ldxr x0, [x1]; b .
     A64::UserConfig unsupported_config{};
     unsupported_config.callbacks = &unsupported_env;
     const A64::LocationDescriptor location{0, {}};
@@ -3870,6 +3920,92 @@ TEST_CASE("A64: LLVM stack-pointer memory differential", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM vector128 memory and zero differential", "[a64][llvm-probe]") {
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x3dc00020, // ldr q0, [x1]
+        0x3d800040, // str q0, [x2]
+        0x0e617883, // fcvtl v3.2d, v4.2s
+        0x3d800443, // str q3, [x2, #16]
+        0xb5ffff89, // cbnz x9, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    for (const auto opcode : {IR::Opcode::A64ReadMemory128, IR::Opcode::A64WriteMemory128, IR::Opcode::ZeroVector}) {
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [opcode](const auto& inst) {
+            return inst.GetOpcode() == opcode;
+        }));
+    }
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0x128a64};
+    for (int trial = 0; trial < 240; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        state.vector[4][0] = (std::uint64_t{std::bit_cast<std::uint32_t>(1.5f)} << 32) |
+                             std::bit_cast<std::uint32_t>(0.5f);
+        state.reg[1] = 0x1000 + (trial % 8) * 16;
+        state.reg[2] = 0x2000 + (trial % 8) * 32;
+        state.reg[9] = 0;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpsr = trial % 2 ? 0x10 : 0x08000000;
+        state.memory_context = &env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        state.read_memory128 = ProbeMemoryRead128;
+        state.write_memory128 = ProbeMemoryWrite128;
+        env.modified_memory.clear();
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
+        for (std::size_t byte = 0; byte < 16; ++byte) {
+            env.modified_memory[state.reg[1] + byte] = static_cast<std::uint8_t>(random());
+        }
+        const auto initial = state;
+        const auto initial_memory = env.modified_memory;
+        probe.Run(&state);
+        const auto probe_events = env.events;
+        const auto probe_memory = env.modified_memory;
+        env.events.clear();
+        env.reads.clear();
+        env.writes.clear();
+        env.modified_memory = initial_memory;
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(0);
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(env.events == probe_events);
+        REQUIRE(env.modified_memory == probe_memory);
+        REQUIRE_FALSE(env.code_mem_modified_by_guest);
+    }
+}
+
 TEST_CASE("A64: LLVM mixed-width memory write differential", "[a64][llvm-probe]") {
     RecordingA64TestEnv env;
     A64::UserConfig config{};
@@ -4878,6 +5014,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 state.memory_context = &env;
                 state.read_memory = ProbeMemoryRead;
                 state.write_memory = ProbeMemoryWrite;
+                state.read_memory128 = ProbeMemoryRead128;
+                state.write_memory128 = ProbeMemoryWrite128;
                 env.code_mem_modified_by_guest = false;
                 const auto initial = state;
                 const auto initial_memory = env.modified_memory;
