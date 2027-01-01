@@ -74,6 +74,24 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
 
 A64EmitX64::~A64EmitX64() = default;
 
+CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit,
+                                        void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
+                                        void* context) {
+    code.EnableWriting();
+    code.align();
+    const CodePtr entry = code.getCurr();
+    code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(jit));
+    code.lea(code.ABI_PARAM2, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
+    code.mov(code.ABI_PARAM3, reinterpret_cast<u64>(context));
+    code.SwitchMxcsrOnExit();
+    code.CallFunction(execute);
+    code.ldmxcsr(code.dword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, save_host_MXCSR)]);
+    code.SwitchMxcsrOnEntry();
+    code.ReturnFromRunCode();
+    code.DisableWriting();
+    return entry;
+}
+
 A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     if (conf.very_verbose_debugging_output) [[unlikely]] {
         std::puts(IR::DumpBlock(block).c_str());

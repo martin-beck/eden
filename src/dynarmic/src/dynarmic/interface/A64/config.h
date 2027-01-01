@@ -23,6 +23,8 @@ class ExclusiveMonitor;
 namespace Dynarmic {
 namespace A64 {
 
+struct PrecompiledBlockSet;
+
 using VAddr = std::uint64_t;
 
 using Vector = std::array<std::uint64_t, 2>;
@@ -135,6 +137,11 @@ struct UserCallbacks {
 };
 
 struct UserConfig {
+#if defined(ARCHITECTURE_x86_64)
+    // Experimental pre-run native tier. Other backends retain Dynarmic only.
+    // Passing an empty/null set leaves the normal dispatch path unchanged.
+    std::shared_ptr<const PrecompiledBlockSet> precompiled_blocks;
+#endif
     /// Fastmem Pointer
     /// This should point to the beginning of a 2^page_table_address_space_bits bytes
     /// address space which is in arranged just like what you wish for emulated memory to

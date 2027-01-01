@@ -7,8 +7,12 @@
  */
 
 #include <cstring>
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
+#include <unordered_set>
 
 #include <boost/icl/interval_set.hpp>
 #include "common/assert.h"
@@ -25,6 +29,7 @@
 #include "dynarmic/common/atomic.h"
 #include "dynarmic/frontend/A64/translate/a64_translate.h"
 #include "dynarmic/interface/A64/a64.h"
+#include "dynarmic/interface/A64/precompiled_blocks.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/opt_passes.h"
 
@@ -59,15 +64,68 @@ static Optimization::PolyfillOptions GenPolyfillOptions(const BlockOfCode& code)
     };
 }
 
+struct ValidatedPrecompiledBlock {
+    u64 descriptor;
+    u64 start;
+    u64 end;
+    void (*execute)(Jit&, std::int64_t&, void*) noexcept;
+    void* context;
+    std::shared_ptr<void> owner;
+};
+
+struct PreparedConfig {
+    UserConfig conf;
+    std::vector<ValidatedPrecompiledBlock> blocks;
+};
+
+static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
+    std::vector<ValidatedPrecompiledBlock> blocks;
+    if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() || !conf.enable_cycle_counting) {
+        conf.precompiled_blocks.reset();
+    } else {
+        std::unordered_set<u64> seen;
+        const auto limit = std::min<std::size_t>(conf.precompiled_blocks->blocks.size(), 4096);
+        for (std::size_t i = 0; i < limit; ++i) {
+            const auto& block = conf.precompiled_blocks->blocks[i];
+            if (!block.execute) continue;
+            const auto location = block.candidate.Validate(*conf.callbacks, conf.precompiled_blocks->load_base);
+            if (!location || !seen.insert(location->UniqueHash()).second) continue;
+            const auto pc = location->PC();
+            blocks.push_back({location->UniqueHash(), pc, pc + block.candidate.ByteSize() - 1,
+                              block.execute, block.context, block.owner});
+        }
+    }
+    if (blocks.empty()) {
+        conf.precompiled_blocks.reset();
+    } else {
+        conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                                OptimizationFlag::ReturnStackBuffer);
+    }
+    return {std::move(conf), std::move(blocks)};
+}
+
 struct Jit::Impl final {
 public:
     Impl(Jit* jit, UserConfig conf)
-        : conf(conf)
-        , block_of_code(GenRunCodeCallbacks(conf.callbacks, &GetCurrentBlockThunk, this, conf), JitStateInfo{jit_state}, conf.code_cache_size, GenRCP(conf))
-        , emitter(block_of_code, conf, jit)
+        : Impl(jit, PreparePrecompiledConfig(std::move(conf))) {}
+
+    Impl(Jit* jit, PreparedConfig prepared)
+        : conf(std::move(prepared.conf))
+        , block_of_code(GenRunCodeCallbacks(this->conf.callbacks,
+              this->conf.precompiled_blocks ? &GetCurrentPrecompiledBlockThunk : &GetCurrentBlockThunk,
+              this, this->conf), JitStateInfo{jit_state}, this->conf.code_cache_size, GenRCP(this->conf))
+        , emitter(block_of_code, this->conf, jit)
         , polyfill_options(GenPolyfillOptions(block_of_code))
     {
-        ASSERT(conf.page_table_address_space_bits >= 12 && conf.page_table_address_space_bits <= 64);
+        ASSERT(this->conf.page_table_address_space_bits >= 12 && this->conf.page_table_address_space_bits <= 64);
+        for (const auto& block : prepared.blocks) {
+            constexpr std::size_t stub_reserve = 512;
+            if (block_of_code.SpaceRemaining() < stub_reserve) break;
+            block_of_code.EnsureMemoryCommitted(stub_reserve);
+            const auto entry = emitter.EmitPrecompiledStub(jit, block.execute, block.context);
+            precompiled.emplace(block.descriptor, PrecompiledEntry{
+                entry, block.start, block.end, block.owner});
+        }
     }
 
     ~Impl() = default;
@@ -84,7 +142,8 @@ public:
                 jit_state.rsb_ptr = new_rsb_ptr;
                 return CodePtr(jit_state.rsb_codeptrs[new_rsb_ptr]);
             }
-            return CodePtr((uintptr_t(GetCurrentBlock()) + 15) & ~uintptr_t(15));
+            const auto entry = conf.precompiled_blocks ? GetCurrentPrecompiledBlock() : GetCurrentBlock();
+            return CodePtr((uintptr_t(entry) + 15) & ~uintptr_t(15));
         }();
         const HaltReason hr = [this, current_code_ptr] {
             ::Common::PerformanceProfile::ScopedTimer code_timer{::Common::PerformanceProfile::Metric::JitCode};
@@ -237,6 +296,17 @@ private:
         return this_->GetCurrentBlock();
     }
 
+    static CodePtr GetCurrentPrecompiledBlockThunk(void* thisptr) {
+        return static_cast<Jit::Impl*>(thisptr)->GetCurrentPrecompiledBlock();
+    }
+
+    CodePtr GetCurrentPrecompiledBlock() {
+        if (const auto it = precompiled.find(jit_state.GetUniqueHash()); it != precompiled.end()) {
+            return it->second.entry;
+        }
+        return GetCurrentBlock();
+    }
+
     IR::LocationDescriptor GetCurrentLocation() const {
         return IR::LocationDescriptor{jit_state.GetUniqueHash()};
     }
@@ -306,9 +376,14 @@ private:
 
             jit_state.ResetRSB();
             if (invalidate_entire_cache) {
+                precompiled.clear();
                 block_of_code.ClearCache();
                 emitter.ClearCache();
             } else {
+                for (auto it = precompiled.begin(); it != precompiled.end();) {
+                    const auto range = boost::icl::discrete_interval<u64>::closed(it->second.start, it->second.end);
+                    it = boost::icl::intersects(invalid_cache_ranges, range) ? precompiled.erase(it) : std::next(it);
+                }
                 emitter.InvalidateCacheRanges(invalid_cache_ranges);
             }
             invalid_cache_ranges.clear();
@@ -322,6 +397,13 @@ private:
     BlockOfCode block_of_code;
     A64EmitX64 emitter;
     Optimization::PolyfillOptions polyfill_options;
+    struct PrecompiledEntry {
+        CodePtr entry;
+        u64 start;
+        u64 end;
+        std::shared_ptr<void> owner;
+    };
+    std::unordered_map<u64, PrecompiledEntry> precompiled;
     bool is_executing = false;
     bool invalidate_entire_cache = false;
     boost::icl::interval_set<u64> invalid_cache_ranges;

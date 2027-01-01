@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <tuple>
@@ -49,6 +50,9 @@ public:
     /// Emit host machine code for a basic block with intermediate representation `block`.
     /// @note block is modified.
     BlockDescriptor Emit(IR::Block& block) noexcept;
+    CodePtr EmitPrecompiledStub(A64::Jit* jit,
+                                void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
+                                void* context);
     u64 ProfileSession() const { return profile_session; }
 
     void ClearCache() override;

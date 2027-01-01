@@ -49,6 +49,7 @@
 #include "dynarmic/common/fp/op/FPToFixed.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/interface/A64/hot_block_manifest.h"
+#include "dynarmic/interface/A64/precompiled_blocks.h"
 #include "dynarmic/ir/acc_type.h"
 #include "dynarmic/ir/basic_block.h"
 #include "dynarmic/ir/cond.h"
@@ -76,6 +77,7 @@ struct ProbeState {
     void (*read_memory128)(void*, std::uint64_t, std::uint64_t*){};
     void (*write_memory128)(void*, std::uint64_t, std::uint64_t, std::uint64_t){};
     std::uint64_t tpidrro{};
+    std::uint64_t consumed_cycles{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -90,6 +92,7 @@ static_assert(offsetof(ProbeState, fpcr) == 103 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, read_memory128) == 104 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, write_memory128) == 105 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, tpidrro) == 106 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, consumed_cycles) == 107 * sizeof(std::uint64_t));
 
 struct RecordingA64TestEnv : A64TestEnv {
     bool contaminate_host_fp = false;
@@ -685,6 +688,7 @@ public:
             LLVMPositionBuilderAtEnd(builder, entry);
             auto* pc_slot = slot(31);
             auto* tick_slot = slot(32);
+            auto* consumed_cycles_slot = slot(107);
             auto* nzcv_slot = slot(33);
             auto* sp_slot = slot(36);
             auto* fpsr_slot = slot(102);
@@ -2222,6 +2226,9 @@ public:
                 throw std::runtime_error{"missing branch condition"};
             }
             auto* cycles = LLVMConstInt(i64, block.CycleCount(), 0);
+            auto* prior_consumed = LLVMBuildLoad2(builder, i64, consumed_cycles_slot, "prior_consumed");
+            LLVMBuildStore(builder, LLVMBuildAdd(builder, prior_consumed, cycles, "consumed"),
+                           consumed_cycles_slot);
             auto* enough = LLVMBuildICmp(builder, LLVMIntUGE, remaining, cycles, "enough");
             auto* after = LLVMBuildSelect(builder, enough,
                                           LLVMBuildSub(builder, remaining, cycles, "spent"),
@@ -2329,6 +2336,33 @@ private:
     LLVMOrcThreadSafeContextRef context{};
 };
 
+struct PreparedProbeBridge {
+    std::shared_ptr<LLVMCompileSession> session;
+    std::shared_ptr<LLVMIntegerLoop> compiled;
+    std::uint64_t entries{};
+};
+
+void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    auto& bridge = *static_cast<PreparedProbeBridge*>(context);
+    ++bridge.entries;
+    if (bridge.entries > 8) {
+        jit.HaltExecution(HaltReason::UserDefined1);
+        return;
+    }
+    ProbeState state{};
+    state.reg = jit.GetRegisters();
+    state.sp = jit.GetSP();
+    state.pc = jit.GetPC();
+    state.nzcv = jit.GetPstate();
+    state.ticks = remaining > 0 ? static_cast<std::uint64_t>(remaining) : 0;
+    bridge.compiled->Run(&state);
+    jit.SetRegisters(state.reg);
+    jit.SetSP(state.sp);
+    jit.SetPC(state.pc);
+    jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
+    remaining -= static_cast<std::int64_t>(state.consumed_cycles);
+}
+
 } // namespace
 
 TEST_CASE("A64: LLVM census rejects invalid text spans", "[a64][llvm-probe]") {
@@ -2358,6 +2392,76 @@ TEST_CASE("A64: LLVM compilation session retains distinct native entries", "[a64
         REQUIRE(state.reg[0] == 42);
         REQUIRE(state.ticks == 0);
         REQUIRE(state.pc == 4);
+    }
+}
+
+TEST_CASE("A64: pre-run LLVM integer block enters Dynarmic dispatcher", "[a64][llvm-probe][hot-block]") {
+    struct CountingEnv : RecordingA64TestEnv {
+        std::uint64_t total_ticks{};
+        void AddTicks(std::uint64_t ticks) override {
+            total_ticks += ticks;
+            RecordingA64TestEnv::AddTicks(ticks);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000002, 0xd503201f, 0x91000800, 0x17fffffc};
+    // Hot ADD +1 / B -> baseline ADD +2 / B -> hot.
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    const A64::LocationDescriptor location{0x1040, {}};
+    IR::Block block{location};
+    A64::Translate(block, location, config);
+    Optimization::Optimize(block, config, {});
+    REQUIRE(block.CycleCount() == 2);
+    REQUIRE(SupportedOperations(block));
+    auto bridge = std::make_shared<PreparedProbeBridge>();
+    bridge->session = std::make_shared<LLVMCompileSession>();
+    bridge->compiled = std::make_shared<LLVMIntegerLoop>(block, bridge->session.get());
+    auto candidate = A64::HotBlockCandidate::FromProfile(0x1040, location.UniqueHash(),
+                                                         0x1000, 0x40, 0x100,
+                                                         {env.code_mem[0], env.code_mem[1]});
+    REQUIRE(candidate);
+    auto prepared = std::make_shared<A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecutePreparedProbe, bridge.get(), bridge});
+    config.precompiled_blocks = prepared;
+    A64::Jit tier{config};
+    config.precompiled_blocks.reset();
+    config.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                              OptimizationFlag::ReturnStackBuffer);
+    A64::Jit baseline{config};
+    std::mt19937_64 random{0xa4b119};
+    for (int trial = 0; trial < 100; ++trial) {
+        std::array<std::uint64_t, 31> initial{};
+        for (auto& reg : initial) reg = random();
+        const auto initial_sp = random();
+        const auto initial_nzcv = static_cast<std::uint32_t>(random()) & 0xf0000000U;
+        tier.SetRegisters(initial);
+        tier.SetSP(initial_sp);
+        tier.SetPstate(initial_nzcv);
+        tier.SetPC(0x1040);
+        const auto budget = std::array<std::uint64_t, 4>{0, 1, 2, 8}[trial % 4];
+        bridge->entries = 0;
+        env.ticks_left = budget;
+        env.total_ticks = 0;
+        tier.Run();
+        const auto tier_ticks = env.ticks_left;
+        const auto tier_consumed = env.total_ticks;
+        baseline.SetRegisters(initial);
+        baseline.SetSP(initial_sp);
+        baseline.SetPstate(initial_nzcv);
+        baseline.SetPC(0x1040);
+        env.ticks_left = budget;
+        env.total_ticks = 0;
+        baseline.Run();
+        INFO("trial=" << trial);
+        REQUIRE(bridge->entries == (budget == 8 ? 2U : 1U));
+        REQUIRE(tier.GetRegisters() == baseline.GetRegisters());
+        REQUIRE(tier.GetSP() == baseline.GetSP());
+        REQUIRE(tier.GetPC() == baseline.GetPC());
+        REQUIRE(tier.GetPstate() == baseline.GetPstate());
+        REQUIRE(tier_ticks == env.ticks_left);
+        REQUIRE(tier_consumed == env.total_ticks);
     }
 }
 

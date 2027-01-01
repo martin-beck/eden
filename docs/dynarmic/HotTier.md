@@ -765,6 +765,24 @@ blocks then passed the existing 24-state-per-block comparisons. These figures
 are preparation cost and process footprint, not an execution throughput result;
 the lowering and ORC session remain test-only and are not linked into Eden.
 
+The x64 Dynarmic backend now has an experimental prepared-entry table behind
+`UserConfig::precompiled_blocks`. It validates each candidate at construction,
+emits a native ABI stub before guest execution, selects that stub by the full
+location descriptor, and returns through Dynarmic's cycle/halt dispatcher. It
+revokes entries on range invalidation and cache clear. While enabled it disables
+direct linking, RSB and fast dispatch for the JIT's lifetime, even after all
+entries are revoked. Recreating that JIT is required to regain the normal
+baseline dispatch settings. `Step()` remains on Dynarmic. Tests prove
+LLVM -> Dynarmic -> LLVM execution for a pure-integer linked loop, including
+zero/sub-block tick budgets, and independently exercise stale code, range/full
+invalidation, owner lifetime and halt. The public handler ABI is no-throw and
+cycle-counted; the initial integration tests use only pure integer code, and
+memory/FP callback semantics remain unvalidated. Wall-clock configurations do
+not install entries. LLVM lowering is
+still linked only into tests, and Eden does not configure this table. The test
+bridge copies register state for each entry, so it is not a performance result
+or a claim that the 1,000 prepared entries run in production.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline
