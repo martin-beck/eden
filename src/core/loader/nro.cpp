@@ -171,7 +171,7 @@ static constexpr u32 PageAlignSize(u32 size) {
 static std::optional<std::vector<Dynarmic::A64::HotBlockCandidate>> ReadHotTierManifest(
     const std::string& path, const std::vector<u8>& image, const NroHeader& header) try {
     const auto file_path = std::filesystem::u8path(path);
-    if (std::filesystem::file_size(file_path) > 4 * 1024 * 1024) return std::nullopt;
+    if (std::filesystem::file_size(file_path) > 16 * 1024 * 1024) return std::nullopt;
     std::ifstream input{file_path};
     if (!input) return std::nullopt;
     const auto number = [](std::string_view text, int base) -> std::optional<u64> {
@@ -192,7 +192,7 @@ static std::optional<std::vector<Dynarmic::A64::HotBlockCandidate>> ReadHotTierM
     const auto offset = number(offset_text, 10), size = number(size_text, 10), count = number(count_text, 10);
     const u64 text_offset = header.segments[0].offset;
     const u64 text_size = header.segments[0].size;
-    if (!base || !work || *work == 0 || !offset || !size || !count || *count == 0 || *count > 4096 ||
+    if (!base || !work || *work == 0 || !offset || !size || !count || *count == 0 || *count > 16384 ||
         *offset != text_offset || *size != text_size || text_offset > image.size() ||
         text_size > image.size() - text_offset ||
         !std::ranges::all_of(hash, [](unsigned char ch) { return (ch >= '0' && ch <= '9') ||

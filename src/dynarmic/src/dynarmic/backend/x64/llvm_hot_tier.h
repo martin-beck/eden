@@ -296,12 +296,17 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::Or32:
     case IR::Opcode::Mul32:
     case IR::Opcode::Not32:
+    case IR::Opcode::Not64:
+    case IR::Opcode::SignExtendHalfToWord:
+    case IR::Opcode::SignExtendHalfToLong:
     case IR::Opcode::SignExtendWordToLong:
     case IR::Opcode::UnsignedDiv32:
+    case IR::Opcode::UnsignedDiv64:
     case IR::Opcode::SignedDiv32:
     case IR::Opcode::SignedDiv64:
     case IR::Opcode::SignedMultiplyHigh64:
     case IR::Opcode::AndNot64:
+    case IR::Opcode::AndNot32:
     case IR::Opcode::ByteReverseDual:
     case IR::Opcode::CountLeadingZeros64:
     case IR::Opcode::NZCVFromPackedFlags:
@@ -420,6 +425,7 @@ bool SupportedOperation(const IR::Inst& inst) {
         switch (source->GetOpcode()) {
         case IR::Opcode::And32:
         case IR::Opcode::And64:
+        case IR::Opcode::AndNot32:
         case IR::Opcode::AndNot64:
             break;
         case IR::Opcode::Add32:
@@ -2072,16 +2078,26 @@ public:
                 case IR::Opcode::Not32:
                     value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i32), "not32");
                     break;
+                case IR::Opcode::Not64:
+                    value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i64), "not64");
+                    break;
+                case IR::Opcode::SignExtendHalfToWord:
+                case IR::Opcode::SignExtendHalfToLong:
+                    value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i16),
+                        inst.GetOpcode() == IR::Opcode::SignExtendHalfToWord ? i32 : i64, "sign_extend_half");
+                    break;
                 case IR::Opcode::SignExtendWordToLong:
                     value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i32), i64, "sign_extend_word");
                     break;
-                case IR::Opcode::UnsignedDiv32: {
-                    auto* divisor = resolve(inst.GetArg(1), i32);
-                    auto* zero = LLVMConstInt(i32, 0, 0);
+                case IR::Opcode::UnsignedDiv32:
+                case IR::Opcode::UnsignedDiv64: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::UnsignedDiv32 ? i32 : i64;
+                    auto* divisor = resolve(inst.GetArg(1), type);
+                    auto* zero = LLVMConstInt(type, 0, 0);
                     auto* is_zero = LLVMBuildICmp(builder, LLVMIntEQ, divisor, zero, "divisor_zero");
-                    auto* safe_divisor = LLVMBuildSelect(builder, is_zero, LLVMConstInt(i32, 1, 0), divisor, "safe_divisor");
-                    auto* quotient = LLVMBuildUDiv(builder, resolve(inst.GetArg(0), i32), safe_divisor, "quotient");
-                    value = LLVMBuildSelect(builder, is_zero, zero, quotient, "udiv32");
+                    auto* safe_divisor = LLVMBuildSelect(builder, is_zero, LLVMConstInt(type, 1, 0), divisor, "safe_divisor");
+                    auto* quotient = LLVMBuildUDiv(builder, resolve(inst.GetArg(0), type), safe_divisor, "quotient");
+                    value = LLVMBuildSelect(builder, is_zero, zero, quotient, "unsigned_div");
                     break;
                 }
                 case IR::Opcode::SignedDiv32:
@@ -2111,10 +2127,13 @@ public:
                         LLVMConstInt(i128, 64, 0), "product_high"), i64, "signed_high");
                     break;
                 }
-                case IR::Opcode::AndNot64:
-                    value = LLVMBuildAnd(builder, resolve(inst.GetArg(0), i64),
-                        LLVMBuildNot(builder, resolve(inst.GetArg(1), i64), "not_rhs"), "and_not");
+                case IR::Opcode::AndNot32:
+                case IR::Opcode::AndNot64: {
+                    const auto type = inst.GetOpcode() == IR::Opcode::AndNot32 ? i32 : i64;
+                    value = LLVMBuildAnd(builder, resolve(inst.GetArg(0), type),
+                        LLVMBuildNot(builder, resolve(inst.GetArg(1), type), "not_rhs"), "and_not");
                     break;
+                }
                 case IR::Opcode::ByteReverseDual:
                 case IR::Opcode::CountLeadingZeros64: {
                     const bool reverse = inst.GetOpcode() == IR::Opcode::ByteReverseDual;
@@ -2206,7 +2225,8 @@ public:
                 case IR::Opcode::GetNZCVFromOp: {
                     const auto* source = inst.GetArg(0).GetInstRecursive();
                     const auto opcode = source->GetOpcode();
-                    const bool word = opcode == IR::Opcode::Add32 || opcode == IR::Opcode::Sub32 || opcode == IR::Opcode::And32;
+                    const bool word = opcode == IR::Opcode::Add32 || opcode == IR::Opcode::Sub32 ||
+                                      opcode == IR::Opcode::And32 || opcode == IR::Opcode::AndNot32;
                     const auto type = word ? i32 : i64;
                     auto* result = resolve(inst.GetArg(0), type);
                     auto* zero = LLVMConstInt(type, 0, 0);
@@ -2219,6 +2239,7 @@ public:
                     LLVMValueRef carry = LLVMConstInt(i1, 0, 0);
                     LLVMValueRef overflow = LLVMConstInt(i1, 0, 0);
                     if (opcode != IR::Opcode::And32 && opcode != IR::Opcode::And64 &&
+                        opcode != IR::Opcode::AndNot32 &&
                         opcode != IR::Opcode::AndNot64) {
                         auto* lhs = resolve(source->GetArg(0), type);
                         auto* rhs = resolve(source->GetArg(1), type);

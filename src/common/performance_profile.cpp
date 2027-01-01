@@ -97,7 +97,7 @@ bool ReadCandidates(const std::string& path, std::uint64_t runtime_base, Candida
     std::size_t count = 0;
     if (!(fields >> magic >> version >> original_text >> work_text >> offset_text >> size_text >> count >> hash) ||
         fields >> extra || magic != "EDEN_A64_IR_CANDIDATES" || version != "3" ||
-        count == 0 || count > 4096 || hash.size() != 64 ||
+        count == 0 || count > 16384 || hash.size() != 64 ||
         !std::ranges::all_of(hash, [](unsigned char ch) { return (ch >= '0' && ch <= '9') ||
                                                             (ch >= 'a' && ch <= 'f'); })) return false;
     const auto original_base = ParseHex(original_text);

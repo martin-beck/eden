@@ -352,8 +352,23 @@ manifest must also validate the exact code bytes. The IR census validates each
 selected span length and code word: zero mismatches in this recorded run. Do
 not treat 100% matching here as a general guarantee for other processes or
 load bases. All 1,000 recorded blocks are eligible in this test-only probe,
-but some lowerings still call software or memory callbacks. No block has
-been routed through a production Eden hybrid dispatcher.
+but some lowerings still call software or memory callbacks. The draft opt-in
+NRO loader can install prepared blocks into Eden's Dynarmic dispatcher, but
+workstation ROM-level routing and correctness have not yet been verified.
+
+A separate pinned 10,000-row manifest from the same NRO and profile has
+SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
+and FNV-1a64 `0xc089ddb91819928b`. Its first 1,000 entries are identical to
+the original manifest. It selects 418,215,607,467 of 418,216,379,757 nominal
+guest-work units (99.9998%), but selection is not translation support. With
+the opt-in runtime acceptance and differential flags, 9,752 of the 10,000
+blocks prepared and passed 12 randomized production-bridge states per block
+against Dynarmic. They represent 418,161,361,856 nominal units (99.9868%).
+The other 248 candidates remain rejected; see the opt-in
+`EDEN_AMBERLITH_REJECTION_REPORT=1` diagnostic for rank, PC, and first
+unsupported optimized IR operation. The old 24-state optimized-IR census
+still covers the first 1,000 only. These offline tests are not a measured
+game speedup, verified full-game compatibility, or proof of A64 ISA coverage.
 The test-only LLVM probe now admits zero-scale `FPDoubleToFixedU32` in
 toward-zero and toward-minus-infinity modes. A randomized 1,424-trial
 sequence with both conversions, FP negation and a word store checks the full
@@ -786,12 +801,13 @@ cycle-counted. The test bridge now routes the top three entries from the retaine
 1,000-block batch through Dynarmic, carrying all vector and FP registers and
 memory callbacks. Twelve
 randomized states per block compare registers, PC, flags, ticks, callback events
-and memory effects with Dynarmic. This does not validate production callback
-lifetime, FP mode transitions, or all possible exits. Wall-clock configurations do
-not install entries. LLVM lowering can now be linked into the x64 backend with
+and memory effects with Dynarmic. This does not validate every production callback
+lifetime, FP mode transition, or possible exit. Wall-clock configurations have a
+separate guarded dispatch test. LLVM lowering can now be linked into the x64 backend with
 `DYNARMIC_LLVM_HOT_TIER_RUNTIME=ON` and exposed through
-`A64::HotTier::Prepare`, but Eden does not configure this table for a loaded
-game. The runtime preparation validates the entire translated instruction
+`A64::HotTier::Prepare`. On this draft branch, a matching opt-in NRO manifest
+configures this table for a loaded game; actual workstation ROM routing is
+still unverified. The runtime preparation validates the entire translated instruction
 span and bounds native self-loops to one block per dispatch so halt and cache
 invalidation remain observable. Before callback-backed memory support was
 added, a narrower accepted set was checked against the pinned Amberlith manifest
@@ -969,8 +985,8 @@ verified all 1,000 rebased descriptors and 8,608 NRO instruction words. The
 local profile is `../../../benchmarks/hot-boundary-auto-20270101/cpu-profile.json`
 (SHA-256 `df42fa4a2fe5a98019456a3d711572744f9302ed0e12cc4fa5710ae60a4836c1`).
 These are descriptor-class boundaries in Dynarmic, **not** precompiled-to-JIT
-transfers. Dynarmic now has an opt-in prepared-block dispatcher, but Eden does
-not install game blocks yet. Instrumentation affects
+transfers. Eden's draft opt-in NRO path can install prepared game blocks, but
+these historical boundaries were recorded with Dynarmic-only execution. Instrumentation affects
 timing, so this run is not an execution-speed comparison. The first two manual
 base attempts are rejected because NRO ASLR changed between launches.
 

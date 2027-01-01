@@ -92,7 +92,7 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
         conf.precompiled_blocks.reset();
     } else {
         std::unordered_set<u64> seen;
-        const auto limit = std::min<std::size_t>(conf.precompiled_blocks->blocks.size(), 4096);
+        const auto limit = std::min<std::size_t>(conf.precompiled_blocks->blocks.size(), 16384);
         for (std::size_t i = 0; i < limit; ++i) {
             const auto& block = conf.precompiled_blocks->blocks[i];
             if (!block.execute) continue;

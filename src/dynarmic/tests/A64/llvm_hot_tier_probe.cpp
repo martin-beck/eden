@@ -3741,6 +3741,75 @@ TEST_CASE("A64: LLVM integer near-miss mixed block differential", "[a64][llvm-pr
     }
 }
 
+TEST_CASE("A64: LLVM expanded scalar block differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x13003c20, // sxth w0, w1
+        0x93403c62, // sxth x2, w3
+        0x0a2600a4, // bic w4, w5, w6
+        0x6a290107, // bics w7, w8, w9
+        0xaa2b03ea, // mvn x10, x11
+        0x9ace09ac, // udiv x12, x13, x14
+        0x14000000, // b .
+    });
+    REQUIRE(block.CycleCount() == 7);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    std::set<IR::Opcode> operations;
+    for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+    REQUIRE(operations.contains(IR::Opcode::SignExtendHalfToWord));
+    REQUIRE(operations.contains(IR::Opcode::SignExtendHalfToLong));
+    REQUIRE(operations.contains(IR::Opcode::AndNot32));
+    REQUIRE(operations.contains(IR::Opcode::Not64));
+    REQUIRE(operations.contains(IR::Opcode::UnsignedDiv64));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7fff},
+        std::uint64_t{0x8000}, std::uint64_t{0xffff},
+        std::uint64_t{0x8000000000000000ULL}, std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xa4b128};
+    for (int trial = 0; trial < 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            for (std::size_t reg : {1, 3, 5, 6, 8, 9, 11, 13, 14}) {
+                state.reg[reg] = boundaries[(trial + reg * 3) % boundaries.size()];
+            }
+        }
+        if (trial % 4 == 0) state.reg[14] = 0;
+        state.pc = 0;
+        state.ticks = block.CycleCount();
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = 0;
+        state.fpsr = trial % 2 ? 0x10 : 1;
+        const auto initial = state;
+        probe.Run(&state);
+        baseline.SetRegisters(initial.reg);
+        baseline.SetVectors(initial.vector);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        REQUIRE(state.vector == baseline.GetVectors());
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM TPIDRRO linked loop differential", "[a64][llvm-probe]") {
     std::mt19937_64 random{0x71d220};
     for (bool configured : {false, true}) {
@@ -6992,7 +7061,10 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     REQUIRE(manifest_file.good());
     const std::string manifest_bytes{std::istreambuf_iterator<char>{manifest_file},
                                      std::istreambuf_iterator<char>{}};
-    REQUIRE(ManifestChecksum(manifest_bytes) == 0x121d239c1e9eede1ULL);
+    const auto checksum = ManifestChecksum(manifest_bytes);
+    const std::size_t expected_count = checksum == 0x121d239c1e9eede1ULL ? 1000 :
+                                       checksum == 0xc089ddb91819928bULL ? 10000 : 0;
+    REQUIRE(expected_count != 0);
     std::istringstream manifest{manifest_bytes};
     const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>{image_file},
                                           std::istreambuf_iterator<char>{}};
@@ -7022,7 +7094,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     REQUIRE(full_work == 418216379757ULL); // Recorded profile, not a user-supplied denominator.
     REQUIRE(manifest_text_offset == text_offset);
     REQUIRE(manifest_text_size == text_size);
-    REQUIRE(count == 1000);
+    REQUIRE(count == expected_count);
     const auto load_base = std::stoull(base_text, nullptr, 0);
     REQUIRE(load_base == 0x80171000);
     struct Candidate {
@@ -7107,14 +7179,59 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                   << " / " << candidates.size() << "; entries=" << accepted_entries
                   << "; work=" << accepted_work << "; static-instances=" << accepted_instances
                   << "; distinct-encodings=" << accepted_words.size() << '\n';
+        if (const char* report = std::getenv("EDEN_AMBERLITH_REJECTION_REPORT");
+            report && std::string_view{report} == "1") {
+            std::map<std::string, std::pair<std::size_t, std::uint64_t>> rejected_reasons;
+            for (std::size_t rank = 0; rank < candidates.size(); ++rank) {
+                const auto& candidate = candidates[rank];
+                if (accepted_offsets.contains(candidate.identity.ImageOffset())) continue;
+                std::string reason;
+                try {
+                    const auto location = candidate.identity.Validate(runtime_env, load_base);
+                    if (!location) {
+                        reason = "identity";
+                    } else {
+                        IR::Block block{*location};
+                        A64::Translate(block, *location, runtime_config);
+                        if (block.CycleCount() != candidate.cycles) {
+                            reason = "span";
+                        } else {
+                            Optimization::Optimize(block, runtime_config, {});
+                            for (const auto& inst : block.instructions) {
+                                if (!SupportedOperation(inst)) {
+                                    reason = "IR/";
+                                    reason += IR::GetNameOf(inst.GetOpcode());
+                                    break;
+                                }
+                            }
+                            if (reason.empty() && !SupportedTerminal(block)) reason = "terminal";
+                            if (reason.empty()) reason = "LLVM compile/other";
+                        }
+                    }
+                } catch (...) {
+                    reason = "translate/optimize exception";
+                }
+                auto& [count, work] = rejected_reasons[reason];
+                ++count;
+                work += candidate.weight;
+                std::cout << "Amberlith rejected rank=" << rank << " pc=0x" << std::hex
+                          << candidate.pc << std::dec << " reason=" << reason << '\n';
+            }
+            for (const auto& [reason, totals] : rejected_reasons) {
+                std::cout << "Amberlith rejected summary " << reason << " count=" << totals.first
+                          << " work=" << totals.second << '\n';
+            }
+        }
         if (const char* differential = std::getenv("EDEN_AMBERLITH_RUNTIME_DIFFERENTIAL");
             differential && std::string_view{differential} == "1") {
-            REQUIRE(batch.blocks->blocks.size() == candidates.size());
+            if (expected_count == 1000) REQUIRE(batch.blocks->blocks.size() == candidates.size());
             auto counted = std::make_shared<A64::PrecompiledBlockSet>(*batch.blocks);
             std::vector<CountedPreparedBlock> counters(counted->blocks.size());
+            std::unordered_map<std::uint64_t, std::size_t> counter_by_offset;
             for (std::size_t i = 0; i < counted->blocks.size(); ++i) {
                 auto& block = counted->blocks[i];
                 counters[i] = {block.execute, block.context, 0};
+                REQUIRE(counter_by_offset.emplace(block.candidate.ImageOffset(), i).second);
                 block.execute = ExecuteCountedPreparedBlock;
                 block.context = &counters[i];
             }
@@ -7135,6 +7252,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
             constexpr std::size_t trials = 12;
             for (std::size_t rank = 0; rank < candidates.size(); ++rank) {
                 const auto& candidate = candidates[rank];
+                const auto counter = counter_by_offset.find(candidate.identity.ImageOffset());
+                if (counter == counter_by_offset.end()) continue;
                 for (std::size_t trial = 0; trial < trials; ++trial) {
                     native.Reset();
                     baseline.Reset();
@@ -7163,11 +7282,11 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                         env->code_mem_modified_by_guest = false;
                         env->ticks_left = candidate.cycles;
                     }
-                    const auto hits_before = counters[rank].hits;
+                    const auto hits_before = counters[counter->second].hits;
                     const auto native_reason = native.Run();
                     const auto baseline_reason = baseline.Run();
                     INFO("rank=" << rank << " trial=" << trial);
-                    REQUIRE(counters[rank].hits > hits_before);
+                    REQUIRE(counters[counter->second].hits > hits_before);
                     REQUIRE(native_reason == baseline_reason);
                     REQUIRE(native.GetPC() == baseline.GetPC());
                     REQUIRE(runtime_env.ticks_left == baseline_env.ticks_left);
@@ -7182,7 +7301,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                     REQUIRE(runtime_env.events == baseline_env.events);
                 }
             }
-            std::cout << "Amberlith production bridge differential: " << candidates.size()
+            std::cout << "Amberlith production bridge differential: " << counted->blocks.size()
                       << " blocks x " << trials << " randomized states passed\n";
         }
     }

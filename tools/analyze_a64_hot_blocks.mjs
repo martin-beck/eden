@@ -125,6 +125,12 @@ export function formatIrCandidates(result, image, profileSha256) {
     ].join('\n') + '\n';
 }
 
+export function createIrCandidates(profile, image, loadBase, limit, profileSha256) {
+    const result = analyzeHotBlocks(profile, image, loadBase, limit,
+        words => words.map(() => 'undecoded'), limit);
+    return formatIrCandidates(result, image, profileSha256);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const [profilePath, nroPath, loadBaseText, llvmMc, limitText = '1000', detailText = '25', format = 'json'] = process.argv.slice(2);
     if (!profilePath || !nroPath || !loadBaseText || !llvmMc) {
@@ -138,10 +144,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }).trim().split(/\r?\n/);
     const image = readFileSync(nroPath);
     const profileBytes = readFileSync(profilePath);
-    const result = analyzeHotBlocks(JSON.parse(profileBytes.toString('utf8')),
-        image, BigInt(loadBaseText), Number(limitText), disassemble, Number(detailText));
-    if (format === 'json') console.log(JSON.stringify(result, null, 2));
-    else if (format === 'ir-candidates') process.stdout.write(formatIrCandidates(result, image,
-        createHash('sha256').update(profileBytes).digest('hex')));
+    const profile = JSON.parse(profileBytes.toString('utf8'));
+    if (format === 'json') {
+        const result = analyzeHotBlocks(profile, image, BigInt(loadBaseText), Number(limitText),
+            disassemble, Number(detailText));
+        console.log(JSON.stringify(result, null, 2));
+    } else if (format === 'ir-candidates') {
+        process.stdout.write(createIrCandidates(profile, image, BigInt(loadBaseText), Number(limitText),
+            createHash('sha256').update(profileBytes).digest('hex')));
+    }
     else throw new Error(`Unknown output format: ${format}`);
 }

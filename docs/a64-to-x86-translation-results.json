@@ -14,6 +14,22 @@
   "selected_entries": "56177240896",
   "profiled_guest_work": "418216379757",
   "selected_guest_work": "415522334812",
+  "expanded_corpus": {
+    "candidate_blocks": 10000,
+    "manifest_sha256": "cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d",
+    "manifest_fnv1a64": "0xc089ddb91819928b",
+    "selected_entries": "56879037692",
+    "selected_guest_work": "418215607467",
+    "static_instruction_instances": 73507,
+    "distinct_encoded_words": 35031,
+    "prepared_blocks": 9752,
+    "prepared_entries": "56873556515",
+    "prepared_guest_work": "418161361856",
+    "prepared_instruction_instances": 60656,
+    "prepared_distinct_encoded_words": 25834,
+    "production_bridge_randomized_states_per_prepared_block": 12,
+    "evidence": "Offline opt-in preparation and differential against Dynarmic; no workstation ROM execution or performance comparison"
+  },
   "validation": {
     "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
     "profile_sha256": "2f5f954589ec01fa7ab9efaaf96b1b5235bee283703672d0a35a959a49a54ef5",
@@ -47,7 +63,7 @@
   ],
   "actual_precompiled_to_jit_transitions": null,
   "runtime_preparation": {
-    "status": "Opt-in test-reported preparation and 12-state-per-block production-bridge differential; independent review pending",
+    "status": "Opt-in test-reported preparation and 12-state-per-block production-bridge differential; independently reviewed",
     "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
     "candidate_manifest_fnv1a64": "0x121d239c1e9eede1",
     "prepared_blocks": 1000,
@@ -57,7 +73,7 @@
     "static_instruction_instances": 8608,
     "distinct_encoded_words": 5440,
     "production_bridge_randomized_states_per_block": 12,
-    "configuration": "A64 test configuration with memory-abort checks and callback-backed memory; not installed in Eden"
+    "configuration": "A64 test configuration with memory-abort checks and callback-backed memory; draft Eden NRO installation path is not yet validated in a workstation ROM run"
   },
   "dynarmic_boundary_proxy": {
     "status": "resolved",

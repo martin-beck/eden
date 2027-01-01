@@ -115,6 +115,40 @@ TEST_CASE("A64 precompiled entry preserves halt and consumed cycles", "[a64][hot
     REQUIRE(env.ticks_left == 3);
 }
 
+TEST_CASE("A64 precompiled entries dispatch beyond the former 4096 limit", "[a64][hot-block]") {
+    constexpr std::size_t count = 4097;
+    constexpr std::uint64_t load_base = 0x1000;
+    constexpr std::uint64_t first_pc = 0x1040;
+    A64TestEnv env;
+    env.code_mem_start_address = first_pc;
+    env.code_mem.resize(count * 2);
+    for (std::size_t i = 0; i < count; ++i) {
+        env.code_mem[i * 2] = 0x91000400; // ADD X0, X0, #1
+        env.code_mem[i * 2 + 1] = 0x14000000; // B .
+    }
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = load_base;
+    prepared->blocks.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto pc = first_pc + i * 8;
+        const std::vector<std::uint32_t> words{env.code_mem[i * 2], env.code_mem[i * 2 + 1]};
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            pc, pc, load_base, 0x40, count * 8, words);
+        REQUIRE(candidate);
+        prepared->blocks.push_back({*candidate, ExecuteIncrement, &calls, {}});
+    }
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetPC(first_pc + (count - 1) * 8);
+    env.ticks_left = 2;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(calls == 1);
+    REQUIRE(jit.GetRegister(0) == 1);
+}
+
 TEST_CASE("A64 precompiled entry reinstalls after full clear when code is unchanged", "[a64][hot-block]") {
     A64TestEnv env;
     env.code_mem_start_address = 0x1040;
