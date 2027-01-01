@@ -8829,6 +8829,106 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         }
     }
 
+    if (prepared.size() == candidates.size()) {
+        RecordingA64TestEnv env;
+        env.events.reserve(4096);
+        env.reads.reserve(4096);
+        env.writes.reserve(4096);
+        env.modified_memory.reserve(8192);
+        env.code_mem_start_address = load_base;
+        REQUIRE(text_size % 4 == 0);
+        env.code_mem.reserve(text_size / 4);
+        for (std::size_t offset = 0; offset < text_size; offset += 4) {
+            env.code_mem.push_back(word(offset));
+        }
+        for (std::uint64_t i = 0; i < 128; ++i) {
+            env.modified_memory[0x1000 + i] = static_cast<std::uint8_t>(i * 37 + 11);
+        }
+        auto table = std::make_shared<A64::PrecompiledBlockSet>();
+        table->load_base = load_base;
+        std::vector<std::shared_ptr<PreparedProbeBridge>> bridges;
+        for (std::size_t rank = 0; rank < candidates.size(); ++rank) {
+            auto bridge = std::make_shared<PreparedProbeBridge>();
+            bridge->session = compile_session;
+            bridge->compiled = prepared[rank];
+            bridge->memory = &env;
+            table->blocks.push_back({candidates[rank].identity, ExecutePreparedProbe, bridge.get(), bridge});
+            bridges.push_back(std::move(bridge));
+        }
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        config.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                                  OptimizationFlag::ReturnStackBuffer);
+        config.precompiled_blocks = table;
+        A64::Jit tier{config};
+        config.precompiled_blocks.reset();
+        A64::Jit baseline{config};
+        std::mt19937_64 dispatch_random{0xa4b115};
+        std::size_t dispatched = 0;
+        for (std::size_t rank = 0; rank < candidates.size(); ++rank) {
+            const auto& candidate = candidates[rank];
+            std::array<std::uint64_t, 31> regs{};
+            for (auto& reg : regs) {
+                reg = rank % 3 == 0 ? 0x1000 + dispatch_random() % 96 :
+                      dispatch_random() & 0x0000fffffffffffcULL;
+            }
+            std::array<std::array<std::uint64_t, 2>, 32> vectors{};
+            for (auto& vec : vectors) for (auto& lane : vec) lane = dispatch_random();
+            const auto sp = rank % 3 == 0 ? 0x1000 + rank % 96 : dispatch_random();
+            const auto nzcv = static_cast<std::uint32_t>(dispatch_random()) & 0xf0000000U;
+            const auto fpsr = std::array<std::uint32_t, 3>{1, 0x10, 0x08000000}[rank % 3];
+            auto initialize = [&](A64::Jit& jit) {
+                jit.SetRegisters(regs);
+                jit.SetSP(sp);
+                jit.SetPC(candidate.pc);
+                jit.SetPstate(nzcv);
+                jit.SetFpcr(0);
+                jit.SetFpsr(fpsr);
+                for (std::size_t i = 0; i < vectors.size(); ++i) jit.SetVector(i, vectors[i]);
+            };
+            const auto initial_memory = env.modified_memory;
+            env.code_mem_modified_by_guest = false;
+            initialize(tier);
+            env.ticks_left = candidate.cycles;
+            REQUIRE(!tier.Run());
+            const auto tier_ticks = env.ticks_left;
+            const auto tier_events = env.events;
+            const auto tier_memory = env.modified_memory;
+            const auto tier_code_modified = env.code_mem_modified_by_guest;
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.modified_memory = initial_memory;
+            env.code_mem_modified_by_guest = false;
+            initialize(baseline);
+            env.ticks_left = candidate.cycles;
+            REQUIRE(!baseline.Run());
+            INFO("batch dispatcher rank=" << rank << " pc=" << candidate.pc);
+            REQUIRE(bridges[rank]->entries == 1);
+            ++dispatched;
+            REQUIRE(tier.GetRegisters() == baseline.GetRegisters());
+            REQUIRE(tier.GetSP() == baseline.GetSP());
+            REQUIRE(tier.GetPC() == baseline.GetPC());
+            REQUIRE(tier.GetPstate() == baseline.GetPstate());
+            REQUIRE(tier.GetFpcr() == baseline.GetFpcr());
+            REQUIRE(tier.GetFpsr() == baseline.GetFpsr());
+            for (std::size_t i = 0; i < vectors.size(); ++i) {
+                INFO("vector=" << i);
+                REQUIRE(tier.GetVector(i) == baseline.GetVector(i));
+            }
+            REQUIRE(tier_ticks == env.ticks_left);
+            REQUIRE(tier_events == env.events);
+            REQUIRE(tier_memory == env.modified_memory);
+            REQUIRE(tier_code_modified == env.code_mem_modified_by_guest);
+            env.events.clear();
+            env.reads.clear();
+            env.writes.clear();
+            env.modified_memory = initial_memory;
+        }
+        REQUIRE(dispatched == 1000);
+        std::cout << "Amberlith prepared dispatcher entries=" << dispatched << '\n';
+    }
+
     std::uint64_t selected_work = 0;
     std::uint64_t eligible_work = 0;
     std::size_t eligible_count = 0;

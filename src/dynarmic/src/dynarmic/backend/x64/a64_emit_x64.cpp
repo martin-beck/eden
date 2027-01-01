@@ -123,9 +123,9 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 
     DEBUG_ASSERT(block.GetCondition() == IR::Cond::AL);
-    typedef void (EmitX64::*EmitHandlerFn)(EmitContext& context, IR::Inst* inst);
+    typedef void (A64EmitX64::*EmitHandlerFn)(EmitContext& context, IR::Inst* inst);
     constexpr EmitHandlerFn opcode_handlers[] = {
-#define OPCODE(name, type, ...) &EmitX64::Emit##name,
+#define OPCODE(name, type, ...) &A64EmitX64::Emit##name,
 #define A32OPC(name, type, ...)
 #define A64OPC(name, type, ...)
 #include "dynarmic/ir/opcodes.inc"
