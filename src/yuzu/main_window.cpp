@@ -7788,7 +7788,7 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     if (QtCommon::emu_thread != nullptr)
         ShutdownGame();
 
-    if (!render_window->InitRenderTarget())
+    if (!render_window->InitRenderTarget(!exit_on_stop))
         return false;
 
     QtCommon::system->SetFilesystem(QtCommon::vfs);
@@ -7964,6 +7964,13 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     user_flag_cmd_line = false;
 
     if (!LoadROM(filename, params)) {
+        if (exit_on_stop) {
+            QTimer::singleShot(0, this, [this] {
+                if (close()) {
+                    QCoreApplication::exit(1);
+                }
+            });
+        }
         return;
     }
 
