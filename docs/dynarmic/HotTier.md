@@ -519,6 +519,18 @@ instances and 34,756 distinct encodings. All passed 12 randomized bridge
 states (12,351,095 assertions); 35 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Dynamic carry in 64-bit add/subtract and NZCV generation admits eight more
+pinned blocks. An adversarial ADC/ADCS/SBC/SBCS differential covers both carry
+values, aliases, overflow/zero boundaries and randomized operands against an
+independent arithmetic oracle and Dynarmic (162,820 assertions; transcript
+`../../../benchmarks/hot-tier-dynamic-carry-20270102.txt`, SHA-256
+`9a154932a67809920c9b51568c59335662458ceb2e98b9e5c8182dff7410b953`).
+The combined census prepares 9,973 / 10,000 blocks, covering 56,878,912,835
+historical entries, 418,215,084,764 nominal guest-work units, 73,108 static
+instances and 34,853 distinct encodings. All passed 12 randomized bridge
+states (12,352,359 assertions); 27 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
