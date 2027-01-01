@@ -413,6 +413,7 @@ bool SupportedOperation(const IR::Inst& inst) {
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() <= 32 &&
                inst.GetArg(2).IsImmediate();
     case IR::Opcode::FPFixedU32ToSingle:
+    case IR::Opcode::FPFixedS32ToSingle:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
@@ -580,6 +581,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPMul32 ||
                    inst.GetOpcode() == IR::Opcode::FPMul64 || inst.GetOpcode() == IR::Opcode::FPDiv64 ||
                    inst.GetOpcode() == IR::Opcode::FPDiv32 || inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle ||
+                   inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
                    inst.GetOpcode() == IR::Opcode::FPRoundInt32 || inst.GetOpcode() == IR::Opcode::FPRoundInt64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
@@ -1317,13 +1319,17 @@ public:
                     value = LLVMBuildBitCast(builder, converted, i64, "fixed_double_bits");
                     break;
                 }
-                case IR::Opcode::FPFixedU32ToSingle: {
+                case IR::Opcode::FPFixedU32ToSingle:
+                case IR::Opcode::FPFixedS32ToSingle: {
+                    const bool signed_word = inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle;
                     auto* source = resolve(inst.GetArg(0), i32);
                     auto* float_type = LLVMFloatTypeInContext(ctx);
-                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.uitofp.f32.i32");
+                    const char* intrinsic_name = signed_word ? "llvm.experimental.constrained.sitofp.f32.i32" :
+                        "llvm.experimental.constrained.uitofp.f32.i32";
+                    auto* intrinsic = LLVMGetNamedFunction(module, intrinsic_name);
                     LLVMTypeRef params[] = {i32, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
                     auto* intrinsic_type = LLVMFunctionType(float_type, params, 3, 0);
-                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.uitofp.f32.i32", intrinsic_type);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, intrinsic_name, intrinsic_type);
                     LLVMValueRef args[] = {
                         source,
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.tonearest", 15)),
@@ -6436,6 +6442,145 @@ TEST_CASE("A64: LLVM FP32 fused per-operation exception flags", "[a64][llvm-prob
             REQUIRE(state.ticks == env.ticks_left);
         }
     }
+}
+
+TEST_CASE("A64: LLVM signed word-to-single differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e220020, // scvtf s0, w1
+        0x1e220062, // scvtf s2, w3
+        0xd1000529, // sub x9, x9, #1
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 4);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle && inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(1).GetImmediateAsU64() == 0 && inst.GetArg(2).IsImmediate() &&
+               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
+    }) == 2);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint32_t{0}, std::uint32_t{1}, std::uint32_t{0xffffffff},
+        std::uint32_t{0x80000000}, std::uint32_t{0x7fffffff},
+        std::uint32_t{0x00ffffff}, std::uint32_t{0x01000000},
+        std::uint32_t{0x01000001}, std::uint32_t{0x01000002},
+        std::uint32_t{0xfeffffff}, std::uint32_t{0xff000000},
+        std::uint32_t{0xff000001}, std::uint32_t{0xff000002},
+        std::uint32_t{0x3f800000}, std::uint32_t{0xc0800000},
+        std::uint32_t{0x40000000},
+    };
+    std::mt19937_64 random{0xf32532};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 4 + 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < matrix_size * 4) {
+            const auto pair = trial % matrix_size;
+            state.reg[1] = (state.reg[1] & 0xffffffff00000000ULL) | patterns[pair / patterns.size()];
+            state.reg[3] = (state.reg[3] & 0xffffffff00000000ULL) | patterns[pair % patterns.size()];
+        }
+        state.reg[9] = 1 + trial % 3;
+        state.ticks = block.CycleCount() * state.reg[9];
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 4;
+        state.fpcr = ((mode % 2) << 24) | ((mode / 2) << 25);
+        state.fpsr = trial % 3 == 0 ? 0 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
+TEST_CASE("A64: LLVM signed word-to-single linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e220020, // scvtf s0, w1
+        0x1e220062, // scvtf s2, w3
+        0xd1000529, // sub x9, x9, #1
+        0xb5ffffa9, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    std::cout << "Signed word LLVM preparation (outside benchmark): "
+              << std::chrono::duration<double, std::milli>(probe.preparation_time).count() << " ms\n";
+    constexpr std::uint64_t iterations = 2'000'000;
+    auto run_probe = [&] {
+        ProbeState state{};
+        state.reg[1] = 0x01000001;
+        state.reg[3] = 0xfeffffff;
+        state.reg[9] = iterations;
+        state.ticks = iterations * 4;
+        probe.Run(&state);
+        return state;
+    };
+    auto run_baseline = [&](A64::Jit& jit) {
+        jit.SetRegister(1, 0x01000001);
+        jit.SetRegister(3, 0xfeffffff);
+        jit.SetRegister(9, iterations);
+        jit.SetPC(0);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = iterations * 4;
+        jit.Run();
+        return std::pair{jit.GetVector(0), jit.GetVector(2)};
+    };
+    const auto probe_result = run_probe();
+    REQUIRE(probe_result.vector[0] == (std::array<std::uint64_t, 2>{std::bit_cast<std::uint32_t>(16777216.0f), 0}));
+    REQUIRE(probe_result.vector[2] == (std::array<std::uint64_t, 2>{std::bit_cast<std::uint32_t>(-16777216.0f), 0}));
+    REQUIRE(probe_result.reg[9] == 0);
+    REQUIRE(probe_result.fpsr == 0x10);
+    REQUIRE(probe_result.pc == 16);
+    REQUIRE(probe_result.ticks == 0);
+    A64::Jit warmed{config};
+    REQUIRE(run_baseline(warmed) == (std::pair{probe_result.vector[0], probe_result.vector[2]}));
+    REQUIRE(warmed.GetFpsr() == probe_result.fpsr);
+    REQUIRE(warmed.GetRegister(9) == 0);
+    REQUIRE(warmed.GetPC() == probe_result.pc);
+    REQUIRE(env.ticks_left == 0);
+    BENCHMARK("LLVM O2 precompiled signed-word trace") {
+        return run_probe().vector[0][0];
+    };
+    BENCHMARK("Dynarmic fresh signed-word JIT plus first Run") {
+        A64::Jit fresh{config};
+        return run_baseline(fresh).first[0];
+    };
+    BENCHMARK("Dynarmic warmed signed-word linked x64") {
+        return run_baseline(warmed).first[0];
+    };
 }
 
 TEST_CASE("A64: LLVM scalar FP32 fused linked loop benchmark", "[a64][llvm-probe][.benchmark]") {
