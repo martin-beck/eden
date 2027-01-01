@@ -19,6 +19,7 @@ add_executable(tests
     common/unique_function.cpp
     core/amiibo_crypto.cpp
     core/arm_simd_round_narrow.cpp
+    core/arm_simd_round_int.cpp
     core/core_timing.cpp
     core/file_sys/nca_metadata.cpp
     core/file_sys/program_metadata.cpp
