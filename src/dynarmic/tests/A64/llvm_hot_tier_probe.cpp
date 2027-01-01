@@ -214,6 +214,9 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::Eor32:
     case IR::Opcode::Or32:
     case IR::Opcode::Mul32:
+    case IR::Opcode::Not32:
+    case IR::Opcode::SignExtendWordToLong:
+    case IR::Opcode::UnsignedDiv32:
         break;
     case IR::Opcode::BitRotateRight64:
     case IR::Opcode::BitRotateRight32:
@@ -222,7 +225,9 @@ bool SupportedOperation(const IR::Inst& inst) {
         }
         break;
     case IR::Opcode::ExtractRegister64:
-        if (!inst.GetArg(2).IsImmediate() || inst.GetArg(2).GetImmediateAsU64() >= 64) {
+    case IR::Opcode::ExtractRegister32:
+        if (!inst.GetArg(2).IsImmediate() || inst.GetArg(2).GetImmediateAsU64() >=
+            (inst.GetOpcode() == IR::Opcode::ExtractRegister32 ? 32 : 64)) {
             return false;
         }
         break;
@@ -318,9 +323,11 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::LogicalShiftLeft32:
     case IR::Opcode::LogicalShiftRight32:
     case IR::Opcode::LogicalShiftRightMasked32:
+    case IR::Opcode::LogicalShiftRightMasked64:
     case IR::Opcode::ArithmeticShiftRightMasked32:
     case IR::Opcode::ArithmeticShiftRightMasked64:
     case IR::Opcode::LogicalShiftLeftMasked64:
+    case IR::Opcode::LogicalShiftLeftMasked32:
     case IR::Opcode::VectorZeroUpper:
     case IR::Opcode::ZeroVector:
         break;
@@ -1090,6 +1097,11 @@ public:
                     value = shift(resolve(inst.GetArg(0), i32), amount, i32, 32, true, true);
                     break;
                 }
+                case IR::Opcode::LogicalShiftRightMasked64: {
+                    auto* amount = LLVMBuildTrunc(builder, resolve(inst.GetArg(1), i64), i8, "masked_amount");
+                    value = shift(resolve(inst.GetArg(0), i64), amount, i64, 64, true, true);
+                    break;
+                }
                 case IR::Opcode::ArithmeticShiftRightMasked32:
                 case IR::Opcode::ArithmeticShiftRightMasked64: {
                     const auto type = inst.GetOpcode() == IR::Opcode::ArithmeticShiftRightMasked32 ? i32 : i64;
@@ -1102,6 +1114,11 @@ public:
                 case IR::Opcode::LogicalShiftLeftMasked64: {
                     auto* amount = LLVMBuildTrunc(builder, resolve(inst.GetArg(1), i64), i8, "masked_amount");
                     value = shift(resolve(inst.GetArg(0), i64), amount, i64, 64, false, true);
+                    break;
+                }
+                case IR::Opcode::LogicalShiftLeftMasked32: {
+                    auto* amount = LLVMBuildTrunc(builder, resolve(inst.GetArg(1), i32), i8, "masked_amount");
+                    value = shift(resolve(inst.GetArg(0), i32), amount, i32, 32, false, true);
                     break;
                 }
                 case IR::Opcode::A64WriteMemory8:
@@ -1191,6 +1208,21 @@ public:
                     value = LLVMBuildMul(builder, resolve(inst.GetArg(0), type), resolve(inst.GetArg(1), type), "product");
                     break;
                 }
+                case IR::Opcode::Not32:
+                    value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i32), "not32");
+                    break;
+                case IR::Opcode::SignExtendWordToLong:
+                    value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i32), i64, "sign_extend_word");
+                    break;
+                case IR::Opcode::UnsignedDiv32: {
+                    auto* divisor = resolve(inst.GetArg(1), i32);
+                    auto* zero = LLVMConstInt(i32, 0, 0);
+                    auto* is_zero = LLVMBuildICmp(builder, LLVMIntEQ, divisor, zero, "divisor_zero");
+                    auto* safe_divisor = LLVMBuildSelect(builder, is_zero, LLVMConstInt(i32, 1, 0), divisor, "safe_divisor");
+                    auto* quotient = LLVMBuildUDiv(builder, resolve(inst.GetArg(0), i32), safe_divisor, "quotient");
+                    value = LLVMBuildSelect(builder, is_zero, zero, quotient, "udiv32");
+                    break;
+                }
                 case IR::Opcode::BitRotateRight64: {
                     const auto amount = inst.GetArg(1).GetImmediateAsU64() & 63;
                     auto* input = resolve(inst.GetArg(0), i64);
@@ -1214,6 +1246,15 @@ public:
                     value = amount == 0 ? low : LLVMBuildOr(builder,
                         LLVMBuildLShr(builder, low, LLVMConstInt(i64, amount, 0), "extract_low"),
                         LLVMBuildShl(builder, high, LLVMConstInt(i64, 64 - amount, 0), "extract_high"), "extract");
+                    break;
+                }
+                case IR::Opcode::ExtractRegister32: {
+                    const auto amount = inst.GetArg(2).GetImmediateAsU64();
+                    auto* low = resolve(inst.GetArg(0), i32);
+                    auto* high = resolve(inst.GetArg(1), i32);
+                    value = amount == 0 ? low : LLVMBuildOr(builder,
+                        LLVMBuildLShr(builder, low, LLVMConstInt(i32, amount, 0), "extract_low32"),
+                        LLVMBuildShl(builder, high, LLVMConstInt(i32, 32 - amount, 0), "extract_high32"), "extract32");
                     break;
                 }
                 case IR::Opcode::A64SetX: {
@@ -3668,6 +3709,88 @@ TEST_CASE("A64: LLVM masked arithmetic shift differential", "[a64][llvm-probe]")
         }
         state.reg[6] = trial % 2;
         state.ticks = block.CycleCount() * (state.reg[6] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = trial % 2 ? 0 : 1ULL << 24;
+        state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+}
+
+TEST_CASE("A64: LLVM integer near-miss mixed block differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x9ac22420, // lsr x0, x1, x2
+        0x1ac52083, // lsl w3, w4, w5
+        0x138b0549, // extr w9, w10, w11, #1
+        0x138e7dac, // extr w12, w13, w14, #31
+        0x93407e0f, // sxtw x15, w16
+        0x2a3203f1, // mvn w17, w18
+        0x1ad50a93, // udiv w19, w20, w21
+        0xb5ffff36, // cbnz x22, start
+    });
+    REQUIRE(std::holds_alternative<IR::Term::CheckBit>(block.terminal));
+    const auto& terminal = std::get<IR::Term::CheckBit>(block.terminal);
+    const auto then_pc = A64::LocationDescriptor{std::get<IR::Term::LinkBlock>(terminal.then_).next}.PC();
+    const auto else_pc = A64::LocationDescriptor{std::get<IR::Term::LinkBlock>(terminal.else_).next}.PC();
+    REQUIRE(then_pc == 32);
+    REQUIRE(else_pc == 0);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 8);
+    std::set<IR::Opcode> operations;
+    for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+    REQUIRE(operations.contains(IR::Opcode::LogicalShiftRightMasked64));
+    REQUIRE(operations.contains(IR::Opcode::LogicalShiftLeftMasked32));
+    REQUIRE(operations.contains(IR::Opcode::ExtractRegister32));
+    REQUIRE(operations.contains(IR::Opcode::SignExtendWordToLong));
+    REQUIRE(operations.contains(IR::Opcode::Not32));
+    REQUIRE(operations.contains(IR::Opcode::UnsignedDiv32));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{31}, std::uint64_t{32},
+        std::uint64_t{63}, std::uint64_t{64}, std::uint64_t{255},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xa4b11a};
+    for (int trial = 0; trial < 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            state.reg[2] = boundaries[trial % boundaries.size()];
+            state.reg[5] = boundaries[(trial / 8) % boundaries.size()];
+            state.reg[16] = boundaries[(trial / 32) % boundaries.size()];
+            state.reg[20] = boundaries[(trial / 64) % boundaries.size()];
+            state.reg[21] = boundaries[(trial / 16) % boundaries.size()];
+        }
+        if (trial % 4 == 0) state.reg[21] = 0;
+        state.reg[22] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[22] ? 1 + trial % 3 : 1);
         state.nzcv = random() & 0xf0000000;
         state.fpcr = trial % 2 ? 0 : 1ULL << 24;
         state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
