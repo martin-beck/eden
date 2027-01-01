@@ -7,7 +7,8 @@ param(
     [Parameter(Mandatory = $true)] [string] $Nro,
     [Parameter(Mandatory = $true)] [string] $OutputDirectory,
     [ValidateRange(1, 20)] [int] $Runs = 3,
-    [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900
+    [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900,
+    [ValidateSet('Game', 'Pace')] [string] $Workload = 'Game'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,9 +73,13 @@ if ($configuredSdmc) {
 }
 
 $mode = (Get-Content -LiteralPath $modePath -Raw).Trim()
-if ($mode -notmatch '(^|\s)quick(\s|$)' -or $mode -notmatch '(^|\s)game(\s|$)' -or
-    $mode -notmatch '(^|\s)level=3(\s|$)' -or $mode -notmatch '(^|\s)frames=120(\s|$)') {
-    throw 'The mode must be a quick game run with level=3 and frames=120.'
+if ($Workload -eq 'Game') {
+    if ($mode -notmatch '(^|\s)quick(\s|$)' -or $mode -notmatch '(^|\s)game(\s|$)' -or
+        $mode -notmatch '(^|\s)level=3(\s|$)' -or $mode -notmatch '(^|\s)frames=120(\s|$)') {
+        throw 'The mode must be a quick game run with level=3 and frames=120.'
+    }
+} elseif ($mode -cne 'quick pace machine=eden') {
+    throw 'The pace workload requires exactly: quick pace machine=eden.'
 }
 
 $settings = Get-ReplaySettings $configLines
@@ -94,6 +99,7 @@ $manifest = [ordered]@{
     executable_sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
     nro = $nroPath
     nro_sha256 = (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash
+    workload = $Workload
     mode = $mode
     settings = $settings
     runs = @()
@@ -164,25 +170,52 @@ for ($i = 1; $i -le $Runs; ++$i) {
     })
     $summary = $records | Where-Object type -eq 'summary' | Select-Object -Last 1
     $cases = @($records | Where-Object type -eq 'case')
-    $frames = $cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -eq 'level 3: 120 frames are drawn and presented' } | Select-Object -Last 1
-    $judged = @($cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -match '^level 3, frame \d+ of 120 is what the processor works out$' } |
-        ForEach-Object { [ordered]@{ name = $_.name; result = $_.result; detail = $_.detail } })
-    $expectedFrames = @(0, 29, 59, 89, 119 | ForEach-Object {
-        "level 3, frame $_ of 120 is what the processor works out"
-    })
-    $judgedValid = $judged.Count -eq $expectedFrames.Count
-    for ($j = 0; $judgedValid -and $j -lt $expectedFrames.Count; ++$j) {
-        $judgedValid = $judged[$j].name -eq $expectedFrames[$j] -and
-            $judged[$j].result -in @('pass', 'fail')
-    }
+    $frames = $null
+    $judged = @()
+    $judgedValid = $false
     $failures = @($cases | Where-Object result -eq 'fail' |
         ForEach-Object { [ordered]@{ suite = $_.suite; name = $_.name; detail = $_.detail } })
     $failureSignature = (@($failures | ForEach-Object { "$($_.suite)`t$($_.name)`t$($_.detail)" }) -join "`n")
     $timings = [ordered]@{}
-    foreach ($case in $cases) {
-        if ($case.suite -eq 'wimsy' -and $case.name -like 'level 3, 120 frames,*' -and
-            $null -ne $case.PSObject.Properties['us']) {
-            $timings[$case.name] = $case.us
+    $paceCases = @()
+    $paceValid = $false
+    if ($Workload -eq 'Game') {
+        $frames = $cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -eq 'level 3: 120 frames are drawn and presented' } | Select-Object -Last 1
+        $judged = @($cases | Where-Object { $_.suite -eq 'wimsy' -and $_.name -match '^level 3, frame \d+ of 120 is what the processor works out$' } |
+            ForEach-Object { [ordered]@{ name = $_.name; result = $_.result; detail = $_.detail } })
+        $expectedFrames = @(0, 29, 59, 89, 119 | ForEach-Object {
+            "level 3, frame $_ of 120 is what the processor works out"
+        })
+        $judgedValid = $judged.Count -eq $expectedFrames.Count
+        for ($j = 0; $judgedValid -and $j -lt $expectedFrames.Count; ++$j) {
+            $judgedValid = $judged[$j].name -eq $expectedFrames[$j] -and
+                $judged[$j].result -in @('pass', 'fail')
+        }
+        foreach ($case in $cases) {
+            if ($case.suite -eq 'wimsy' -and $case.name -like 'level 3, 120 frames,*' -and
+                $null -ne $case.PSObject.Properties['us']) {
+                $timings[$case.name] = $case.us
+            }
+        }
+    } else {
+        $expectedPaceSuites = [ordered]@{
+            'pace-cpu' = 10; 'pace-code' = 16; 'pace-mem' = 4; 'pace-thread' = 5
+            'pace-timer' = 7; 'pace-fs' = 4; 'pace-gpu' = 6
+        }
+        $paceCases = @($cases | Where-Object { $_.suite -like 'pace-*' })
+        $paceValid = $paceCases.Count -eq 52
+        foreach ($suite in $expectedPaceSuites.Keys) {
+            $paceValid = $paceValid -and @($paceCases | Where-Object suite -eq $suite).Count -eq $expectedPaceSuites[$suite]
+        }
+        foreach ($case in $paceCases) {
+            $key = "$($case.suite): $($case.name)"
+            if ($case.result -ne 'pass' -or $null -eq $case.PSObject.Properties['us'] -or
+                $null -eq $case.us -or $case.us -isnot [ValueType] -or $case.us -le 0 -or
+                $timings.Contains($key)) {
+                $paceValid = $false
+            } else {
+                $timings[$key] = $case.us
+            }
         }
     }
     $renderMean = "level 3, 120 frames, the render thread's part, the graphics unit's in it: the mean"
@@ -205,8 +238,10 @@ for ($i = 1; $i -le $Runs; ++$i) {
 
     $valid = $finished -and $process.ExitCode -eq 0 -and $malformedRecords.Count -eq 0 -and
         $null -ne $summary -and
-        $summary.crashed -eq 0 -and $null -ne $frames -and $frames.result -eq 'pass' -and
-        $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged -and
+        $summary.crashed -eq 0 -and ($Workload -ne 'Pace' -or $summary.failed -eq 0) -and
+        (($Workload -eq 'Game' -and $null -ne $frames -and $frames.result -eq 'pass' -and
+          $judgedValid -and $timings.Contains($renderMean)) -or
+         ($Workload -eq 'Pace' -and $paceValid)) -and $hashesUnchanged -and
         $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged
     $result = [ordered]@{
         index = $i
@@ -222,8 +257,12 @@ for ($i = 1; $i -le $Runs; ++$i) {
         summary = $summary
         frames = $frames
         judged = $judged
+        pace_case_count = $paceCases.Count
+        pace_cases = @($paceCases | ForEach-Object {
+            [ordered]@{ suite = $_.suite; name = $_.name; raw_us = $_.us; detail = $_.detail; result = $_.result }
+        })
         failures = $failures
-        timings_us = $timings
+        timings_us = if ($Workload -eq 'Game') { $timings } else { [ordered]@{} }
     }
     $manifest.runs += $result
     $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
@@ -235,15 +274,19 @@ for ($i = 1; $i -le $Runs; ++$i) {
         throw "Run $i changed the replay mode, renderer settings or SD-card path; inspect $modePath and $configPath."
     }
     if (-not $valid) {
-        throw "Run $i did not complete the level-3 workload; inspect $savedLog."
+        throw "Run $i did not complete the $Workload workload; inspect $savedLog."
     }
     if ($null -ne $firstFailures -and $failureSignature -ne $firstFailures) {
         throw "Run $i has different failed cases from run 1; inspect $manifestPath."
     }
     $firstFailures = $failureSignature
-    Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; render mean {4} us" -f
-        $i, $summary.passed, $summary.failed, $summary.skipped,
-        $timings[$renderMean])
+    if ($Workload -eq 'Game') {
+        Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; render mean {4} us" -f
+            $i, $summary.passed, $summary.failed, $summary.skipped, $timings[$renderMean])
+    } else {
+        Write-Host ("Run {0}: {1} passed, {2} failed, {3} skipped; 52 pace cases timed" -f
+            $i, $summary.passed, $summary.failed, $summary.skipped)
+    }
 }
 $manifest.status = 'complete'
 $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
