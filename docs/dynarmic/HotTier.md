@@ -505,6 +505,20 @@ instances and 34,733 distinct encodings. All passed 12 randomized bridge
 states (12,350,779 assertions); 37 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Variable unsigned long vector and scalar shifts admit two more pinned blocks.
+The focused vector and scalar differentials cover both shift directions,
+boundary and overwidth counts, lane selection, aliases and scalar upper-half
+zeroing (27,605 and 30,004 assertions; transcripts
+`../../../benchmarks/hot-tier-vector-variable-long-shift-20270102.txt`, SHA-256
+`3bc59723003abed48c61db93ebbd1dba6db68a24d0979484ba4c55733e80be30`,
+and `../../../benchmarks/hot-tier-scalar-variable-long-shift-20270102.txt`,
+SHA-256 `240d8aebe0e89ce97adf5b9301eeaae595a7a453fbcf3e2a63dd35872ca584d5`).
+The combined census prepares 9,965 / 10,000 blocks, covering 56,878,912,601
+historical entries, 418,215,079,864 nominal guest-work units, 72,951 static
+instances and 34,756 distinct encodings. All passed 12 randomized bridge
+states (12,351,095 assertions); 35 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
