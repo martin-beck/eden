@@ -571,6 +571,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorZeroExtend8:
     case IR::Opcode::VectorZeroExtend32:
     case IR::Opcode::VectorZeroExtend64:
+    case IR::Opcode::VectorLogicalVShift32:
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
@@ -1252,6 +1253,32 @@ public:
                             LLVMBuildMul(builder, input, rhs, "multiply_word_lanes");
                     }
                     value = LLVMBuildBitCast(builder, result, i128, "word_vector");
+                    break;
+                }
+                case IR::Opcode::VectorLogicalVShift32: {
+                    auto* lanes = LLVMVectorType(i32, 4);
+                    auto* bytes = LLVMVectorType(i8, 4);
+                    auto* input = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "vshift_words");
+                    auto* counts = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "vshift_counts");
+                    auto* signed_counts = LLVMBuildSExt(builder,
+                        LLVMBuildTrunc(builder, counts, bytes, "vshift_low_bytes"), lanes, "vshift_signed_counts");
+                    LLVMValueRef widths[4], masks[4];
+                    for (unsigned index = 0; index < 4; ++index) {
+                        widths[index] = LLVMConstInt(i32, 32, 0);
+                        masks[index] = LLVMConstInt(i32, 31, 0);
+                    }
+                    auto* zero = LLVMConstNull(lanes);
+                    auto* negative = LLVMBuildICmp(builder, LLVMIntSLT, signed_counts, zero, "vshift_negative");
+                    auto* magnitude = LLVMBuildSelect(builder, negative,
+                        LLVMBuildNeg(builder, signed_counts, "vshift_negated"), signed_counts, "vshift_magnitude");
+                    auto* amount = LLVMBuildAnd(builder, magnitude, LLVMConstVector(masks, 4), "vshift_safe_amount");
+                    auto* left = LLVMBuildShl(builder, input, amount, "vshift_left");
+                    auto* right = LLVMBuildLShr(builder, input, amount, "vshift_right");
+                    auto* shifted = LLVMBuildSelect(builder, negative, right, left, "vshift_direction");
+                    auto* in_range = LLVMBuildICmp(builder, LLVMIntULT, magnitude,
+                        LLVMConstVector(widths, 4), "vshift_in_range");
+                    value = LLVMBuildBitCast(builder,
+                        LLVMBuildSelect(builder, in_range, shifted, zero, "vshift_result"), i128, "vshift_vector");
                     break;
                 }
                 case IR::Opcode::VectorAdd64: {

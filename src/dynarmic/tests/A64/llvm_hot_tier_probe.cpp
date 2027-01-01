@@ -33,6 +33,7 @@
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <oaknut/oaknut.hpp>
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
@@ -4905,6 +4906,93 @@ TEST_CASE("A64: LLVM vector integer broadcast and word arithmetic differential",
             INFO("vector=" << vec);
             REQUIRE(state.vector[vec] == baseline.GetVector(vec));
         }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
+TEST_CASE("A64: LLVM unsigned variable word shifts differential", "[a64][llvm-probe]") {
+    using namespace oaknut::util;
+    A64TestEnv env;
+    A64::UserConfig config{};
+    std::vector<std::uint32_t> instructions;
+    oaknut::VectorCodeGenerator code{instructions, nullptr};
+    code.USHL(V0.S4(), V1.S4(), V2.S4());
+    code.USHL(V3.S2(), V4.S2(), V5.S2());
+    code.USHL(V6.S4(), V6.S4(), V7.S4());
+    code.USHL(V8.S4(), V9.S4(), V8.S4());
+    code.USHL(V10.S2(), V10.S2(), V10.S2());
+    instructions.push_back(0xb5ffff74); // cbnz x20, start
+    auto block = MakeLoop(env, config, std::move(instructions));
+    REQUIRE(block.CycleCount() == 6);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorLogicalVShift32;
+    }) == 5);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array<std::uint8_t, 12> counts{
+        0, 1, 31, 32, 33, 127, 128, 223, 224, 225, 255, 254,
+    };
+    constexpr std::array<std::uint32_t, 4> data{0x80000001, 0xffffffff, 1, 0x7fffffff};
+    std::mt19937_64 random{0x132a64};
+    for (int trial = 0; trial < 320; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 192) {
+            auto set_words = [&](unsigned reg, const std::array<std::uint32_t, 4>& words) {
+                state.vector[reg] = {std::uint64_t{words[0]} | std::uint64_t{words[1]} << 32,
+                                     std::uint64_t{words[2]} | std::uint64_t{words[3]} << 32};
+            };
+            for (const unsigned reg : {1U, 4U, 6U, 9U}) {
+                std::array<std::uint32_t, 4> words{};
+                for (unsigned lane = 0; lane < 4; ++lane) words[lane] = data[(trial + lane) % data.size()];
+                set_words(reg, words);
+            }
+            for (const unsigned reg : {2U, 5U, 7U, 8U, 10U}) {
+                std::array<std::uint32_t, 4> words{};
+                for (unsigned lane = 0; lane < 4; ++lane) {
+                    const auto low = counts[(trial + lane + reg) % counts.size()];
+                    words[lane] = (static_cast<std::uint32_t>(random()) & 0xffffff00U) | low;
+                    if (reg == 10) words[lane] |= 0x80000000U;
+                }
+                set_words(reg, words);
+            }
+        }
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.vector[3][1] == 0);
+        REQUIRE(state.vector[10][1] == 0);
         REQUIRE(state.sp == baseline.GetSP());
         REQUIRE(state.nzcv == baseline.GetPstate());
         REQUIRE(state.fpcr == baseline.GetFpcr());

@@ -416,6 +416,18 @@ without SSE4.1 these blocks remain on its software JIT path because that path
 reports different exception flags. The feature-mask guard was tested, but no
 non-SSE4.1 host was run. This remains offline correctness evidence only.
 
+The `USHL .2S` / `.4S` lowering interprets only the signed low byte of each
+word shift-count lane, selects left or logical right shift, and zeroes results
+for magnitudes of at least 32. A 320-state directed/seeded differential covers
+mixed directions, boundary counts, nonzero count high bits, register aliases,
+and `.2S` upper-half clearing against Dynarmic (22,724 assertions). Against
+the pinned top-10,000 manifest on the `086031d92` base, runtime preparation
+admits 9,948 / 10,000 blocks, 56,878,654,066 entries and 418,213,079,889
+nominal guest-work units. This adds rank 2014 at `0x80236f70` (712,530 units)
+and leaves 52 rejected. The 9,948-block, 12-state production-bridge
+differential passed (12,348,409 census assertions). This is offline
+correctness and eligibility evidence, not an Eden throughput result.
+
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
 differential exercises normal/denormal/infinite/NaN division and integer
