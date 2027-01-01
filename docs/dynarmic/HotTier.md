@@ -919,6 +919,29 @@ faults, code invalidation, 128-bit access and concurrent remapping must be
 modeled before considering an emulator integration; no Amberlith performance
 gain follows from this microbenchmark.
 
+A follow-up uses Dynarmic's configured A64 page table with its mapped page
+pointing at the same byte array. This makes both warmed paths direct memory
+access rather than comparing LLVM's direct access to Dynarmic callbacks. The
+benchmark asserts zero mapped-memory callbacks for both direct paths, 100,000
+reads and writes for each callback path, and the same final X0, 8-byte value
+at the test address, PC and cycle budget. Three serial paired Release runs
+(five samples each, microseconds per 100,000 iterations) were:
+
+| Run | Precompiled LLVM mapped | Warmed Dynarmic page table | Dynarmic first Run incl. JIT |
+| --- | ---: | ---: | ---: |
+| 1 | 200.4 | 193.4 | 13,707 |
+| 2 | 205.3 | 199.7 | 14,465 |
+| 3 | 215.6 | 211.1 | 14,747 |
+
+With a full 4 KiB page backing, LLVM direct access was 2-4% slower in these
+short samples. The callback-only comparison therefore overstates the
+opportunity; there is no execution advantage against the comparable direct
+page-table path in this test.
+First-use Dynarmic compilation still costs runtime time, but the prior
+Amberlith profile measured only 1.66 seconds of JIT compilation across its
+run. This test remains isolated and does not model page attributes, invalidation,
+faults or graphics.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline
