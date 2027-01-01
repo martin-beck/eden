@@ -47,6 +47,36 @@ function Get-ReplaySettings {
     }
 }
 
+function Get-PortableStorage {
+    param([string[]] $Lines, [string] $UserDirectory)
+
+    $paths = [ordered]@{}
+    foreach ($name in @('nand', 'sdmc', 'load', 'dump', 'tas')) {
+        $key = "${name}_directory"
+        $configured = Get-IniValue $Lines 'Data%20Storage' $key
+        if ($configured) {
+            $actual = [IO.Path]::GetFullPath($configured.Replace('/', '\'))
+            $expected = [IO.Path]::GetFullPath((Join-Path $UserDirectory $name))
+            if (-not [StringComparer]::OrdinalIgnoreCase.Equals($actual.TrimEnd('\'),
+                                                               $expected.TrimEnd('\'))) {
+                throw "The configured $key is $actual, not $expected. Use an isolated portable configuration."
+            }
+        }
+        $paths[$key] = $configured
+    }
+    $save = Get-IniValue $Lines 'Data%20Storage' 'save_directory'
+    if ($save) {
+        $actual = [IO.Path]::GetFullPath($save.Replace('/', '\'))
+        $root = [IO.Path]::GetFullPath($UserDirectory).TrimEnd('\')
+        if (-not ([StringComparer]::OrdinalIgnoreCase.Equals($actual, $root) -or
+                  $actual.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase))) {
+            throw "The configured save_directory is $actual, outside $root. Use an isolated portable configuration."
+        }
+    }
+    $paths.save_directory = $save
+    return $paths
+}
+
 $exePath = (Resolve-Path -LiteralPath $Executable).ProviderPath
 $nroPath = (Resolve-Path -LiteralPath $Nro).ProviderPath
 $portable = Split-Path -Parent $exePath
@@ -62,15 +92,8 @@ if (-not (Test-Path -LiteralPath $configPath -PathType Leaf) -or
 }
 
 $configLines = @(Get-Content -LiteralPath $configPath)
-$configuredSdmc = Get-IniValue $configLines 'Data%20Storage' 'sdmc_directory'
-if ($configuredSdmc) {
-    $configuredPath = [IO.Path]::GetFullPath($configuredSdmc.Replace('/', '\'))
-    $expectedPath = [IO.Path]::GetFullPath($sdmc)
-    if (-not [StringComparer]::OrdinalIgnoreCase.Equals($configuredPath.TrimEnd('\'),
-                                                       $expectedPath.TrimEnd('\'))) {
-        throw "The configured SD-card directory is $configuredPath, not $expectedPath. Use an isolated portable configuration."
-    }
-}
+$storage = Get-PortableStorage $configLines $user
+$storageJson = $storage | ConvertTo-Json -Compress
 
 $mode = (Get-Content -LiteralPath $modePath -Raw).Trim()
 if ($Workload -eq 'Game') {
@@ -102,6 +125,7 @@ $manifest = [ordered]@{
     workload = $Workload
     mode = $mode
     settings = $settings
+    storage_paths = $storage
     runs = @()
 }
 $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
@@ -112,8 +136,8 @@ for ($i = 1; $i -le $Runs; ++$i) {
     $currentConfig = @(Get-Content -LiteralPath $configPath)
     if ((Get-Content -LiteralPath $modePath -Raw).Trim() -cne $mode -or
         ((Get-ReplaySettings $currentConfig | ConvertTo-Json -Compress) -cne $settingsJson) -or
-        (Get-IniValue $currentConfig 'Data%20Storage' 'sdmc_directory') -cne $configuredSdmc) {
-        throw 'The replay mode, renderer settings or SD-card path changed between runs.'
+        ((Get-PortableStorage $currentConfig $user | ConvertTo-Json -Compress) -cne $storageJson)) {
+        throw 'The replay mode, renderer settings or portable storage paths changed between runs.'
     }
     if ((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -ne $manifest.executable_sha256 -or
         (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash -ne $manifest.nro_sha256) {
@@ -239,14 +263,16 @@ for ($i = 1; $i -le $Runs; ++$i) {
     $modeUnchanged = $false
     $settingsUnchanged = $false
     $sdmcUnchanged = $false
+    $storageUnchanged = $false
     $postRunSettingsError = $null
     try {
         $modeUnchanged = (Get-Content -LiteralPath $modePath -Raw).Trim() -ceq $mode
         $postRunConfig = @(Get-Content -LiteralPath $configPath)
         $settingsUnchanged = ((Get-ReplaySettings $postRunConfig |
             ConvertTo-Json -Compress) -ceq $settingsJson)
-        $sdmcUnchanged = (Get-IniValue $postRunConfig 'Data%20Storage' 'sdmc_directory') -ceq
-            $configuredSdmc
+        $postRunStorage = Get-PortableStorage $postRunConfig $user
+        $sdmcUnchanged = $postRunStorage.sdmc_directory -ceq $storage.sdmc_directory
+        $storageUnchanged = ($postRunStorage | ConvertTo-Json -Compress) -ceq $storageJson
     } catch {
         $postRunSettingsError = $_.Exception.Message
     }
@@ -257,7 +283,7 @@ for ($i = 1; $i -le $Runs; ++$i) {
         (($Workload -eq 'Game' -and $null -ne $frames -and $frames.result -eq 'pass' -and
           $judgedValid -and $timings.Contains($renderMean)) -or
          ($Workload -eq 'Pace' -and $paceValid)) -and $hashesUnchanged -and
-        $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged
+        $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged -and $storageUnchanged
     $result = [ordered]@{
         index = $i
         status = if ($valid) { 'complete' } else { 'failed' }
@@ -267,6 +293,7 @@ for ($i = 1; $i -le $Runs; ++$i) {
         mode_unchanged = $modeUnchanged
         settings_unchanged = $settingsUnchanged
         sdmc_unchanged = $sdmcUnchanged
+        storage_unchanged = $storageUnchanged
         post_run_settings_error = $postRunSettingsError
         log = Split-Path -Leaf $savedLog
         summary = $summary
@@ -287,8 +314,8 @@ for ($i = 1; $i -le $Runs; ++$i) {
     if ($postRunSettingsError) {
         throw "Run $i could not verify its final settings: $postRunSettingsError"
     }
-    if (-not $modeUnchanged -or -not $settingsUnchanged -or -not $sdmcUnchanged) {
-        throw "Run $i changed the replay mode, renderer settings or SD-card path; inspect $modePath and $configPath."
+    if (-not $modeUnchanged -or -not $settingsUnchanged -or -not $storageUnchanged) {
+        throw "Run $i changed the replay mode, renderer settings or portable storage paths; inspect $modePath and $configPath."
     }
     if (-not $valid) {
         throw "Run $i did not complete the $Workload workload; inspect $savedLog."
