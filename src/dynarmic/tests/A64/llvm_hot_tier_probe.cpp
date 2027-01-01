@@ -4626,6 +4626,172 @@ TEST_CASE("A64: LLVM vector half equality and scalar high arithmetic differentia
     }
 }
 
+TEST_CASE("A64: LLVM signed word min, lane shuffles, and halfword shifts differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4ea26c20, // smin v0.4s, v1.4s, v2.4s
+        0x0ea56c83, // smin v3.2s, v4.2s, v5.2s
+        0x4e4818e6, // uzp1 v6.8h, v7.8h, v8.8h
+        0x4e0b7949, // zip2 v9.16b, v10.16b, v11.16b
+        0x6f1005ac, // ushr v12.8h, v13.8h, #16
+        0x2f1f05ee, // ushr v14.4h, v15.4h, #1
+        0x6f1f0630, // ushr v16.8h, v17.8h, #1
+        0x2f100672, // ushr v18.4h, v19.4h, #16
+        0xb5ffff14, // cbnz x20, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 9);
+    for (const auto opcode : {IR::Opcode::VectorMinS32, IR::Opcode::VectorDeinterleaveEven16,
+                              IR::Opcode::VectorInterleaveUpper8, IR::Opcode::VectorLogicalShiftRight16}) {
+        INFO("IR opcode=" << IR::GetNameOf(opcode));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [opcode](const auto& inst) {
+            return inst.GetOpcode() == opcode;
+        }));
+    }
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x0000000080000000ULL},
+        std::uint64_t{0x000000007fffffffULL}, std::uint64_t{0x7fffffff80000000ULL},
+        std::uint64_t{0x800000007fffffffULL}, std::uint64_t{0x8000800080008000ULL},
+        std::uint64_t{0x0102030405060708ULL}, std::uint64_t{0xff00ff00ff00ff00ULL},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0x16a64b51};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 300) {
+            for (const auto source : {1, 2, 4, 5, 7, 8, 10, 11, 13, 15, 17, 19}) {
+                state.vector[source] = {boundaries[(trial + source) % boundaries.size()],
+                                        boundaries[(trial / 10 + source) % boundaries.size()]};
+            }
+        }
+        state.vector[2] = trial % 3 == 0 ? state.vector[1] : state.vector[2];
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
+TEST_CASE("A64: LLVM word max, lower-byte interleave, and byte narrowing differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x4ea26420, // smax v0.4s, v1.4s, v2.4s
+        0x0ea56483, // smax v3.2s, v4.2s, v5.2s
+        0x6ea864e6, // umax v6.4s, v7.4s, v8.4s
+        0x2eab6549, // umax v9.2s, v10.2s, v11.2s
+        0x4e0e39ac, // zip1 v12.16b, v13.16b, v14.16b
+        0x0e212a0f, // xtn v15.8b, v16.8h
+        0x4e212a51, // xtn2 v17.16b, v18.8h
+        0xb5ffff34, // cbnz x20, start
+    });
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 8);
+    for (const auto opcode : {IR::Opcode::VectorMaxS32, IR::Opcode::VectorMaxU32,
+                              IR::Opcode::VectorInterleaveLower8, IR::Opcode::VectorInterleaveLower64,
+                              IR::Opcode::VectorNarrow16}) {
+        INFO("IR opcode=" << IR::GetNameOf(opcode));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [opcode](const auto& inst) {
+            return inst.GetOpcode() == opcode;
+        }));
+    }
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x0000000080000000ULL},
+        std::uint64_t{0x000000007fffffffULL}, std::uint64_t{0x7fffffff80000000ULL},
+        std::uint64_t{0x800000007fffffffULL}, std::uint64_t{0x8000800080008000ULL},
+        std::uint64_t{0x0102030405060708ULL}, std::uint64_t{0xff00ff00ff00ff00ULL},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0x16975a64};
+    for (int trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 300) {
+            for (const auto source : {1, 2, 4, 5, 7, 8, 10, 11, 13, 14, 16, 17, 18}) {
+                state.vector[source] = {boundaries[(trial + source) % boundaries.size()],
+                                        boundaries[(trial / 10 + source) % boundaries.size()]};
+            }
+        }
+        state.vector[2] = trial % 3 == 0 ? state.vector[1] : state.vector[2];
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM paired unsigned lanes and byte equality differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
