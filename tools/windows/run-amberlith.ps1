@@ -32,12 +32,16 @@ function Get-ReplaySettings {
     param([string[]] $Lines)
 
     return [ordered]@{
+        use_speed_limit = Get-IniValue $Lines 'Core' 'use_speed_limit'
+        speed_limit = Get-IniValue $Lines 'Core' 'speed_limit'
         backend = Get-IniValue $Lines 'Renderer' 'backend'
         debug = Get-IniValue $Lines 'Renderer' 'debug'
         vulkan_device = Get-IniValue $Lines 'Renderer' 'vulkan_device'
         gpu_accuracy = Get-IniValue $Lines 'Renderer' 'gpu_accuracy'
         resolution_setup = Get-IniValue $Lines 'Renderer' 'resolution_setup'
         use_vsync = Get-IniValue $Lines 'Renderer' 'use_vsync'
+        frame_gen = Get-IniValue $Lines 'Renderer' 'frame_gen'
+        use_asynchronous_shaders = Get-IniValue $Lines 'Renderer' 'use_asynchronous_shaders'
         fast_gpu_time = Get-IniValue $Lines 'System' 'fast_gpu_time'
     }
 }
@@ -99,10 +103,11 @@ $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -E
 $firstFailures = $null
 try {
 for ($i = 1; $i -le $Runs; ++$i) {
-    if ((Get-Content -LiteralPath $modePath -Raw).Trim() -ne $mode -or
-        ((Get-ReplaySettings @(Get-Content -LiteralPath $configPath) |
-            ConvertTo-Json -Compress) -ne $settingsJson)) {
-        throw 'The replay mode or renderer settings changed between runs.'
+    $currentConfig = @(Get-Content -LiteralPath $configPath)
+    if ((Get-Content -LiteralPath $modePath -Raw).Trim() -cne $mode -or
+        ((Get-ReplaySettings $currentConfig | ConvertTo-Json -Compress) -cne $settingsJson) -or
+        (Get-IniValue $currentConfig 'Data%20Storage' 'sdmc_directory') -cne $configuredSdmc) {
+        throw 'The replay mode, renderer settings or SD-card path changed between runs.'
     }
     if ((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -ne $manifest.executable_sha256 -or
         (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash -ne $manifest.nro_sha256) {
@@ -170,15 +175,34 @@ for ($i = 1; $i -le $Runs; ++$i) {
     $renderMean = "level 3, 120 frames, the render thread's part, the graphics unit's in it: the mean"
     $hashesUnchanged = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash -eq $manifest.executable_sha256 -and
         (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash -eq $manifest.nro_sha256
+    $modeUnchanged = $false
+    $settingsUnchanged = $false
+    $sdmcUnchanged = $false
+    $postRunSettingsError = $null
+    try {
+        $modeUnchanged = (Get-Content -LiteralPath $modePath -Raw).Trim() -ceq $mode
+        $postRunConfig = @(Get-Content -LiteralPath $configPath)
+        $settingsUnchanged = ((Get-ReplaySettings $postRunConfig |
+            ConvertTo-Json -Compress) -ceq $settingsJson)
+        $sdmcUnchanged = (Get-IniValue $postRunConfig 'Data%20Storage' 'sdmc_directory') -ceq
+            $configuredSdmc
+    } catch {
+        $postRunSettingsError = $_.Exception.Message
+    }
 
     $valid = $finished -and $process.ExitCode -eq 0 -and $null -ne $summary -and
         $summary.crashed -eq 0 -and $null -ne $frames -and $frames.result -eq 'pass' -and
-        $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged
+        $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged -and
+        $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged
     $result = [ordered]@{
         index = $i
         status = if ($valid) { 'complete' } else { 'failed' }
         exit_code = $process.ExitCode
         timed_out = -not $finished
+        mode_unchanged = $modeUnchanged
+        settings_unchanged = $settingsUnchanged
+        sdmc_unchanged = $sdmcUnchanged
+        post_run_settings_error = $postRunSettingsError
         log = Split-Path -Leaf $savedLog
         summary = $summary
         frames = $frames
@@ -189,6 +213,12 @@ for ($i = 1; $i -le $Runs; ++$i) {
     $manifest.runs += $result
     $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 
+    if ($postRunSettingsError) {
+        throw "Run $i could not verify its final settings: $postRunSettingsError"
+    }
+    if (-not $modeUnchanged -or -not $settingsUnchanged -or -not $sdmcUnchanged) {
+        throw "Run $i changed the replay mode, renderer settings or SD-card path; inspect $modePath and $configPath."
+    }
     if (-not $valid) {
         throw "Run $i did not complete the level-3 workload; inspect $savedLog."
     }
