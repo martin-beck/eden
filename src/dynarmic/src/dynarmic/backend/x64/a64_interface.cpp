@@ -114,8 +114,12 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
         if (!experiment || std::strcmp(experiment, "1") != 0) {
             conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch);
         }
-        // RSB entries cannot be validated against revocation of a prepared stub.
-        conf.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
+        // Diagnostic opt-in: RSB holds JIT targets or dispatcher returns, not prepared stubs.
+        // Range/full invalidation resets slots before code or candidates are revoked.
+        const char* rsb_experiment = std::getenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT");
+        if (!rsb_experiment || std::strcmp(rsb_experiment, "1") != 0) {
+            conf.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
+        }
     }
     const u64 load_base = conf.precompiled_blocks ? conf.precompiled_blocks->load_base : 0;
     return {std::move(conf), std::move(blocks), load_base};

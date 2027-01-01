@@ -108,6 +108,25 @@ struct ScopedLinkExperiment {
     }
 };
 
+struct ScopedRsbExperiment {
+    std::optional<std::string> previous;
+
+    explicit ScopedRsbExperiment(const char* value) {
+        if (const char* old = std::getenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT")) previous = old;
+        Set(value);
+    }
+    ~ScopedRsbExperiment() { Set(previous ? previous->c_str() : ""); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT", value);
+#else
+        if (*value) setenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT", value, 1);
+        else unsetenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT");
+#endif
+    }
+};
+
 struct TemporaryJsonl {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
         ("eden-hot-liveness-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
@@ -243,6 +262,12 @@ void AlternateToJit(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* cont
     ++*static_cast<int*>(context);
     jit.SetPC(0x1048);
     remaining -= 2;
+}
+
+void ReturnToJit(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    ++*static_cast<int*>(context);
+    jit.SetPC(jit.GetRegister(30));
+    --remaining;
 }
 
 } // namespace
@@ -508,5 +533,94 @@ TEST_CASE("A64 hot-tier liveness measures executed tier edges across dispatch mo
             REQUIRE(final->selected_dispatches < final->precompiled_entries);
             REQUIRE(final->jit_dispatches < final->jit_entries);
         }
+    }
+}
+
+TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    ScopedLinkExperiment no_linking{false};
+    for (const char* rsb_setting : {"", "invalid", "1"}) {
+        ScopedRsbExperiment rsb{rsb_setting};
+        TemporaryJsonl output;
+        const auto path = output.path.string();
+        ScopedLivenessPath::Set(path.c_str());
+        auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+        REQUIRE(reporter);
+
+        A64TestEnv env;
+        env.code_mem_start_address = 0x1040;
+        env.code_mem = {
+            0x94000004, // BL 0x1050; return target 0x1044 is JIT.
+            0x91000400, // ADD X0, X0, #1
+            0x14000003, // B 0x1054
+            0xd503201f, // NOP
+            0xd65f03c0, // RET X30, prepared at 0x1050
+            0x14000000, // B .
+        };
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            0x1050, 0x1050, 0x1000, 0x40, 0x20, {env.code_mem[4]});
+        REQUIRE(candidate);
+        int calls = 0;
+        auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+        prepared->load_base = 0x1000;
+        prepared->blocks.push_back({*candidate, ReturnToJit, &calls, {}});
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.precompiled_blocks = prepared;
+        {
+            Dynarmic::A64::Jit jit{config};
+            auto run = [&](std::uint64_t pc, std::uint64_t ticks) {
+                jit.SetPC(pc);
+                env.ticks_left = ticks;
+                REQUIRE_FALSE(jit.Run());
+            };
+            run(0x1044, 2); // Compile the JIT return target first.
+            run(0x1040, 1); // Push its code pointer into the RSB.
+            REQUIRE(jit.GetPC() == 0x1050);
+            run(0x1050, 1); // Prepared return leaves PC at the JIT return target.
+            REQUIRE(jit.GetPC() == 0x1044);
+            run(0x1044, 2); // Only the opt-in RSB can bypass this initial lookup.
+            REQUIRE(jit.GetRegister(0) == 2);
+            REQUIRE(calls == 1);
+
+            run(0x1040, 1);
+            run(0x1050, 1);
+            REQUIRE(jit.GetPC() == 0x1044);
+            REQUIRE(calls == 2);
+            env.code_mem[1] = 0x91000c00; // ADD X0, X0, #3
+            jit.InvalidateCacheRange(0x1044, 4); // A return slot still points to the old JIT code.
+            run(0x1044, 2);
+            REQUIRE(jit.GetRegister(0) == 5);
+
+            run(0x1040, 1);
+            run(0x1050, 1);
+            REQUIRE(jit.GetPC() == 0x1044);
+            REQUIRE(calls == 3);
+            env.code_mem[1] = 0x91001400; // ADD X0, X0, #5
+            jit.ClearCache();
+            run(0x1044, 2);
+            REQUIRE(jit.GetRegister(0) == 10);
+
+            run(0x1040, 1);
+            REQUIRE(jit.GetPC() == 0x1050);
+            env.code_mem[4] = 0x91000821; // ADD X1, X1, #2; RET now at 0x1054.
+            env.code_mem[5] = 0xd65f03c0;
+            jit.InvalidateCacheRange(0x1050, 4);
+            run(0x1050, 2);
+            REQUIRE(calls == 3); // Revoked prepared entry is never reused.
+            REQUIRE(jit.GetRegister(1) == 2);
+            REQUIRE(jit.GetPC() == 0x1044);
+        }
+        reporter.reset();
+        INFO("RSB=" << rsb_setting << " " << path << ": " << LastLine(output.path));
+        const auto final = ParseSnapshot(LastLine(output.path));
+        REQUIRE(final);
+        REQUIRE(final->final);
+        REQUIRE(final->selected_dispatches == 3);
+        REQUIRE(final->precompiled_entries == 3);
+        REQUIRE(final->jit_entries == 9);
+        REQUIRE(final->precompiled_to_jit == 0);
+        REQUIRE(final->jit_to_precompiled == 0); // Each Run starts a fresh tier history.
+        REQUIRE(final->jit_dispatches == (std::string_view{rsb_setting} == "1" ? 8 : 9));
     }
 }
