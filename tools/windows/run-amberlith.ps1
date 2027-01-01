@@ -142,11 +142,21 @@ for ($i = 1; $i -le $Runs; ++$i) {
     }
     Copy-Item -LiteralPath $logPath -Destination $savedLog
 
+    $malformedRecords = @()
+    $lineNumber = 0
     $records = @(foreach ($line in Get-Content -LiteralPath $savedLog) {
+        ++$lineNumber
         $marker = 'OutputDebugString: {'
         $offset = $line.IndexOf($marker, [StringComparison]::Ordinal)
         if ($offset -ge 0) {
-            $line.Substring($offset + 'OutputDebugString: '.Length) | ConvertFrom-Json
+            try {
+                $line.Substring($offset + 'OutputDebugString: '.Length) | ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                $malformedRecords += [ordered]@{
+                    line = $lineNumber
+                    error = $_.Exception.Message
+                }
+            }
         }
     })
     $summary = $records | Where-Object type -eq 'summary' | Select-Object -Last 1
@@ -190,7 +200,8 @@ for ($i = 1; $i -le $Runs; ++$i) {
         $postRunSettingsError = $_.Exception.Message
     }
 
-    $valid = $finished -and $process.ExitCode -eq 0 -and $null -ne $summary -and
+    $valid = $finished -and $process.ExitCode -eq 0 -and $malformedRecords.Count -eq 0 -and
+        $null -ne $summary -and
         $summary.crashed -eq 0 -and $null -ne $frames -and $frames.result -eq 'pass' -and
         $judgedValid -and $timings.Contains($renderMean) -and $hashesUnchanged -and
         $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged
@@ -199,6 +210,7 @@ for ($i = 1; $i -le $Runs; ++$i) {
         status = if ($valid) { 'complete' } else { 'failed' }
         exit_code = $process.ExitCode
         timed_out = -not $finished
+        malformed_records = $malformedRecords
         mode_unchanged = $modeUnchanged
         settings_unchanged = $settingsUnchanged
         sdmc_unchanged = $sdmcUnchanged
