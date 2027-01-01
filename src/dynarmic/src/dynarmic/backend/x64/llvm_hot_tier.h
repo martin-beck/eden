@@ -297,6 +297,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::Mul32:
     case IR::Opcode::Not32:
     case IR::Opcode::Not64:
+    case IR::Opcode::SignExtendByteToWord:
     case IR::Opcode::SignExtendHalfToWord:
     case IR::Opcode::SignExtendHalfToLong:
     case IR::Opcode::SignExtendWordToLong:
@@ -309,6 +310,7 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::AndNot64:
     case IR::Opcode::AndNot32:
     case IR::Opcode::ByteReverseDual:
+    case IR::Opcode::MostSignificantWord:
     case IR::Opcode::CountLeadingZeros64:
     case IR::Opcode::CountLeadingZeros32:
     case IR::Opcode::NZCVFromPackedFlags:
@@ -475,9 +477,14 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::VectorEor:
     case IR::Opcode::VectorOr:
     case IR::Opcode::VectorNot:
+    case IR::Opcode::VectorEqual8:
     case IR::Opcode::VectorEqual16:
     case IR::Opcode::VectorAdd32:
+    case IR::Opcode::VectorAdd64:
     case IR::Opcode::VectorMultiply32:
+    case IR::Opcode::VectorPairedMaxU32:
+    case IR::Opcode::VectorPairedMaxU8:
+    case IR::Opcode::VectorPairedMinU8:
     case IR::Opcode::VectorBroadcast8:
     case IR::Opcode::VectorBroadcast16:
     case IR::Opcode::VectorBroadcast32:
@@ -947,6 +954,15 @@ public:
                     value = LLVMBuildBitCast(builder, LLVMBuildSExt(builder, equal, lanes, "equal_masks"), i128, "equal_vector");
                     break;
                 }
+                case IR::Opcode::VectorEqual8: {
+                    auto* lanes = LLVMVectorType(i8, 16);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "equal_byte_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "equal_byte_rhs");
+                    auto* equal = LLVMBuildICmp(builder, LLVMIntEQ, lhs, rhs, "equal_byte_lanes");
+                    value = LLVMBuildBitCast(builder, LLVMBuildSExt(builder, equal, lanes, "equal_byte_masks"), i128,
+                        "equal_byte_vector");
+                    break;
+                }
                 case IR::Opcode::VectorAdd32:
                 case IR::Opcode::VectorMultiply32:
                 case IR::Opcode::VectorLogicalShiftRight32:
@@ -973,6 +989,38 @@ public:
                             LLVMBuildMul(builder, input, rhs, "multiply_word_lanes");
                     }
                     value = LLVMBuildBitCast(builder, result, i128, "word_vector");
+                    break;
+                }
+                case IR::Opcode::VectorAdd64: {
+                    auto* lanes = LLVMVectorType(i64, 2);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "add_long_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "add_long_rhs");
+                    value = LLVMBuildBitCast(builder, LLVMBuildAdd(builder, lhs, rhs, "add_long_lanes"), i128, "add_long_vector");
+                    break;
+                }
+                case IR::Opcode::VectorPairedMaxU32:
+                case IR::Opcode::VectorPairedMaxU8:
+                case IR::Opcode::VectorPairedMinU8: {
+                    const bool word = inst.GetOpcode() == IR::Opcode::VectorPairedMaxU32;
+                    const bool minimum = inst.GetOpcode() == IR::Opcode::VectorPairedMinU8;
+                    const auto type = word ? i32 : i8;
+                    const unsigned count = word ? 4 : 16;
+                    const unsigned half = count / 2;
+                    auto* lanes = LLVMVectorType(type, count);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "paired_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "paired_rhs");
+                    auto* result = LLVMGetUndef(lanes);
+                    for (unsigned index = 0; index < count; ++index) {
+                        auto* source = index < half ? lhs : rhs;
+                        const unsigned pair = 2 * (index % half);
+                        auto* first = LLVMBuildExtractElement(builder, source, LLVMConstInt(i32, pair, 0), "paired_first");
+                        auto* second = LLVMBuildExtractElement(builder, source, LLVMConstInt(i32, pair + 1, 0), "paired_second");
+                        auto* choose_first = LLVMBuildICmp(builder, minimum ? LLVMIntULE : LLVMIntUGE,
+                            first, second, "paired_choose_first");
+                        auto* selected = LLVMBuildSelect(builder, choose_first, first, second, "paired_selected");
+                        result = LLVMBuildInsertElement(builder, result, selected, LLVMConstInt(i32, index, 0), "paired_lane");
+                    }
+                    value = LLVMBuildBitCast(builder, result, i128, "paired_vector");
                     break;
                 }
                 case IR::Opcode::FPVectorNeg64: {
@@ -1976,6 +2024,10 @@ public:
                 case IR::Opcode::LeastSignificantWord:
                     value = LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i64), i32, "low_word");
                     break;
+                case IR::Opcode::MostSignificantWord:
+                    value = LLVMBuildTrunc(builder, LLVMBuildLShr(builder, resolve(inst.GetArg(0), i64),
+                        LLVMConstInt(i64, 32, 0), "high_word_shift"), i32, "high_word");
+                    break;
                 case IR::Opcode::LeastSignificantByte:
                     value = LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i32), i8, "low_byte");
                     break;
@@ -2168,6 +2220,9 @@ public:
                     break;
                 case IR::Opcode::Not64:
                     value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i64), "not64");
+                    break;
+                case IR::Opcode::SignExtendByteToWord:
+                    value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i8), i32, "sign_extend_byte");
                     break;
                 case IR::Opcode::SignExtendHalfToWord:
                 case IR::Opcode::SignExtendHalfToLong:

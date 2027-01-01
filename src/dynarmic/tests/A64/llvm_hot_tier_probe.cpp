@@ -4626,6 +4626,110 @@ TEST_CASE("A64: LLVM vector half equality and scalar high arithmetic differentia
     }
 }
 
+TEST_CASE("A64: LLVM paired unsigned lanes and byte equality differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x6ea2a420, // umaxp v0.4s, v1.4s, v2.4s
+        0x6e25a483, // umaxp v3.16b, v4.16b, v5.16b
+        0x6e28ace6, // uminp v6.16b, v7.16b, v8.16b
+        0x4eeb8549, // add v9.2d, v10.2d, v11.2d
+        0x6e2e8dac, // cmeq v12.16b, v13.16b, v14.16b
+        0x2e318e0f, // cmeq v15.8b, v16.8b, v17.8b
+        0x13001e72, // sxtb w18, w19
+        0xd360fed5, // lsr x21, x22, #32
+        0xb5ffff14, // cbnz x20, start
+    });
+    auto masked = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        if (inst.GetOpcode() != IR::Opcode::And64 || !inst.GetArg(1).IsImmediate() ||
+            inst.GetArg(1).GetImmediateAsU64() != 0xffffffffULL || inst.GetArg(0).IsImmediate()) return false;
+        const auto* rotate = inst.GetArg(0).GetInstRecursive();
+        return rotate->GetOpcode() == IR::Opcode::BitRotateRight64 && rotate->GetArg(1).IsImmediate() &&
+               rotate->GetArg(1).GetImmediateAsU64() == 32;
+    });
+    REQUIRE(masked != block.instructions.end());
+    // ROR #32 masked to 32 bits is the zero-extended high word.
+    auto high = block.PrependNewInst(masked, IR::Opcode::MostSignificantWord,
+        {masked->GetArg(0).GetInstRecursive()->GetArg(0)});
+    auto extended = block.PrependNewInst(masked, IR::Opcode::ZeroExtendWordToLong, {IR::Value{&*high}});
+    masked->ReplaceUsesWith(IR::Value{&*extended});
+    Optimization::Optimize(block, config, {});
+    for (const auto& inst : block.instructions) {
+        INFO("IR opcode=" << IR::GetNameOf(inst.GetOpcode()));
+        REQUIRE(SupportedOperation(inst));
+    }
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 9);
+    for (const auto opcode : {IR::Opcode::VectorPairedMaxU32, IR::Opcode::VectorPairedMaxU8,
+                              IR::Opcode::VectorPairedMinU8, IR::Opcode::VectorAdd64,
+                              IR::Opcode::VectorEqual8, IR::Opcode::MostSignificantWord,
+                              IR::Opcode::SignExtendByteToWord}) {
+        INFO("IR opcode=" << IR::GetNameOf(opcode));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [opcode](const auto& inst) {
+            return inst.GetOpcode() == opcode;
+        }));
+    }
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7f},
+        std::uint64_t{0x80}, std::uint64_t{0xff},
+        std::uint64_t{0xffffffff00000000ULL}, std::uint64_t{0x8000000000000000ULL},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0x1393a64};
+    for (int trial = 0; trial < 320; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            state.reg[19] = boundaries[trial % boundaries.size()];
+            state.reg[22] = boundaries[(trial / 8) % boundaries.size()];
+            for (const auto reg : {1, 2, 4, 5, 7, 8, 10, 11}) {
+                state.vector[reg] = {boundaries[trial % boundaries.size()], boundaries[(trial / 8) % boundaries.size()]};
+            }
+        }
+        state.vector[14] = trial % 3 == 0 ? state.vector[13] :
+                           trial % 3 == 1 ? std::array{state.vector[13][0] ^ 0x00ff00ff00ff00ffULL,
+                                                       state.vector[13][1] ^ 0xff00ff00ff00ff00ULL} :
+                                            state.vector[14];
+        state.vector[17] = trial % 2 == 0 ? state.vector[16] :
+                           std::array{state.vector[16][0] ^ 0x0000ff000000ff00ULL, state.vector[17][1]};
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount() * (state.reg[20] ? 1 + trial % 3 : 1);
+        state.nzcv = random() & 0xf0000000;
+        state.sp = random();
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM FP64 vector greater-than differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
