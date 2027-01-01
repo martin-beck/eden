@@ -440,6 +440,10 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                inst.GetArg(2).IsImmediate() &&
                inst.GetArg(2).GetImmediateAsU64() <= static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero);
     case IR::Opcode::FPFixedU32ToSingle:
+        return inst.GetArg(1).IsImmediate() &&
+               (inst.GetArg(1).GetImmediateAsU64() == 0 || inst.GetArg(1).GetImmediateAsU64() == 3) &&
+               inst.GetArg(2).IsImmediate() &&
+               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
     case IR::Opcode::FPFixedS32ToSingle:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
@@ -1970,11 +1974,17 @@ public:
                     if (!intrinsic) intrinsic = LLVMAddFunction(module, intrinsic_name, intrinsic_type);
                     LLVMValueRef args[] = {
                         source,
-                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.tonearest", 15)),
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx,
+                            !signed_word && inst.GetArg(1).GetImmediateAsU64() == 3 ? "round.dynamic" : "round.tonearest",
+                            !signed_word && inst.GetArg(1).GetImmediateAsU64() == 3 ? 13 : 15)),
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
                     };
                     auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "fixed_to_single");
                     LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
+                    if (!signed_word && inst.GetArg(1).GetImmediateAsU64() == 3) {
+                        converted = LLVMBuildFMul(builder, converted,
+                            LLVMConstReal(float_type, 0.125), "scaled_fixed_to_single");
+                    }
                     value = LLVMBuildBitCast(builder, converted, i32, "fixed_single_bits");
                     break;
                 }

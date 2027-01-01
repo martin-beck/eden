@@ -6546,6 +6546,109 @@ TEST_CASE("A64: LLVM FP32 fused per-operation exception flags", "[a64][llvm-prob
     }
 }
 
+TEST_CASE("A64: LLVM unsigned word-to-scaled-single differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0x1e03f420, // ucvtf s0, w1, #3
+        0x1e03f462, // ucvtf s2, w3, #3
+        0x1e2300a4, // ucvtf s4, w5
+        0xd1000529, // sub x9, x9, #1
+        0xb5ffff89, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle && inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(1).GetImmediateAsU64() == 3 && SupportedOperation(inst);
+    }) == 2);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint32_t{0}, std::uint32_t{1}, std::uint32_t{2}, std::uint32_t{3},
+        std::uint32_t{0x007ffffe}, std::uint32_t{0x007fffff},
+        std::uint32_t{0x00800000}, std::uint32_t{0x00800001},
+        std::uint32_t{0x00fffffe}, std::uint32_t{0x00ffffff},
+        std::uint32_t{0x01000000}, std::uint32_t{0x01000001},
+        std::uint32_t{0x01000002}, std::uint32_t{0x01000003},
+        std::uint32_t{0x7fffffff}, std::uint32_t{0x80000000},
+        std::uint32_t{0x80000001}, std::uint32_t{0xfffffffe}, std::uint32_t{0xffffffff},
+    };
+    std::mt19937_64 random{0xf325033};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            state.reg[1] = (state.reg[1] & 0xffffffff00000000ULL) | patterns[pair / patterns.size()];
+            state.reg[3] = (state.reg[3] & 0xffffffff00000000ULL) | patterns[pair % patterns.size()];
+        }
+        state.reg[5] = trial % 2 ? 0x00ffffff : 0x01000000;
+        state.reg[9] = 1 + trial % 3;
+        state.ticks = block.CycleCount() * state.reg[9];
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = std::array<std::uint64_t, 4>{0, 0x10, 0x08000000, 0x0800001f}[trial % 4];
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+    }
+
+    A64TestEnv rejected_env;
+    A64::UserConfig rejected_config{};
+    auto rejected = MakeLoop(rejected_env, rejected_config, {0x1e03f820, 0x14000000}); // #2 is not admitted.
+    REQUIRE(std::any_of(rejected.instructions.begin(), rejected.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle && !SupportedOperation(inst);
+    }));
+    REQUIRE_FALSE(SupportedOperations(rejected));
+    for (std::uint32_t mode = 1; mode < 4; ++mode) {
+        A64TestEnv mode_env;
+        A64::UserConfig mode_config{};
+        mode_env.code_mem = {0x1e03f420, 0x14000000};
+        mode_config.callbacks = &mode_env;
+        const A64::LocationDescriptor location{0, FP::FPCR{mode << 22}};
+        IR::Block mode_block{location};
+        A64::Translate(mode_block, location, mode_config);
+        Optimization::Optimize(mode_block, mode_config, {});
+        REQUIRE(std::any_of(mode_block.instructions.begin(), mode_block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPFixedU32ToSingle && inst.GetArg(1).IsImmediate() &&
+                   inst.GetArg(1).GetImmediateAsU64() == 3 && inst.GetArg(2).IsImmediate() &&
+                   inst.GetArg(2).GetImmediateAsU64() == mode && !SupportedOperation(inst);
+        }));
+        REQUIRE_FALSE(SupportedOperations(mode_block));
+    }
+}
+
 TEST_CASE("A64: LLVM signed word-to-single differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
