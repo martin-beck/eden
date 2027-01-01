@@ -83,6 +83,7 @@
 // Qt Stuff //
 #define QT_NO_OPENGL
 
+#include <QCoreApplication>
 #include <QHelpEvent>
 #include <QMenuBar>
 #include <QStyleHints>
@@ -8193,7 +8194,11 @@ void MainWindow::OnEmulationStopped() {
     QtCommon::system->HIDCore().ReloadInputDevices();
     UpdateStatusButtons();
     if (exit_after_stop) {
-        QTimer::singleShot(0, this, [this] { close(); });
+        QTimer::singleShot(0, this, [this] {
+            if (exit_after_stop && !emulation_running && close()) {
+                QCoreApplication::quit();
+            }
+        });
     }
 }
 
