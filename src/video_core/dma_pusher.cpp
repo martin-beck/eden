@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "common/performance_profile.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -38,11 +39,21 @@ void DmaPusher::DispatchCalls() {
             break;
         }
     }
-    system.GPU().FlushCommands();
-    system.GPU().OnCommandListEnd();
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::DmaFlushCommands};
+        system.GPU().FlushCommands();
+    }
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::DmaEndList};
+        system.GPU().OnCommandListEnd();
+    }
 }
 
 bool DmaPusher::Step() {
+    Common::PerformanceProfile::ScopedTimer step_timer{
+        Common::PerformanceProfile::Metric::DmaStep};
     if (!ib_enable || dma_pushbuffer.empty()) {
         return false;
     }
@@ -69,6 +80,8 @@ bool DmaPusher::Step() {
     dma_state.dma_get = header.addr;
 
     if (signal_sync && !synced) {
+        Common::PerformanceProfile::ScopedTimer wait_timer{
+            Common::PerformanceProfile::Metric::DmaSyncWait};
         std::unique_lock lk(sync_mutex);
         sync_cv.wait(lk, [this]() { return synced; });
         signal_sync = false;
@@ -114,6 +127,8 @@ bool DmaPusher::Step() {
 }
 
 void DmaPusher::ProcessCommands(std::span<const CommandHeader> commands) {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::DmaProcessCommands};
     for (size_t index = 0; index < commands.size();) {
         // Data word of methods command
         if (dma_state.method_count && dma_state.non_incrementing) {

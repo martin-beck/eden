@@ -35,7 +35,8 @@ constexpr std::array names{
     "opengl_pipeline_build_wait", "opengl_composite", "opengl_screen_blit",
     "opengl_frame_end", "opengl_swap_buffers", "opengl_buffer_finish",
     "opengl_texture_finish",
-    "gpu_thread_submit", "gpu_thread_tick", "host1x_wait_host",
+    "gpu_thread_submit", "gpu_thread_tick", "dma_step", "dma_process_commands",
+    "dma_sync_wait", "dma_flush_commands", "dma_end_list", "host1x_wait_host",
     "syncpoint_host_increment_latency", "nv_event_signal_latency",
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
