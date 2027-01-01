@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 995 / 1,000 |
-| Share of full-profile guest-work proxy for those 995 blocks | 98.8950% |
+| Eligible and isolated differential-tested at optimized-IR level | 996 / 1,000 |
+| Share of full-profile guest-work proxy for those 996 blocks | 98.9121% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -621,6 +621,21 @@ two-million-iteration microbenchmark runs, precompiled LLVM execution averaged
 before timing; fresh JIT compile time is included. These are isolated loop
 measurements, not Amberlith or Eden throughput claims.
 
+The recorded tie-away pair (`FPRoundInt64` and zero-scale
+`FPDoubleToFixedS64`) now admits one more block. Constrained FP64 rounding
+and a signed-conversion software-model call within the precompiled LLVM loop
+match Dynarmic across 6,656 boundary and randomized pairs, FZ/DN, all FPCR
+rounding fields, sticky FPSR, full state, PC, ticks, and host MXCSR (459,268
+assertions). The fixed hidden census admits 996 / 1,000 blocks, 98.9121% of
+the full guest-work proxy, with 10,449,120 assertions and zero text-span
+mismatches. In three paired 200,000-iteration microbenchmark runs, the
+precompiled LLVM loop averaged 3.876/4.205/6.085 ms, fresh Dynarmic JIT
+plus first Run 17.474/22.226/30.550 ms, and warmed Dynarmic
+5.805/8.072/8.465 ms. LLVM preparation (8.33-9.12 ms) was completed before
+timing; fresh JIT compile time is included. This conversion is not yet a
+native LLVM-to-x86 lowering: every conversion calls preexisting software
+code. The result is not an Eden or Amberlith runtime speedup.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -637,8 +652,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 995 isolated
-differential blocks represent 98.8950%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 996 isolated
+differential blocks represent 98.9121%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -666,8 +681,8 @@ sqrt unlocked three; vector FP64 greater-than unlocked one; vector FP64 fused
 multiply-add unlocked three; vector FP64 subtract unlocked one; scalar FP32
 add/subtract/multiply unlocked five; integer near misses unlocked three;
 signed-word conversion unlocked one; round-toward-minus-infinity unlocked
-one. The leading remaining near misses are scalar FP32 fused arithmetic and
-the remaining signed rounding mode.
+one; the tie-away round/conversion pair unlocked one. The leading remaining
+near misses are scalar FP32 fused arithmetic and fixed-to-single conversion.
 Next prioritize those and the remaining
 signed rounding mode, then memory fault
 semantics. The 49-instruction block at
