@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 977 / 1,000 |
-| Share of full-profile guest-work proxy for those 977 blocks | 97.4282% |
+| Eligible and isolated differential-tested at optimized-IR level | 980 / 1,000 |
+| Share of full-profile guest-work proxy for those 980 blocks | 97.5059% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -497,6 +497,24 @@ census admits 977 / 1,000 blocks, 97.4282% of full-profile guest-work proxy,
 with 10,206,982 assertions passed. The leading remaining whole-block near
 misses are FP vector fused arithmetic, FP64 vector greater-than, and FP sqrt.
 
+Scalar FP64 square root now uses LLVM's constrained sqrt with dynamic host
+rounding and strict exceptions. NaN result selection matches the tested x64
+path: quiet the source NaN when DN is clear, or use the default NaN when DN is
+set; invalid negative inputs produce the default NaN. A three-sqrt linked
+loop checks 6,656 runs across a full 4-rounding by 2-FZ by 2-DN input matrix
+plus random bit patterns, including signed zero, subnormals, negative values,
+infinities and signaling/quiet NaNs. It compares all registers, vector lanes,
+FPCR, FPSR, host MXCSR, NZCV, PC and ticks (459,268 assertions). The fixed
+hidden census admits 980 / 1,000 blocks, 97.5059% of full-profile guest-work
+proxy, with 10,230,510 assertions passed.
+
+Three opt-in paired two-million-iteration sqrt-loop runs (five samples each)
+reported LLVM precompiled means of 3.37, 3.29 and 3.44 ms; fresh Dynarmic JIT
+plus first-run means of 20.15, 20.76 and 17.08 ms; warmed Dynarmic means of
+3.85, 3.86 and 4.32 ms. LLVM preparation took 12.18-13.05 ms outside the
+stipulated runtime comparison. Sample ranges overlap and this isolated loop
+does not establish an integrated Amberlith speedup.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -513,8 +531,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 977 isolated
-differential blocks represent 97.4282%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 980 isolated
+differential blocks represent 97.5059%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -537,8 +555,9 @@ unlocked two; callback-backed vector128 memory and zero initialization
 unlocked five more; integer near-miss lowerings unlocked 33 more; zero-scale
 signed FP64-to-S64 toward-zero conversion unlocked ten more; conditional NZCV
 selection unlocked twelve more; thread-register reads unlocked one; integer
-vector forms unlocked three; integer tail forms unlocked seven. The leading
-remaining near misses are vector arithmetic and FP sqrt. Next prioritize those and the remaining
+vector forms unlocked three; integer tail forms unlocked seven; scalar FP64
+sqrt unlocked three. The leading remaining near misses are vector arithmetic
+and vector FP compare. Next prioritize those and the remaining
 signed rounding mode, then memory fault
 semantics. The 49-instruction block at
 `0x801f4510` contributes 2.60% and mixes these families. Each extension must
