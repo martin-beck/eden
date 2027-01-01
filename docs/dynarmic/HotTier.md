@@ -361,10 +361,10 @@ SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
 and FNV-1a64 `0xc089ddb91819928b`. Its first 1,000 entries are identical to
 the original manifest. It selects 418,215,607,467 of 418,216,379,757 nominal
 guest-work units (99.9998%), but selection is not translation support. With
-the opt-in runtime acceptance and differential flags, 9,948 of the 10,000
+the opt-in runtime acceptance and differential flags, 9,950 of the 10,000
 blocks prepared and passed 12 randomized production-bridge states per block
-against Dynarmic on this SSE4.1-capable host. They represent 418,213,079,889
-nominal units (99.9992%). The other 52 candidates remain rejected; see the opt-in
+against Dynarmic on this SSE4.1-capable host. They represent 418,214,296,293
+nominal units (99.9995%). The other 50 candidates remain rejected; see the opt-in
 `EDEN_AMBERLITH_REJECTION_REPORT=1` diagnostic for rank, PC, and first
 unsupported optimized IR operation. The old 24-state optimized-IR census
 still covers the first 1,000 only. These offline tests are not a measured
@@ -427,6 +427,15 @@ nominal guest-work units. This adds rank 2014 at `0x80236f70` (712,530 units)
 and leaves 52 rejected. The 9,948-block, 12-state production-bridge
 differential passed (12,348,409 census assertions). This is offline
 correctness and eligibility evidence, not an Eden throughput result.
+
+FPCR-controlled `FMUL .2S` / `.4S` now uses constrained LLVM vector multiply
+with the guest rounding mode and explicit NaN selection. A directed and seeded
+Q/D differential compares complete guest state, FPCR, FPSR and host MXCSR
+against Dynarmic (283,396 assertions). Combined with the word-shift lowering,
+the pinned 10,000-block production-bridge census prepares 9,950 blocks,
+representing 56,878,825,172 recorded entries and 418,214,296,293 nominal
+guest-work units; 12 states per block passed (12,348,725 assertions). These
+are offline correctness and coverage results, not a measured game speedup.
 
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
