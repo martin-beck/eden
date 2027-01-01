@@ -8063,8 +8063,11 @@ bool MainWindow::OnShutdownBegin() {
 
     AllowOSSleep();
 
-    // Disable unlimited frame rate and turbo/slow modes
-    Settings::values.use_speed_limit.SetValue(true);
+    // Keep an auto-exiting Standard-mode run's configured limiter for its final config save.
+    if (!exit_after_stop || Settings::values.current_speed_mode.GetValue() !=
+                                Settings::SpeedMode::Standard) {
+        Settings::values.use_speed_limit.SetValue(true);
+    }
     Settings::values.current_speed_mode = Settings::SpeedMode::Standard;
 
     if (QtCommon::system->IsShuttingDown()) {
