@@ -78,7 +78,7 @@ for (const row of data.experiments) {
         if (typeof row[key] !== 'string' || !row[key]) throw new Error(`${row.id ?? 'unknown'}: missing ${key}`);
     }
     if (!row.source?.path || !row.source?.label || ids.has(row.id)) throw new Error(`Invalid source or duplicate id: ${row.id}`);
-    if (!/^(?:dynarmic\/[\w.-]+\.md|AmberlithPerformance\.md|\.\.\/\.\.\/benchmarks\/replay-[\w.-]+\/manifest\.json)$/.test(row.source.path)) {
+    if (!/^(?:dynarmic\/[\w.-]+\.md|AmberlithPerformance\.md|\.\.\/\.\.\/benchmarks\/(?:replay|hot-tier)-[\w.-]+\/manifest\.json)$/.test(row.source.path)) {
         throw new Error(`Unsupported evidence destination: ${row.id}`);
     }
     ids.add(row.id);

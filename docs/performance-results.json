@@ -2,6 +2,22 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-hot-tier-same-binary-baseline-20270101",
+      "domain": "Graphics",
+      "kind": "Workstation compatibility reference",
+      "experiment": "Amberlith manifest-off reference with the hybrid-capable executable",
+      "workload": "quick game level=3 frames=120; one unprofiled workstation run",
+      "candidate": "Render-thread mean/p99 11.946/19.700 ms; record/submit mean/p99 2.699/5.512 ms; main-thread mean/p99 0.662/3.542 ms",
+      "baseline": "Executable SHA-256 E76D99945610EBE6...; zero LLVM-prepared blocks; no completed matched hybrid run",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120-frame and five judged graphics cases passed. Single compatibility reference, not a CPU-execution time or hot-tier speedup. No profile or timer requested.",
+      "review": "Reviewed independently; accepted as a descriptive reference only",
+      "source_sha256": "e726c8096b9c16866222423e734f2e4eb94feef09bd7df6f645744bb5c584a3c",
+      "source": {
+        "path": "../../benchmarks/hot-tier-ecce-baseline2/manifest.json",
+        "label": "hot-tier-ecce-baseline2/manifest.json (local)"
+      }
+    },
+    {
       "id": "graphics-replay-ws-vb-20270101",
       "domain": "Graphics",
       "kind": "Workstation baseline",
