@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/assert.h"
+#include "common/performance_profile.h"
 
 #include <glad/glad.h>
 
@@ -37,6 +38,8 @@ void GLInnerFence::Wait() {
         return;
     }
     ASSERT(sync_object.handle != 0);
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::OpenGLFenceWait};
     glClientWaitSync(sync_object.handle, 0, GL_TIMEOUT_IGNORED);
 }
 

@@ -30,6 +30,22 @@ enum class Metric {
     QueueSubmit,
     GpuWait,
     VulkanWorkerExecute,
+    OpenGLPrepareDraw,
+    OpenGLPipelineLookup,
+    OpenGLPipelineConfigure,
+    OpenGLSyncState,
+    OpenGLDrawCall,
+    OpenGLFenceWait,
+    OpenGLDescriptorSync,
+    OpenGLResolveViews,
+    OpenGLRenderTargets,
+    OpenGLBuffers,
+    OpenGLProgramBind,
+    OpenGLResourceBind,
+    OpenGLStageSetup,
+    OpenGLBufferUpdate,
+    OpenGLGeometryBind,
+    OpenGLPipelineBuildWait,
     Count,
 };
 
@@ -64,8 +80,9 @@ void WriteReport();
 
 class ScopedTimer {
 public:
-    explicit ScopedTimer(Metric metric) noexcept
-        : metric{metric}, active{Enabled()}, start{active ? Clock::now() : Clock::time_point{}} {}
+    explicit ScopedTimer(Metric metric) noexcept : ScopedTimer(metric, Enabled()) {}
+    ScopedTimer(Metric metric, bool enabled) noexcept
+        : metric{metric}, active{enabled}, start{active ? Clock::now() : Clock::time_point{}} {}
     ~ScopedTimer() {
         if (active) {
             Record(metric, std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start));

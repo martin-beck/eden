@@ -47,6 +47,9 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(profile::SetCandidateLoadBase(0));
     profile::Record(profile::Metric::JitTranslate, std::chrono::nanoseconds{75});
     profile::Record(profile::Metric::VulkanWorkerExecute, std::chrono::nanoseconds{125});
+    profile::Record(profile::Metric::OpenGLFenceWait, std::chrono::nanoseconds{250});
+    profile::Record(profile::Metric::OpenGLBuffers, std::chrono::nanoseconds{375});
+    profile::Record(profile::Metric::OpenGLPipelineBuildWait, std::chrono::nanoseconds{425});
     const auto session = profile::NewJitSession();
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
@@ -81,6 +84,9 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     const std::string report{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
     REQUIRE(report.find("\"jit_translate\":{\"count\":") != std::string::npos);
     REQUIRE(report.find("\"vulkan_worker_execute\":{\"count\":1,\"total_ns\":125}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_fence_wait\":{\"count\":1,\"total_ns\":250}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_buffers\":{\"count\":1,\"total_ns\":375}") != std::string::npos);
+    REQUIRE(report.find("\"opengl_pipeline_build_wait\":{\"count\":1,\"total_ns\":425}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
     REQUIRE(report.find("\"selected_boundaries\":{\"mode\":\"dynarmic_only_descriptor_proxy\",\"status\":\"resolved\"") != std::string::npos);

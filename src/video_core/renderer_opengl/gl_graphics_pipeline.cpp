@@ -10,6 +10,7 @@
 #include <vector>
 #include <bit>
 #include <numeric>
+#include "common/performance_profile.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/renderer_opengl/gl_graphics_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
@@ -281,12 +282,17 @@ GraphicsPipeline::GraphicsPipeline(const Device& device, TextureCache& texture_c
 
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
+    const bool profiling = Common::PerformanceProfile::Enabled();
     std::array<VideoCommon::ImageViewInOut, MAX_TEXTURES + MAX_IMAGES> views;
     std::array<VideoCommon::SamplerId, MAX_TEXTURES> samplers;
     size_t views_index{};
     size_t samplers_index{};
 
-    texture_cache.SynchronizeDescriptors(false);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLDescriptorSync, profiling};
+        texture_cache.SynchronizeDescriptors(false);
+    }
 
     buffer_cache.SetUniformBuffersState(enabled_uniform_buffer_masks, &uniform_buffer_sizes);
     buffer_cache.runtime.SetBaseUniformBindings(base_uniform_bindings);
@@ -381,25 +387,33 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
         }
     }};
-    if constexpr (Spec::enabled_stages[0]) {
-        config_stage(0);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLResolveViews, profiling};
+        if constexpr (Spec::enabled_stages[0]) {
+            config_stage(0);
+        }
+        if constexpr (Spec::enabled_stages[1]) {
+            config_stage(1);
+        }
+        if constexpr (Spec::enabled_stages[2]) {
+            config_stage(2);
+        }
+        if constexpr (Spec::enabled_stages[3]) {
+            config_stage(3);
+        }
+        if constexpr (Spec::enabled_stages[4]) {
+            config_stage(4);
+        }
+        texture_cache.FillImageViews(std::span(views.data(), views_index), false, Spec::has_images);
     }
-    if constexpr (Spec::enabled_stages[1]) {
-        config_stage(1);
-    }
-    if constexpr (Spec::enabled_stages[2]) {
-        config_stage(2);
-    }
-    if constexpr (Spec::enabled_stages[3]) {
-        config_stage(3);
-    }
-    if constexpr (Spec::enabled_stages[4]) {
-        config_stage(4);
-    }
-    texture_cache.FillImageViews(std::span(views.data(), views_index), false, Spec::has_images);
 
-    texture_cache.UpdateRenderTargets(false);
-    state_tracker.BindFramebuffer(texture_cache.GetFramebuffer()->Handle());
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLRenderTargets, profiling};
+        texture_cache.UpdateRenderTargets(false);
+        state_tracker.BindFramebuffer(texture_cache.GetFramebuffer()->Handle());
+    }
 
     VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
@@ -437,32 +451,55 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             texture_buffer_it += Shader::NumDescriptors(info.image_descriptors);
         }
     }};
-    if constexpr (Spec::enabled_stages[0]) {
-        bind_stage_info(0);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLBuffers, profiling};
+        {
+            Common::PerformanceProfile::ScopedTimer stage_timer{
+                Common::PerformanceProfile::Metric::OpenGLStageSetup, profiling};
+            if constexpr (Spec::enabled_stages[0]) {
+                bind_stage_info(0);
+            }
+            if constexpr (Spec::enabled_stages[1]) {
+                bind_stage_info(1);
+            }
+            if constexpr (Spec::enabled_stages[2]) {
+                bind_stage_info(2);
+            }
+            if constexpr (Spec::enabled_stages[3]) {
+                bind_stage_info(3);
+            }
+            if constexpr (Spec::enabled_stages[4]) {
+                bind_stage_info(4);
+            }
+        }
+        {
+            Common::PerformanceProfile::ScopedTimer update_timer{
+                Common::PerformanceProfile::Metric::OpenGLBufferUpdate, profiling};
+            buffer_cache.UpdateGraphicsBuffers(is_indexed);
+        }
+        {
+            Common::PerformanceProfile::ScopedTimer geometry_timer{
+                Common::PerformanceProfile::Metric::OpenGLGeometryBind, profiling};
+            buffer_cache.BindHostGeometryBuffers(is_indexed);
+        }
     }
-    if constexpr (Spec::enabled_stages[1]) {
-        bind_stage_info(1);
-    }
-    if constexpr (Spec::enabled_stages[2]) {
-        bind_stage_info(2);
-    }
-    if constexpr (Spec::enabled_stages[3]) {
-        bind_stage_info(3);
-    }
-    if constexpr (Spec::enabled_stages[4]) {
-        bind_stage_info(4);
-    }
-    buffer_cache.UpdateGraphicsBuffers(is_indexed);
-    buffer_cache.BindHostGeometryBuffers(is_indexed);
 
-    if (!IsBuilt()) {
-        WaitForBuild();
-    }
-    const bool use_assembly{assembly_programs[0].handle != 0};
-    if (use_assembly) {
-        program_manager.BindAssemblyPrograms(assembly_programs, enabled_stages_mask);
-    } else {
-        program_manager.BindSourcePrograms(source_programs);
+    bool use_assembly{};
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLProgramBind, profiling};
+        if (!IsBuilt()) {
+            Common::PerformanceProfile::ScopedTimer build_timer{
+                Common::PerformanceProfile::Metric::OpenGLPipelineBuildWait, profiling};
+            WaitForBuild();
+        }
+        use_assembly = assembly_programs[0].handle != 0;
+        if (use_assembly) {
+            program_manager.BindAssemblyPrograms(assembly_programs, enabled_stages_mask);
+        } else {
+            program_manager.BindSourcePrograms(source_programs);
+        }
     }
     const VideoCommon::ImageViewInOut* views_it{views.data()};
     const VideoCommon::SamplerId* samplers_it{samplers.data()};
@@ -552,32 +589,36 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
         }
     }};
-    if constexpr (Spec::enabled_stages[0]) {
-        prepare_stage(0);
-    }
-    if constexpr (Spec::enabled_stages[1]) {
-        prepare_stage(1);
-    }
-    if constexpr (Spec::enabled_stages[2]) {
-        prepare_stage(2);
-    }
-    if constexpr (Spec::enabled_stages[3]) {
-        prepare_stage(3);
-    }
-    if constexpr (Spec::enabled_stages[4]) {
-        prepare_stage(4);
-    }
-    if (texture_binding != 0) {
-        ASSERT(texture_binding == sampler_binding);
-        glBindTextures(0, texture_binding, textures.data());
-        glBindSamplers(0, sampler_binding, gl_samplers.data());
-    }
-    if (image_binding != 0) {
-        glBindImageTextures(0, image_binding, images.data());
-    }
-    if (buffer_cache.any_buffer_uploaded) {
-        buffer_cache.runtime.PostCopyBarrier();
-        buffer_cache.any_buffer_uploaded = false;
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLResourceBind, profiling};
+        if constexpr (Spec::enabled_stages[0]) {
+            prepare_stage(0);
+        }
+        if constexpr (Spec::enabled_stages[1]) {
+            prepare_stage(1);
+        }
+        if constexpr (Spec::enabled_stages[2]) {
+            prepare_stage(2);
+        }
+        if constexpr (Spec::enabled_stages[3]) {
+            prepare_stage(3);
+        }
+        if constexpr (Spec::enabled_stages[4]) {
+            prepare_stage(4);
+        }
+        if (texture_binding != 0) {
+            ASSERT(texture_binding == sampler_binding);
+            glBindTextures(0, texture_binding, textures.data());
+            glBindSamplers(0, sampler_binding, gl_samplers.data());
+        }
+        if (image_binding != 0) {
+            glBindImageTextures(0, image_binding, images.data());
+        }
+        if (buffer_cache.any_buffer_uploaded) {
+            buffer_cache.runtime.PostCopyBarrier();
+            buffer_cache.any_buffer_uploaded = false;
+        }
     }
 
     return true;

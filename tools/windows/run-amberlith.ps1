@@ -114,10 +114,13 @@ for ($i = 1; $i -le $Runs; ++$i) {
         throw 'The executable or NRO changed between runs.'
     }
 
-    $otherProcesses = @(Get-CimInstance Win32_Process -Filter "Name LIKE 'eden%.exe'" |
-        Where-Object { $_.ExecutablePath -and
+    $otherProcesses = @(Get-Process -Name 'eden*' -ErrorAction SilentlyContinue |
+        Where-Object {
+            # An unreadable path cannot be ruled out as sharing this portable profile.
+            if (-not $_.Path) { throw "Cannot inspect an existing Eden process (PID $($_.Id))." }
             [StringComparer]::OrdinalIgnoreCase.Equals(
-                [IO.Path]::GetDirectoryName($_.ExecutablePath), $portable) })
+                [IO.Path]::GetDirectoryName($_.Path), $portable)
+        })
     if ($otherProcesses.Count -ne 0) {
         throw "Another Eden process is using $portable. Run the replay alone."
     }

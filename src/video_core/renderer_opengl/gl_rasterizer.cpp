@@ -15,6 +15,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 
 #include "video_core/control/channel_state.h"
@@ -226,12 +227,20 @@ void RasterizerOpenGL::Clear(u32 layer_count) {
 
 template <typename Func>
 void RasterizerOpenGL::PrepareDraw(bool is_indexed, Func&& draw_func) {
+    const bool profiling = Common::PerformanceProfile::Enabled();
+    Common::PerformanceProfile::ScopedTimer prepare_timer{
+        Common::PerformanceProfile::Metric::OpenGLPrepareDraw, profiling};
     SCOPE_EXIT {
         gpu.TickWork();
     };
     gpu_memory->FlushCaching();
 
-    GraphicsPipeline* const pipeline{shader_cache.CurrentGraphicsPipeline()};
+    GraphicsPipeline* pipeline{};
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLPipelineLookup, profiling};
+        pipeline = shader_cache.CurrentGraphicsPipeline();
+    }
     if (!pipeline) {
         return;
     }
@@ -243,17 +252,31 @@ void RasterizerOpenGL::PrepareDraw(bool is_indexed, Func&& draw_func) {
         program_manager.LocalMemoryWarmup();
     }
     pipeline->SetEngine(maxwell3d, gpu_memory);
-    if (!pipeline->Configure(is_indexed))
+    bool configured{};
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLPipelineConfigure, profiling};
+        configured = pipeline->Configure(is_indexed);
+    }
+    if (!configured)
         return;
 
-    SyncState();
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLSyncState, profiling};
+        SyncState();
+    }
 
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
 
     const GLenum primitive_mode = MaxwellToGL::PrimitiveTopology(draw_state.topology);
     BeginTransformFeedback(pipeline, primitive_mode);
 
-    draw_func(primitive_mode, pipeline);
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::OpenGLDrawCall, profiling};
+        draw_func(primitive_mode, pipeline);
+    }
 
     EndTransformFeedback();
 
