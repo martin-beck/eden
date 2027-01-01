@@ -438,6 +438,16 @@ representing 56,878,825,172 recorded entries and 418,214,296,293 nominal
 guest-work units; 12 states per block passed (12,348,725 assertions). These
 are offline correctness and coverage results, not a measured game speedup.
 
+The reviewed FP64 numeric-maximum and scaled unsigned-word-to-single
+lowerings bring the combined pinned production-bridge census to 9,952 / 10,000
+blocks. All 9,952 passed 12 randomized states per block (12,349,041 census
+assertions). Their historical Dynarmic weights are 56,878,845,140 entries and
+418,214,662,373 nominal guest-work units; 72,778 static instances include
+34,682 distinct encoded words. The FP64 maximum directed/seeded differential
+passed 393,027 assertions and the scaled conversion differential passed
+433,883. The remaining 48 candidates are not prepared; none of these offline
+counts is a game speedup or a full-ISA certification.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
@@ -446,7 +456,8 @@ the 120-frame and five judged graphics cases passed. Liveness snapshots counted
 1,604,336,266 page-table read hits. Both routing paths were exercised, but
 these are lookup totals, **not** precompiled-to-JIT transition counts.
 Instrumentation affects the 673.835-second guest wall time; no matched
-unprofiled speedup or full 9,950-block ROM compatibility is established.
+unprofiled speedup or full compatibility of that binary's 9,950-block offline
+prepared set is established.
 The archived manifest is
 `../../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json`
 (SHA-256 `c27f1fb6fe7fd4cd535a515da9e43207bbad2eb466e96cd6e7f4ae47ca9b580e`).

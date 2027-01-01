@@ -104,6 +104,7 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
 if (!filtered || filtered.status !== 'complete' ||
     filtered.source !== '../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json' ||
     !/^[0-9a-f]{64}$/.test(filtered.manifest_sha256) ||
+    !/^[0-9a-f]{64}$/.test(filtered.executable_sha256) ||
     filtered.candidate_blocks !== expanded.candidate_blocks ||
     !Number.isSafeInteger(filtered.prepared_blocks) || filtered.prepared_blocks < 1 ||
     filtered.prepared_blocks > expanded.prepared_blocks ||
@@ -205,7 +206,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Selected-block lookup dispatches</dt><dd>${integer(filtered.selected_lookup_dispatches)}<small>Instrumented lookup counter, not a native-to-JIT edge count</small></dd></div>
 <div><dt>JIT lookup dispatches</dt><dd>${integer(filtered.jit_lookup_dispatches)}<small>Instrumented lookup counter; selected and JIT paths both exercised</small></dd></div>
 <div><dt>Guarded page-table read hits</dt><dd>${integer(filtered.page_table_hits)}<small>Opt-in diagnostic path, not a speedup measurement</small></dd></div>
-</dl><p class="meta">${escape(filtered.evidence)}. <a href="${escape(filtered.source)}">Archived workstation manifest</a> SHA-256 <code>${escape(filtered.manifest_sha256)}</code>. Runtime filters leave ${integer(filtered.candidate_blocks - filtered.prepared_blocks)} candidates unprepared; this does not establish how many were executed. The full prepared corpus has not passed this ROM test.</p></section>
+</dl><p class="meta">${escape(filtered.evidence)}. <a href="${escape(filtered.source)}">Archived workstation manifest</a> SHA-256 <code>${escape(filtered.manifest_sha256)}</code>; executable SHA-256 <code>${escape(filtered.executable_sha256)}</code>. This predates the latest offline census. Runtime filters leave ${integer(filtered.candidate_blocks - filtered.prepared_blocks)} candidates unprepared; this does not establish how many were executed. The full prepared corpus has not passed this ROM test.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>

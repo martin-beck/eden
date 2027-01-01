@@ -98,6 +98,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-perf-b1-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed reference",
+      "experiment": "Amberlith same-binary Dynarmic-only bracket baseline B1",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; zero prepared blocks",
+      "candidate": "428.223255 s guest-main-thread Run to DONE; render-thread mean 12.115 ms",
+      "baseline": "Executable SHA-256 4507CB3BB2FEB5EC00EF29B790DE0EF7C98EB6A39DA3D63F27CB559E6697CC9C; hybrid cohort pending",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Mode, storage paths, settings and input pins unchanged. Guest timer includes runtime Dynarmic JIT and graphics/host work, but excludes pre-run LLVM preparation; it is not isolated CPU time. One descriptive bracket reference, not a speedup or dispersion claim.",
+      "review": "Reviewed independently; valid descriptive baseline only",
+      "source_sha256": "16790c0ab3bb1921a8b216f7c8db79400668682fe9e27b4a34de1f328f4c41bf",
+      "source": {
+        "path": "../../benchmarks/hot-tier-perf-b1-20270101/manifest.json",
+        "label": "hot-tier-perf-b1-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
