@@ -233,6 +233,8 @@ bool SupportedOperation(const IR::Inst& inst) {
     case IR::Opcode::Not32:
     case IR::Opcode::SignExtendWordToLong:
     case IR::Opcode::UnsignedDiv32:
+    case IR::Opcode::NZCVFromPackedFlags:
+    case IR::Opcode::ConditionalSelectNZCV:
         break;
     case IR::Opcode::BitRotateRight64:
     case IR::Opcode::BitRotateRight32:
@@ -1351,6 +1353,14 @@ public:
                                             resolve(inst.GetArg(1), type), resolve(inst.GetArg(2), type), "conditional_select");
                     break;
                 }
+                case IR::Opcode::NZCVFromPackedFlags:
+                    value = LLVMBuildZExt(builder, LLVMBuildAnd(builder, resolve(inst.GetArg(0), i32),
+                        LLVMConstInt(i32, 0xf0000000ULL, 0), "packed_flags"), i64, "nzcv_from_packed");
+                    break;
+                case IR::Opcode::ConditionalSelectNZCV:
+                    value = LLVMBuildSelect(builder, condition_for(inst.GetArg(0).GetCond()),
+                        resolve(inst.GetArg(1), i64), resolve(inst.GetArg(2), i64), "conditional_nzcv");
+                    break;
                 case IR::Opcode::GetNZCVFromOp: {
                     const auto* source = inst.GetArg(0).GetInstRecursive();
                     const auto opcode = source->GetOpcode();
@@ -4749,6 +4759,78 @@ TEST_CASE("A64: LLVM condition flags differential", "[a64][llvm-probe]") {
             REQUIRE(taken == 80);
             REQUIRE(not_taken == 0);
         }
+    }
+}
+
+TEST_CASE("A64: LLVM chained conditional NZCV differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {
+        0xfa420025, // ccmp x1, x2, #5, eq
+        0xba47186a, // ccmn x3, #7, #10, ne
+        0x7a454083, // ccmp w4, w5, #3, mi
+        0x3a47a0cc, // ccmn w6, w7, #12, ge
+        0x1a9f17e8, // cset w8, eq
+        0xb5ffff69, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 6);
+    std::set<IR::Opcode> operations;
+    for (const auto& inst : block.instructions) operations.insert(inst.GetOpcode());
+    REQUIRE(operations.contains(IR::Opcode::NZCVFromPackedFlags));
+    REQUIRE(operations.contains(IR::Opcode::ConditionalSelectNZCV));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{7},
+        std::uint64_t{0x7fffffff}, std::uint64_t{0x80000000},
+        std::uint64_t{0x7fffffffffffffffULL}, std::uint64_t{0x8000000000000000ULL},
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xcc0a0a};
+    for (int trial = 0; trial < 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        if (trial < 256) {
+            state.reg[1] = boundaries[trial % boundaries.size()];
+            state.reg[2] = boundaries[(trial / 8) % boundaries.size()];
+            state.reg[3] = boundaries[(trial / 16) % boundaries.size()];
+            state.reg[4] = boundaries[(trial / 32) % boundaries.size()];
+            state.reg[5] = boundaries[(trial / 4) % boundaries.size()];
+            state.reg[6] = boundaries[(trial / 2) % boundaries.size()];
+            state.reg[7] = boundaries[(trial / 64) % boundaries.size()];
+        }
+        state.reg[9] = trial % 2;
+        state.nzcv = static_cast<std::uint64_t>(trial % 16) << 28;
+        state.ticks = block.CycleCount() * (state.reg[9] ? 1 + trial % 3 : 1);
+        state.fpcr = trial % 2 ? 0 : 1ULL << 24;
+        state.fpsr = trial % 3 == 0 ? 1 : trial % 3 == 1 ? 0x10 : 0x08000000;
+        const auto initial = state;
+        probe.Run(&state);
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetPC(0);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " initial_nzcv=" << initial.nzcv);
+        for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+            INFO("register=" << reg);
+            REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+        }
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
     }
 }
 
