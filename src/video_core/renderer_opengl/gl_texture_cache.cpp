@@ -16,6 +16,7 @@
 #include "video_core/renderer_opengl/gl_state_tracker.h"
 #include "video_core/renderer_opengl/gl_texture_cache.h"
 #include "video_core/renderer_opengl/maxwell_to_gl.h"
+#include "common/performance_profile.h"
 #include "video_core/renderer_opengl/util_shaders.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/formatter.h"
@@ -553,6 +554,8 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, ProgramManager& 
 TextureCacheRuntime::~TextureCacheRuntime() = default;
 
 void TextureCacheRuntime::Finish() {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::OpenGLTextureFinish};
     glFinish();
 }
 

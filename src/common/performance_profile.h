@@ -46,6 +46,12 @@ enum class Metric {
     OpenGLBufferUpdate,
     OpenGLGeometryBind,
     OpenGLPipelineBuildWait,
+    OpenGLComposite,
+    OpenGLScreenBlit,
+    OpenGLFrameEnd,
+    OpenGLSwapBuffers,
+    OpenGLBufferFinish,
+    OpenGLTextureFinish,
     Count,
 };
 

@@ -12,6 +12,7 @@
 #include "video_core/renderer_opengl/gl_buffer_cache.h"
 #include "video_core/renderer_opengl/gl_device.h"
 #include "video_core/renderer_opengl/maxwell_to_gl.h"
+#include "common/performance_profile.h"
 
 import common.alignment;
 
@@ -209,6 +210,8 @@ void BufferCacheRuntime::PostCopyBarrier() {
 }
 
 void BufferCacheRuntime::Finish() {
+    Common::PerformanceProfile::ScopedTimer timer{
+        Common::PerformanceProfile::Metric::OpenGLBufferFinish};
     glFinish();
 }
 
