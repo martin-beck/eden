@@ -8707,29 +8707,71 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 const double prepared_first_ns = time_one_block(tier, &prepared_result);
                 const double dynarmic_first_ns = time_one_block(baseline, &dynarmic_result);
                 REQUIRE(prepared_result == dynarmic_result);
+                auto time_native_entry = [&](BenchResult* result = nullptr) {
+                    ProbeState state{};
+                    state.reg = bench_regs;
+                    state.sp = 0x1080;
+                    state.pc = location->PC();
+                    state.ticks = candidate.cycles;
+                    state.memory_context = &env;
+                    state.read_memory = ProbeMemoryRead;
+                    state.write_memory = ProbeMemoryWrite;
+                    state.read_memory128 = ProbeMemoryRead128;
+                    state.write_memory128 = ProbeMemoryWrite128;
+                    const auto start = std::chrono::steady_clock::now();
+                    bridge->compiled->Run(&state);
+                    const auto elapsed = std::chrono::steady_clock::now() - start;
+                    REQUIRE(state.ticks == 0);
+                    if (result) {
+                        result->regs = state.reg;
+                        result->vectors = state.vector;
+                        result->sp = state.sp;
+                        result->pc = state.pc;
+                        result->pstate = static_cast<std::uint32_t>(state.nzcv);
+                        result->fpcr = static_cast<std::uint32_t>(state.fpcr);
+                        result->fpsr = static_cast<std::uint32_t>(state.fpsr);
+                        result->ticks = state.ticks;
+                        result->memory = env.modified_memory;
+                        result->events = env.events;
+                    }
+                    env.events.clear();
+                    env.reads.clear();
+                    env.writes.clear();
+                    env.modified_memory = bench_memory;
+                    return std::chrono::duration<double, std::nano>(elapsed).count();
+                };
+                BenchResult native_result;
+                time_native_entry(&native_result);
+                REQUIRE(native_result == prepared_result);
                 std::array<double, 7> prepared_samples{};
                 std::array<double, 7> dynarmic_samples{};
+                std::array<double, 7> native_samples{};
                 for (std::size_t sample = 0; sample < prepared_samples.size(); ++sample) {
                     constexpr int repeats = 64;
                     for (int repeat = 0; repeat < repeats; ++repeat) {
                         if (sample % 2 == 0) {
                             prepared_samples[sample] += time_one_block(tier);
                             dynarmic_samples[sample] += time_one_block(baseline);
+                            native_samples[sample] += time_native_entry();
                         } else {
+                            native_samples[sample] += time_native_entry();
                             dynarmic_samples[sample] += time_one_block(baseline);
                             prepared_samples[sample] += time_one_block(tier);
                         }
                     }
                     prepared_samples[sample] /= repeats;
                     dynarmic_samples[sample] /= repeats;
+                    native_samples[sample] /= repeats;
                 }
                 std::sort(prepared_samples.begin(), prepared_samples.end());
                 std::sort(dynarmic_samples.begin(), dynarmic_samples.end());
+                std::sort(native_samples.begin(), native_samples.end());
                 std::cout << "Amberlith bridge rank=" << rank
                           << " prepared_first_ns=" << prepared_first_ns
                           << " dynarmic_first_with_jit_ns=" << dynarmic_first_ns
                           << " prepared_warm_median_ns=" << prepared_samples[3]
-                          << " dynarmic_warm_median_ns=" << dynarmic_samples[3] << '\n';
+                          << " dynarmic_warm_median_ns=" << dynarmic_samples[3]
+                          << " native_entry_median_ns=" << native_samples[3] << '\n';
             }
 
             for (int trial = 0; trial < 12; ++trial) {
