@@ -332,8 +332,8 @@ an assumed default. NRO text is 2,150,400 bytes starting at file offset zero.
 | Selected share of total profiled `entries * guest_cycles` | 99.35% |
 | Selected blocks with a control-flow final instruction and no earlier branch | 1,000 |
 | Fully covered by the conservative analyzer mnemonic whitelist | 0 / 1,000 |
-| Eligible and isolated differential-tested at optimized-IR level | 990 / 1,000 |
-| Share of full-profile guest-work proxy for those 990 blocks | 98.8848% |
+| Eligible and isolated differential-tested at optimized-IR level | 993 / 1,000 |
+| Share of full-profile guest-work proxy for those 993 blocks | 98.8913% |
 | Separately tested with forced branch outcomes | 8 / 1,000 sampled |
 | Share of full-profile guest-work proxy for those eight blocks | 2.60% |
 | Weighted instruction instances: integer / FP-SIMD / memory / control | 29.35% / 29.98% / 25.71% / 13.51% |
@@ -584,6 +584,17 @@ Three opt-in paired two-million-iteration dependent FP32 arithmetic runs
 preparation took 14.99-15.60 ms outside runtime. Warmed sample ranges overlap,
 so this trace does not establish a stable warmed or integrated speedup.
 
+The probe also admits carry-dependent `Sub32`, `A64GetCFlag`, 64-bit bit
+replication and unmasked 32-bit arithmetic right shift. A 512-trial compound
+A64 loop compares all registers, vectors, NZCV, PC, ticks, FPCR and FPSR to
+Dynarmic (34,825 assertions). The optimized A64 shift alias is replaced at
+the IR result with the same unmasked operation to exercise that lowering;
+an additional IR-only test checks shift amounts 0, 1, 7, 31, 32, 63, 64,
+128 and 255 against sign-saturation expectations (216 assertions). The fixed
+hidden census admits 993 / 1,000 blocks, 98.8913% of the full guest-work
+proxy, with 10,424,942 assertions and zero span mismatches. These small
+near misses were not separately benchmarked.
+
 The hidden census can print a selected optimized IR opcode's rank, PC, work
 weight, and immediate operands when `EDEN_AMBERLITH_IR_INSPECT_OPCODE` is set
 to its exact IR name. For `FPDoubleToFixedU32` in this recorded top-1,000
@@ -600,8 +611,8 @@ NZCV and A64 conditional exits for the tested IR forms. The frequently entered f
 `0x801f3148` is `add; add; cmp; b.ne` and contributes 1.14% of the selected
 guest-work proxy; its isolated exits match Dynarmic, but it has not been routed
 through Eden or benchmarked end to end. The eight forced-exit blocks represent
-2.60% of the full profile's `entries * guest_cycles`; the broader 990 isolated
-differential blocks represent 98.8848%. Neither is a host-time or throughput
+2.60% of the full profile's `entries * guest_cycles`; the broader 993 isolated
+differential blocks represent 98.8913%. Neither is a host-time or throughput
 result. The near-miss census groups complete blockers: normal byte and word
 reads plus zero-extension unlocked 69 more isolated blocks, and SP support
 unlocked another 11; normal 8/32/64-bit writes and byte/word extraction
@@ -627,8 +638,8 @@ selection unlocked twelve more; thread-register reads unlocked one; integer
 vector forms unlocked three; integer tail forms unlocked seven; scalar FP64
 sqrt unlocked three; vector FP64 greater-than unlocked one; vector FP64 fused
 multiply-add unlocked three; vector FP64 subtract unlocked one; scalar FP32
-add/subtract/multiply unlocked five. The leading remaining near misses are
-scalar FP32 fused arithmetic and rounding.
+add/subtract/multiply unlocked five; integer near misses unlocked three. The
+leading remaining near misses are scalar FP32 fused arithmetic and rounding.
 Next prioritize those and the remaining
 signed rounding mode, then memory fault
 semantics. The 49-instruction block at
