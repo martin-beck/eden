@@ -60,6 +60,11 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::OpenGLTextureFinish, std::chrono::nanoseconds{825});
     profile::Record(profile::Metric::GpuThreadSubmit, std::chrono::nanoseconds{925});
     profile::Record(profile::Metric::GpuThreadTick, std::chrono::nanoseconds{1025});
+    profile::Record(profile::Metric::DmaStep, std::chrono::nanoseconds{1100});
+    profile::Record(profile::Metric::DmaProcessCommands, std::chrono::nanoseconds{1200});
+    profile::Record(profile::Metric::DmaSyncWait, std::chrono::nanoseconds{1300});
+    profile::Record(profile::Metric::DmaFlushCommands, std::chrono::nanoseconds{1400});
+    profile::Record(profile::Metric::DmaEndList, std::chrono::nanoseconds{1500});
     profile::Record(profile::Metric::Host1xWaitHost, std::chrono::nanoseconds{1125});
     profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
@@ -120,6 +125,11 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"opengl_texture_finish\":{\"count\":1,\"total_ns\":825,\"max_ns\":825}") != std::string::npos);
     REQUIRE(report.find("\"gpu_thread_submit\":{\"count\":1,\"total_ns\":925,\"max_ns\":925}") != std::string::npos);
     REQUIRE(report.find("\"gpu_thread_tick\":{\"count\":1,\"total_ns\":1025,\"max_ns\":1025}") != std::string::npos);
+    REQUIRE(report.find("\"dma_step\":{\"count\":1,\"total_ns\":1100,\"max_ns\":1100}") != std::string::npos);
+    REQUIRE(report.find("\"dma_process_commands\":{\"count\":1,\"total_ns\":1200,\"max_ns\":1200}") != std::string::npos);
+    REQUIRE(report.find("\"dma_sync_wait\":{\"count\":1,\"total_ns\":1300,\"max_ns\":1300}") != std::string::npos);
+    REQUIRE(report.find("\"dma_flush_commands\":{\"count\":1,\"total_ns\":1400,\"max_ns\":1400}") != std::string::npos);
+    REQUIRE(report.find("\"dma_end_list\":{\"count\":1,\"total_ns\":1500,\"max_ns\":1500}") != std::string::npos);
     REQUIRE(report.find("\"host1x_wait_host\":{\"count\":1,\"total_ns\":1125,\"max_ns\":1125}") != std::string::npos);
     REQUIRE(report.find("\"syncpoint_host_increment_latency\":{\"count\":1,\"total_ns\":1225,\"max_ns\":1225}") != std::string::npos);
     REQUIRE(report.find("\"nv_event_signal_latency\":{\"count\":2,\"total_ns\":1575,\"max_ns\":1325}") != std::string::npos);
