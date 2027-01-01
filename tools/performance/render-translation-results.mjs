@@ -78,7 +78,10 @@ if (process.argv.includes('--refresh-profile')) {
 }
 
 const integer = value => BigInt(value).toLocaleString('en-US');
-const pct = (part, total) => (Number(BigInt(part) * 1000000n / BigInt(total)) / 10000).toFixed(4) + '%';
+const pct = (part, total) => {
+    const denominator = BigInt(total);
+    return (Number((BigInt(part) * 1000000n + denominator / 2n) / denominator) / 10000).toFixed(4) + '%';
+};
 const difference = (total, part) => BigInt(total) - BigInt(part);
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
