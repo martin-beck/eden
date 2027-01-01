@@ -141,7 +141,7 @@ struct RecordingA64TestEnv : A64TestEnv {
 
 struct MappedProbeEnv : RecordingA64TestEnv {
     static constexpr std::uint64_t start = 0x1000;
-    std::array<std::uint8_t, 256> mapped{};
+    std::array<std::uint8_t, 4096> mapped{};
     std::size_t mapped_reads{};
     std::size_t mapped_writes{};
 
@@ -8062,8 +8062,8 @@ TEST_CASE("A64: LLVM mixed scalar and vector memory differential", "[a64][llvm-p
 
 TEST_CASE("A64: LLVM mapped scalar memory differential", "[a64][llvm-probe]") {
     constexpr std::array addresses{
-        std::uint64_t{0x1000}, std::uint64_t{0x1003}, std::uint64_t{0x10f8},
-        std::uint64_t{0x10ff}, std::uint64_t{0x1100}, std::uint64_t{0},
+        std::uint64_t{0x1000}, std::uint64_t{0x1003}, std::uint64_t{0x1ff8},
+        std::uint64_t{0x1fff}, std::uint64_t{0x2000}, std::uint64_t{0},
         std::numeric_limits<std::uint64_t>::max() - 3,
     };
     const std::array programs{
@@ -8552,6 +8552,8 @@ TEST_CASE("A64: LLVM mapped memory loop benchmark", "[a64][llvm-probe][.benchmar
     constexpr std::uint64_t iterations = 100'000;
     auto run_native = [&](LLVMIntegerLoop& probe) {
         env.mapped.fill(0);
+        env.mapped_reads = 0;
+        env.mapped_writes = 0;
         ProbeState state{};
         state.reg[1] = MappedProbeEnv::start + 8;
         state.reg[2] = 1;
@@ -8563,24 +8565,43 @@ TEST_CASE("A64: LLVM mapped memory loop benchmark", "[a64][llvm-probe][.benchmar
         state.mapped_start = MappedProbeEnv::start;
         state.mapped_size = env.mapped.size();
         probe.entry(&state);
+        const auto reads = env.mapped_reads;
+        const auto writes = env.mapped_writes;
         return std::array{state.reg[0], state.pc, state.ticks,
-                          env.MemoryRead(MappedProbeEnv::start + 8, 8)};
+                          env.MemoryRead(MappedProbeEnv::start + 8, 8), reads, writes};
     };
     A64::Jit baseline{config};
+    std::array<void*, 16> pages{};
+    pages[MappedProbeEnv::start >> 12] = env.mapped.data();
+    auto table_config = config;
+    table_config.page_table = pages.data();
+    table_config.page_table_address_space_bits = 16;
+    table_config.absolute_offset_page_table = false;
+    table_config.detect_misaligned_access_via_page_table = 16 | 32 | 64 | 128;
+    table_config.only_detect_misalignment_via_page_table_on_page_boundary = true;
+    A64::Jit table_baseline{table_config};
     auto run_baseline = [&](A64::Jit& jit) {
         env.mapped.fill(0);
+        env.mapped_reads = 0;
+        env.mapped_writes = 0;
         jit.SetRegister(1, MappedProbeEnv::start + 8);
         jit.SetRegister(2, 1);
         jit.SetPC(0);
         env.ticks_left = iterations * block.CycleCount();
         jit.Run();
+        const auto reads = env.mapped_reads;
+        const auto writes = env.mapped_writes;
         return std::array{jit.GetRegister(0), jit.GetPC(), env.ticks_left,
-                          env.MemoryRead(MappedProbeEnv::start + 8, 8)};
+                          env.MemoryRead(MappedProbeEnv::start + 8, 8), reads, writes};
     };
-    const std::array expected{iterations, std::uint64_t{0}, std::uint64_t{0}, iterations};
-    REQUIRE(run_native(mapped) == expected);
-    REQUIRE(run_native(callback) == expected);
-    REQUIRE(run_baseline(baseline) == expected);
+    const std::array expected_direct{iterations, std::uint64_t{0}, std::uint64_t{0}, iterations,
+                                     std::uint64_t{0}, std::uint64_t{0}};
+    const std::array expected_callback{iterations, std::uint64_t{0}, std::uint64_t{0}, iterations,
+                                       iterations, iterations};
+    REQUIRE(run_native(mapped) == expected_direct);
+    REQUIRE(run_native(callback) == expected_callback);
+    REQUIRE(run_baseline(baseline) == expected_callback);
+    REQUIRE(run_baseline(table_baseline) == expected_direct);
     BENCHMARK("LLVM mapped memory precompiled x64") {
         return run_native(mapped)[0];
     };
@@ -8593,6 +8614,13 @@ TEST_CASE("A64: LLVM mapped memory loop benchmark", "[a64][llvm-probe][.benchmar
     };
     BENCHMARK("Dynarmic warmed x64 mapped callbacks") {
         return run_baseline(baseline)[0];
+    };
+    BENCHMARK("Dynarmic fresh JIT plus first Run page table") {
+        A64::Jit fresh{table_config};
+        return run_baseline(fresh)[0];
+    };
+    BENCHMARK("Dynarmic warmed x64 page table") {
+        return run_baseline(table_baseline)[0];
     };
 }
 
