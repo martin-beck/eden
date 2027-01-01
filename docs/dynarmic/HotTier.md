@@ -790,8 +790,35 @@ and memory effects with Dynarmic. This does not validate production callback
 lifetime, FP mode transitions, or all possible exits. Wall-clock configurations do
 not install entries. LLVM lowering is
 still linked only into tests, and Eden does not configure this table. The test
-bridge copies register state for each entry, so it is not a performance result
-or a claim that the 1,000 prepared entries run in production.
+bridge copies register state for each entry; the differential test alone is not
+a performance result or a claim that the 1,000 entries run in production.
+
+An opt-in same-block harness (`EDEN_AMBERLITH_BRIDGE_BENCH=1` alongside the
+1,000-entry census inputs) measures `Jit::Run()` around each of the top three
+profiled blocks. The fixed input's full state, memory and callback trace are
+compared outside the timed interval. LLVM preparation is complete before its
+timer. A fresh Dynarmic JIT's first run includes its runtime compilation; warmed samples
+alternate path order, reset guest state outside the timer, and report the
+median of seven 64-run sample means. These are Windows x64 Release builds with
+clang-cl 23.1.7 (`/O2 /Ob2 /DNDEBUG`), with opt-in profiling disabled. On the
+i7-1360P, three sequential process runs gave these ranges:
+
+| Profile rank | Prepared first call | Dynarmic first call including JIT | Prepared warm | Dynarmic warm |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 24.6-46.3 us | 374.3-684.8 us | 3.04-3.95 us | 2.40-3.64 us |
+| 1 | 21.1-23.1 us | 124.6-257.7 us | 4.72-5.10 us | 3.48-4.53 us |
+| 2 | 25.9-37.3 us | 335.4-705.5 us | 3.90-6.27 us | 2.84-5.78 us |
+
+In each of the three paired runs, the prepared bridge was slower when warm
+for each rank, even though the unpaired ranges in the table overlap. It avoids
+the first-use JIT cost. These timings include dispatcher,
+state-copy and synthetic memory-callback recording overhead, not just translated
+instructions; first calls are single noisy measurements and host load varied.
+They do not predict
+Amberlith throughput, but fail the current bridge's performance gate. Do not
+enable the tier for gameplay on this evidence. Next isolate native code quality
+from state-transfer overhead, then optimize the boundary and repeat paired
+unprofiled end-to-end runs before any production routing.
 
 ## Proposed hybrid execution
 
