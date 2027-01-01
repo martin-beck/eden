@@ -25,6 +25,8 @@ struct LaunchParams {
     std::optional<u16> override_gdb_port{};
     std::optional<std::string> log_filter{};
     std::optional<std::string> profile_output{};
+    std::optional<std::string> profile_hot_candidates{};
+    std::optional<u64> profile_hot_base{};
     u16 port = Network::DefaultRoomPort;
     bool use_multiplayer = false;
     bool fullscreen = false;

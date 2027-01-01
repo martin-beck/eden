@@ -14,6 +14,7 @@
 
 #include "common/common_funcs.h"
 #include "common/logging.h"
+#include "common/performance_profile.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/romfs_factory.h"
@@ -298,6 +299,10 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     // Load codeset for current process
     codeset.memory = std::move(program_image);
     process.LoadModule(system.Kernel(), std::move(codeset), process.GetEntryPoint());
+    if (!Common::PerformanceProfile::SetCandidateLoadBase(GetInteger(process.GetEntryPoint()))) {
+        LOG_ERROR(Loader, "Unable to load performance-profile candidates for NRO base {:#x}",
+                  GetInteger(process.GetEntryPoint()));
+    }
     if (!argv_string.empty()) {
         constexpr u32 kEntryEndOfList = 0;
         constexpr u32 kEntryMainThreadHandle = 1;

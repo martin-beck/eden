@@ -943,7 +943,8 @@ MainWindow::MainWindow(bool has_broken_vulkan, const QString &message, const QSt
 
         auto const lp = Core::ParseLaunchParams(*QtCommon::system, args_cstr.size(), args_cstr.data(), nullptr);
         if (!lp.print_help && !lp.print_version && lp.profile_output &&
-            !Common::PerformanceProfile::Start(*lp.profile_output)) {
+            !Common::PerformanceProfile::Start(*lp.profile_output,
+                lp.profile_hot_candidates.value_or(""), lp.profile_hot_base)) {
             LOG_ERROR(Frontend, "Unable to write performance profile to {}", *lp.profile_output);
         }
 

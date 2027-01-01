@@ -133,6 +133,7 @@ public:
     HaltReason Run() {
         ASSERT(!is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        ::Common::PerformanceProfile::ResetTransitionHistory(emitter.ProfileSession());
         is_executing = true;
         // TODO: Check code alignment
         const CodePtr current_code_ptr = [this] {
@@ -158,6 +159,7 @@ public:
     HaltReason Step() {
         ASSERT(!is_executing);
         PerformRequestedCacheInvalidation(static_cast<HaltReason>(Atomic::Load(&jit_state.halt_reason)));
+        ::Common::PerformanceProfile::ResetTransitionHistory(emitter.ProfileSession());
         is_executing = true;
         const CodePtr step_ptr = GetCurrentSingleStep();
         const HaltReason hr = [this, step_ptr] {

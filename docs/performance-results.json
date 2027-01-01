@@ -2,6 +2,22 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-amberlith-dynarmic-boundary-proxy-20270101",
+      "domain": "CPU",
+      "kind": "Profile diagnostic",
+      "experiment": "Amberlith selected-block boundaries",
+      "workload": "quick cpu unban; opt-in profiler; 1,000 rebased selected blocks",
+      "candidate": "56,177,247,715 selected entries (98.7653%); 219,662,187 selected-to-other and 219,662,187 other-to-selected Dynarmic boundaries",
+      "baseline": "No LLVM-to-JIT routing or execution-speed comparison",
+      "assessment": "954 pass, 0 fail, 1 skip. Entry sums and all selected descriptors match the recorded run. Counts are within Jit::Run segments and are only a routing proxy; profiled wall time is not a speedup measurement.",
+      "review": "Reviewed independently; diagnostic accepted",
+      "source_sha256": "df42fa4a2fe5a98019456a3d711572744f9302ed0e12cc4fa5710ae60a4836c1",
+      "source": {
+        "path": "dynarmic/HotTier.md",
+        "label": "HotTier.md: Dynarmic boundary diagnostic"
+      }
+    },
+    {
       "id": "cpu-profile",
       "domain": "CPU",
       "kind": "Profile diagnostic",
