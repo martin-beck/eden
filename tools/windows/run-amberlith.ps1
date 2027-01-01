@@ -8,11 +8,15 @@ param(
     [Parameter(Mandatory = $true)] [string] $OutputDirectory,
     [ValidateRange(1, 20)] [int] $Runs = 3,
     [ValidateRange(60, 3600)] [int] $TimeoutSeconds = 900,
-    [ValidateSet('Game', 'Pace')] [string] $Workload = 'Game'
+    [ValidateSet('Game', 'Pace')] [string] $Workload = 'Game',
+    [switch] $Profile
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($Profile -and $Workload -ne 'Game') {
+    throw 'Profiling is supported only for the Game workload.'
+}
 
 function Get-IniValue {
     param([string[]] $Lines, [string] $Section, [string] $Key)
@@ -123,6 +127,7 @@ $manifest = [ordered]@{
     nro = $nroPath
     nro_sha256 = (Get-FileHash -LiteralPath $nroPath -Algorithm SHA256).Hash
     workload = $Workload
+    profiled = [bool]$Profile
     mode = $mode
     settings = $settings
     storage_paths = $storage
@@ -159,7 +164,13 @@ for ($i = 1; $i -le $Runs; ++$i) {
         Move-Item -LiteralPath $logPath -Destination (Join-Path $outputPath ('previous-{0:D2}.log' -f $i))
     }
 
-    $process = Start-Process -FilePath $exePath -ArgumentList ('"{0}"' -f $nroPath) -WorkingDirectory $portable -PassThru -WindowStyle Hidden
+    $profilePath = Join-Path $outputPath ('run-{0:D2}-profile.json' -f $i)
+    $arguments = if ($Profile) {
+        '--profile-output "{0}" "{1}"' -f $profilePath, $nroPath
+    } else {
+        '"{0}"' -f $nroPath
+    }
+    $process = Start-Process -FilePath $exePath -ArgumentList $arguments -WorkingDirectory $portable -PassThru -WindowStyle Hidden
     try {
         $finished = $process.WaitForExit($TimeoutSeconds * 1000)
     } finally {
@@ -174,6 +185,20 @@ for ($i = 1; $i -le $Runs; ++$i) {
         throw "Run $i did not write a fresh Eden log."
     }
     Copy-Item -LiteralPath $logPath -Destination $savedLog
+    $profileError = $null
+    $profileHash = $null
+    if ($Profile) {
+        try {
+            if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+                throw "Profile file missing: $profilePath"
+            }
+            $profileData = Get-Content -LiteralPath $profilePath -Raw | ConvertFrom-Json -ErrorAction Stop
+            if ($null -eq $profileData.metrics) { throw 'Profile has no metrics object.' }
+            $profileHash = (Get-FileHash -LiteralPath $profilePath -Algorithm SHA256).Hash
+        } catch {
+            $profileError = $_.Exception.Message
+        }
+    }
 
     $malformedRecords = @()
     $lineNumber = 0
@@ -283,7 +308,8 @@ for ($i = 1; $i -le $Runs; ++$i) {
         (($Workload -eq 'Game' -and $null -ne $frames -and $frames.result -eq 'pass' -and
           $judgedValid -and $timings.Contains($renderMean)) -or
          ($Workload -eq 'Pace' -and $paceValid)) -and $hashesUnchanged -and
-        $modeUnchanged -and $settingsUnchanged -and $sdmcUnchanged -and $storageUnchanged
+        $null -eq $profileError -and $modeUnchanged -and $settingsUnchanged -and
+        $sdmcUnchanged -and $storageUnchanged
     $result = [ordered]@{
         index = $i
         status = if ($valid) { 'complete' } else { 'failed' }
@@ -296,6 +322,9 @@ for ($i = 1; $i -le $Runs; ++$i) {
         storage_unchanged = $storageUnchanged
         post_run_settings_error = $postRunSettingsError
         log = Split-Path -Leaf $savedLog
+        profile = if ($profileHash) { Split-Path -Leaf $profilePath } else { $null }
+        profile_sha256 = $profileHash
+        profile_error = $profileError
         summary = $summary
         frames = $frames
         judged = $judged
