@@ -2,6 +2,22 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-hot-tier-e06-linked-contaminated-20270101",
+      "domain": "CPU",
+      "kind": "Excluded workstation run",
+      "experiment": "Amberlith linked hybrid run interrupted during concurrent game activity",
+      "workload": "quick game level=3 frames=120; 9,911 LLVM-prepared blocks; linked dispatch opt-in",
+      "candidate": "No completed execution time or game result; CPU timer invalid",
+      "baseline": "No valid matched comparison",
+      "assessment": "Excluded from all performance comparisons. Other games ran during approximately 17:28-17:43 CET on January 1, 2027; this run overlapped that interval and was stopped at user request. Manifest status failed, exit -1, no completed level-3 workload. Preserve raw manifest and log only as diagnostic evidence.",
+      "review": "Reviewed independently; contaminated and excluded",
+      "source_sha256": "915fdee1ac5431f9be7fef95ebedab2d44b4bda6d6aacd253d4d8d075bba12d3",
+      "source": {
+        "path": "../../benchmarks/hot-tier-e06-linked/manifest.json",
+        "label": "hot-tier-e06-linked/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
