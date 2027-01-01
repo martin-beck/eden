@@ -97,6 +97,7 @@ static_assert(offsetof(ProbeState, consumed_cycles) == 107 * sizeof(std::uint64_
 
 struct RecordingA64TestEnv : A64TestEnv {
     bool contaminate_host_fp = false;
+    bool record_memory = true;
     struct Event {
         char kind;
         std::uint64_t address;
@@ -115,14 +116,18 @@ struct RecordingA64TestEnv : A64TestEnv {
     std::vector<Write> writes;
 
     std::uint64_t MemoryRead(std::uint64_t vaddr, std::size_t size) override {
-        events.push_back({'r', vaddr, 0, size});
-        reads.emplace_back(vaddr, size);
+        if (record_memory) {
+            events.push_back({'r', vaddr, 0, size});
+            reads.emplace_back(vaddr, size);
+        }
         return A64TestEnv::MemoryRead(vaddr, size);
     }
 
     void MemoryWrite(std::uint64_t vaddr, std::uint64_t value, std::size_t size) override {
-        events.push_back({'w', vaddr, value, size});
-        writes.push_back({vaddr, value, size});
+        if (record_memory) {
+            events.push_back({'w', vaddr, value, size});
+            writes.push_back({vaddr, value, size});
+        }
         A64TestEnv::MemoryWrite(vaddr, value, size);
         if (contaminate_host_fp) _mm_setcsr(_mm_getcsr() | 0x20);
     }
@@ -8808,6 +8813,40 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 std::sort(full_vector_samples.begin(), full_vector_samples.end());
                 std::sort(dynarmic_samples.begin(), dynarmic_samples.end());
                 std::sort(native_samples.begin(), native_samples.end());
+                const auto recorded_events = prepared_result.events.size();
+                env.record_memory = false;
+                BenchResult prepared_light_result;
+                BenchResult dynarmic_light_result;
+                BenchResult native_light_result;
+                time_one_block(tier, &prepared_light_result);
+                time_one_block(baseline, &dynarmic_light_result);
+                time_native_entry(&native_light_result);
+                REQUIRE(prepared_light_result == dynarmic_light_result);
+                REQUIRE(native_light_result == prepared_light_result);
+                std::array<double, 7> prepared_light_samples{};
+                std::array<double, 7> dynarmic_light_samples{};
+                std::array<double, 7> native_light_samples{};
+                for (std::size_t sample = 0; sample < prepared_light_samples.size(); ++sample) {
+                    constexpr int repeats = 64;
+                    for (int repeat = 0; repeat < repeats; ++repeat) {
+                        if (sample % 2 == 0) {
+                            prepared_light_samples[sample] += time_one_block(tier);
+                            dynarmic_light_samples[sample] += time_one_block(baseline);
+                            native_light_samples[sample] += time_native_entry();
+                        } else {
+                            native_light_samples[sample] += time_native_entry();
+                            dynarmic_light_samples[sample] += time_one_block(baseline);
+                            prepared_light_samples[sample] += time_one_block(tier);
+                        }
+                    }
+                    prepared_light_samples[sample] /= repeats;
+                    dynarmic_light_samples[sample] /= repeats;
+                    native_light_samples[sample] /= repeats;
+                }
+                std::sort(prepared_light_samples.begin(), prepared_light_samples.end());
+                std::sort(dynarmic_light_samples.begin(), dynarmic_light_samples.end());
+                std::sort(native_light_samples.begin(), native_light_samples.end());
+                env.record_memory = true;
                 std::cout << "Amberlith bridge rank=" << rank
                           << " vector_reads=" << std::popcount(bridge->compiled->vector_reads)
                           << " vector_writes=" << std::popcount(bridge->compiled->vector_writes)
@@ -8816,7 +8855,11 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                           << " prepared_warm_median_ns=" << prepared_samples[3]
                           << " full_vector_warm_median_ns=" << full_vector_samples[3]
                           << " dynarmic_warm_median_ns=" << dynarmic_samples[3]
-                          << " native_entry_median_ns=" << native_samples[3] << '\n';
+                          << " native_entry_median_ns=" << native_samples[3]
+                          << " recorded_events=" << recorded_events
+                          << " prepared_light_median_ns=" << prepared_light_samples[3]
+                          << " dynarmic_light_median_ns=" << dynarmic_light_samples[3]
+                          << " native_light_median_ns=" << native_light_samples[3] << '\n';
             }
 
             for (int trial = 0; trial < 12; ++trial) {

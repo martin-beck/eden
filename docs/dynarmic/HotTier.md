@@ -861,6 +861,27 @@ does not close the warmed Dynarmic gap. It narrows test-bridge overhead, but
 does not establish an integrated runtime improvement or justify enabling the
 tier for gameplay.
 
+The same opt-in harness can now suppress event recording for both paths while
+retaining the synthetic memory behavior and checking fixed-input full-state and
+memory equality before timing. The top-three blocks generate 168, 224 and 246
+recorded callback events per bounded execution; this includes recursive byte
+reads in the test environment, not that many distinct guest memory operations.
+Three serial Release process runs gave these warmed medians without recording
+(microseconds per block):
+
+| Profile rank | Prepared via dispatcher | Native entry only | Dynarmic via dispatcher |
+| --- | ---: | ---: | ---: |
+| 0 | 2.07-3.55 | 1.84-3.18 | 1.18-2.58 |
+| 1 | 3.03-4.32 | 2.76-4.01 | 1.57-2.49 |
+| 2 | 2.92-4.34 | 2.64-3.44 | 1.62-2.22 |
+
+The no-recording phase followed the recorded phase rather than interleaving
+with it, so their timing difference cannot be attributed solely to event
+recording under variable host load. Within each no-recording phase, paired
+LLVM/Dynarmic ordering still favored Dynarmic. These callbacks are a synthetic
+test boundary, not Eden's fastmem path; matching page-table, fault and
+invalidation semantics remains necessary before a gameplay throughput claim.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline
