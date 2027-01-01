@@ -448,6 +448,17 @@ passed 393,027 assertions and the scaled conversion differential passed
 433,883. The remaining 48 candidates are not prepared; none of these offline
 counts is a game speedup or a full-ISA certification.
 
+A true-arm `CBZ` self-loop lowering admits three more pinned blocks. Its
+directed differential passed 19,695 assertions; the combined production-bridge
+census now prepares 9,955 / 10,000, covering 56,878,881,885 historical entries,
+418,214,881,634 nominal guest-work units, 72,797 static instances and 34,684
+distinct encodings. Twelve states per prepared block passed (12,349,515
+assertions). The remaining 45 candidates are not prepared. This is offline
+correctness and eligibility, not an end-to-end speed result.
+The focused test transcript is
+`../../../benchmarks/hot-tier-true-arm-self-loop-20270101.txt`
+(SHA-256 `335c1785373d17631644e452e69b7ed032d0d9f52115ccf235cf647288f5c0dd`).
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and

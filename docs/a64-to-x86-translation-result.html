@@ -29,11 +29,11 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 </dl></section>
 <section><h2>Top 10,000 expansion</h2><dl>
 <div><dt>Selected profiled blocks</dt><dd>10,000 / 41,125<small>99.9998% of recorded nominal guest work</small></dd></div>
-<div><dt>LLVM-prepared and differential-tested</dt><dd>9,952 / 10,000<small>48 rejected; 12 randomized states per prepared block</small></dd></div>
-<div><dt>Prepared guest-work proxy</dt><dd>99.9996%<small>418,214,662,373 nominal units; not host performance</small></dd></div>
-<div><dt>Prepared block entries</dt><dd>99.9993%<small>56,878,845,140 recorded Dynarmic entries, not LLVM executions</small></dd></div>
-<div><dt>Static encoded instruction instances</dt><dd>72,778 / 73,507<small>34,682 distinct encodings in prepared blocks</small></dd></div>
-</dl><p class="meta">Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; no completed matched workstation performance comparison. <a href="../../benchmarks/hot-tier-census-9952-20270101.txt">Local census transcript</a> SHA-256 <code>4fbae62512a7a62051a3bc300e8aad39a819be3b0e680087bc3ce5e37cc0ee58</code>. The 10,000-row manifest SHA-256 is <code>cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d</code> and FNV-1a is <code>0xc089ddb91819928b</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+<div><dt>LLVM-prepared and differential-tested</dt><dd>9,955 / 10,000<small>45 rejected; 12 randomized states per prepared block</small></dd></div>
+<div><dt>Prepared guest-work proxy</dt><dd>99.9996%<small>418,214,881,634 nominal units; not host performance</small></dd></div>
+<div><dt>Prepared block entries</dt><dd>99.9993%<small>56,878,881,885 recorded Dynarmic entries, not LLVM executions</small></dd></div>
+<div><dt>Static encoded instruction instances</dt><dd>72,797 / 73,507<small>34,684 distinct encodings in prepared blocks</small></dd></div>
+</dl><p class="meta">Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; no completed matched workstation performance comparison. <a href="../../benchmarks/hot-tier-census-9955-20270101.txt">Local census transcript</a> SHA-256 <code>5df26c2afaf552a0fce6a682f4e1b0471dba9bba729391047782da43c11b4191</code>. The 10,000-row manifest SHA-256 is <code>cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d</code> and FNV-1a is <code>0xc089ddb91819928b</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>167 / 10,000<small>Minimum 16 guest words; guarded reads and write-block rejection enabled</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>969 passed<small>0 failed, 20 skipped, 0 crashed; 120-frame case and 5 judged frames passed</small></dd></div>
