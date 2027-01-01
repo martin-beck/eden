@@ -8,6 +8,7 @@
 
 #include <cstring>
 #include <algorithm>
+#include <cstdlib>
 #include <iterator>
 #include <memory>
 #include <mutex>
@@ -106,8 +107,12 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
     if (blocks.empty()) {
         conf.precompiled_blocks.reset();
     } else {
-        conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
-                                OptimizationFlag::ReturnStackBuffer);
+        const char* experiment = std::getenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT");
+        if (!experiment || std::strcmp(experiment, "1") != 0) {
+            conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch);
+        }
+        // RSB entries cannot be validated against revocation of a prepared stub.
+        conf.optimizations &= ~OptimizationFlag::ReturnStackBuffer;
     }
     const u64 load_base = conf.precompiled_blocks ? conf.precompiled_blocks->load_base : 0;
     return {std::move(conf), std::move(blocks), load_base};
@@ -410,6 +415,10 @@ private:
                 emitter.ClearCache();
                 if (conf.precompiled_blocks) InstallPreparedBlocks();
             } else {
+                // Fast dispatch may have cached a prepared stub that this range revokes.
+                if (conf.precompiled_blocks && conf.HasOptimization(OptimizationFlag::FastDispatch)) {
+                    emitter.ClearFastDispatchTable();
+                }
                 for (auto it = precompiled.begin(); it != precompiled.end();) {
                     const auto range = boost::icl::discrete_interval<u64>::closed(it->second.start, it->second.end);
                     it = boost::icl::intersects(invalid_cache_ranges, range) ? precompiled.erase(it) : std::next(it);
