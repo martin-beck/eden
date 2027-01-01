@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 
 #include "video_core/cdma_pusher.h"
@@ -297,15 +298,19 @@ struct GPU::Impl {
 
         explicit CompositeRequest(std::vector<Tegra::FramebufferConfig>&& composite_layers,
                                   std::vector<CompositeBufferOwner>&& buffer_owners,
-                                  size_t fence_count)
+                                  size_t fence_count, u64 profile_index)
             : layers(std::move(composite_layers)), owners(std::move(buffer_owners)),
-              remaining(fence_count) {}
+              remaining(fence_count), profile_index(profile_index),
+              requested_at(profile_index ? std::chrono::steady_clock::now()
+                                         : std::chrono::steady_clock::time_point{}) {}
 
         std::mutex mutex;
         std::condition_variable cv;
         std::vector<Tegra::FramebufferConfig> layers;
         std::vector<CompositeBufferOwner> owners;
         std::atomic<size_t> remaining;
+        const u64 profile_index;
+        const std::chrono::steady_clock::time_point requested_at;
         State state{State::Pending};
     };
 
@@ -354,7 +359,16 @@ struct GPU::Impl {
             ++running_composites;
         }
 
+        const auto started = request->profile_index ? std::chrono::steady_clock::now()
+                                                    : std::chrono::steady_clock::time_point{};
         renderer->Composite(layers);
+        if (request->profile_index) {
+            const auto finished = std::chrono::steady_clock::now();
+            Common::PerformanceProfile::RecordComposite(
+                request->profile_index,
+                std::chrono::duration_cast<std::chrono::nanoseconds>(started - request->requested_at),
+                std::chrono::duration_cast<std::chrono::nanoseconds>(finished - started));
+        }
         owners.clear();
 
         {
@@ -419,8 +433,10 @@ struct GPU::Impl {
                           std::vector<Service::Nvidia::NvFence>&& fences,
                           std::vector<CompositeBufferOwner>&& buffer_owners) {
         const size_t num_fences{fences.size()};
+        const u64 profile_index = Common::PerformanceProfile::NewCompositeIndex();
         auto request = std::make_shared<CompositeRequest>(std::move(layers),
-                                                          std::move(buffer_owners), num_fences);
+                                                          std::move(buffer_owners), num_fences,
+                                                          profile_index);
         {
             std::scoped_lock lock{composite_requests_mutex};
             if (shutting_down.load(std::memory_order_relaxed)) {

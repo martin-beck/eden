@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -39,6 +40,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE_FALSE(profile::Start(path.string(), candidates, 0));
     write_candidates("0x1000 0x1000 1 3 0x14000002");
     REQUIRE_FALSE(profile::Enabled());
+    REQUIRE(profile::NewCompositeIndex() == 0);
     REQUIRE(profile::BlockCounter(1, 0x1234, 0x1234) == nullptr);
     REQUIRE_FALSE(profile::Start(path.string(), {}, 0));
     REQUIRE_FALSE(profile::Start((path.parent_path() / "nonexistent-profile-directory" / "profile.json").string(),
@@ -62,6 +64,17 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{250});
+    const auto first_composite = profile::NewCompositeIndex();
+    const auto canceled_composite = profile::NewCompositeIndex();
+    const auto second_composite = profile::NewCompositeIndex();
+    REQUIRE(canceled_composite == first_composite + 1);
+    REQUIRE(second_composite == canceled_composite + 1);
+    profile::RecordComposite(second_composite, std::chrono::nanoseconds{1500}, std::chrono::nanoseconds{500});
+    profile::RecordComposite(first_composite, std::chrono::nanoseconds{1000}, std::chrono::nanoseconds{400});
+    for (std::size_t i = 0; i < 4095; ++i) {
+        profile::RecordComposite(profile::NewCompositeIndex(), std::chrono::nanoseconds{1},
+                                 std::chrono::nanoseconds{1});
+    }
     const auto session = profile::NewJitSession();
     auto* const executions = profile::BlockCounter(session, 0x1234, 0x1234);
     REQUIRE(executions != nullptr);
@@ -110,6 +123,17 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"host1x_wait_host\":{\"count\":1,\"total_ns\":1125,\"max_ns\":1125}") != std::string::npos);
     REQUIRE(report.find("\"syncpoint_host_increment_latency\":{\"count\":1,\"total_ns\":1225,\"max_ns\":1225}") != std::string::npos);
     REQUIRE(report.find("\"nv_event_signal_latency\":{\"count\":2,\"total_ns\":1575,\"max_ns\":1325}") != std::string::npos);
+    const auto first_sample = "\"request_index\":" + std::to_string(first_composite) +
+                              ",\"request_delay_ns\":1000,\"renderer_ns\":400";
+    const auto second_sample = "\"request_index\":" + std::to_string(second_composite) +
+                               ",\"request_delay_ns\":1500,\"renderer_ns\":500";
+    REQUIRE(report.find("\"composites\":{\"time_unit\":\"host_wall_ns\",\"dropped\":1,\"samples\":[{") != std::string::npos);
+    const auto first_position = report.find(first_sample);
+    const auto second_position = report.find(second_sample);
+    REQUIRE(first_position != std::string::npos);
+    REQUIRE(second_position != std::string::npos);
+    REQUIRE(first_position < second_position);
+    REQUIRE(report.find("\"request_index\":" + std::to_string(second_composite + 4095)) == std::string::npos);
     REQUIRE(report.find("\"shader_translate\":{\"count\":0,\"total_ns\":0,\"max_ns\":0}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x100000001234\",\"guest_pc\":\"0x1234\"") != std::string::npos);
