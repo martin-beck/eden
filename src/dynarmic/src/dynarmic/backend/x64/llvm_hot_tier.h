@@ -575,6 +575,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorMultiply32:
     case IR::Opcode::VectorSub8:
     case IR::Opcode::VectorMultiplySignedWiden16:
+    case IR::Opcode::VectorPolynomialMultiplyLong64:
     case IR::Opcode::VectorPairedMaxU32:
     case IR::Opcode::VectorPairedMaxU8:
     case IR::Opcode::VectorPairedMinU8:
@@ -1348,6 +1349,24 @@ public:
                     auto* rhs = widen_low(inst.GetArg(1));
                     value = LLVMBuildBitCast(builder, LLVMBuildMul(builder, lhs, rhs, "multiply_widened_halves"),
                                              i128, "signed_widened_products");
+                    break;
+                }
+                case IR::Opcode::VectorPolynomialMultiplyLong64: {
+                    auto* lhs = LLVMBuildZExt(builder,
+                        LLVMBuildTrunc(builder, resolve(inst.GetArg(0), i128), i64, "polynomial_lhs_low"),
+                        i128, "polynomial_lhs");
+                    auto* rhs = LLVMBuildTrunc(builder, resolve(inst.GetArg(1), i128), i64, "polynomial_rhs_low");
+                    value = LLVMConstInt(i128, 0, 0);
+                    for (unsigned bit = 0; bit < 64; ++bit) {
+                        auto* selected = LLVMBuildTrunc(builder,
+                            LLVMBuildLShr(builder, rhs, LLVMConstInt(i64, bit, 0), "polynomial_rhs_bit"),
+                            LLVMInt1TypeInContext(ctx), "polynomial_selected");
+                        auto* mask = LLVMBuildSExt(builder, selected, i128, "polynomial_mask");
+                        auto* shifted = bit == 0 ? lhs : LLVMBuildShl(builder, lhs,
+                            LLVMConstInt(i128, bit, 0), "polynomial_shift");
+                        value = LLVMBuildXor(builder, value,
+                            LLVMBuildAnd(builder, shifted, mask, "polynomial_term"), "polynomial_product");
+                    }
                     break;
                 }
                 case IR::Opcode::VectorAdd64:

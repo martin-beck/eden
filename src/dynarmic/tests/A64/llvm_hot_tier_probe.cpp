@@ -5097,6 +5097,106 @@ TEST_CASE("A64: prepared DC ZVA write abort and halt match Dynarmic", "[a64][llv
     }
 }
 
+TEST_CASE("A64: LLVM polynomial long multiply differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    for (const auto byte_form : {0x0e22e020U, 0x4e25e083U}) {
+        auto rejected = MakeLoop(env, config, {byte_form, 0xb5ffff14});
+        REQUIRE_FALSE(SupportedOperations(rejected));
+        REQUIRE(std::any_of(rejected.instructions.begin(), rejected.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::VectorPolynomialMultiplyLong8;
+        }));
+    }
+    auto block = MakeLoop(env, config, {
+        0x0ee2e020, // pmull v0.1q, v1.1d, v2.1d
+        0x4ee5e083, // pmull2 v3.1q, v4.2d, v5.2d
+        0x0ee7e0c6, // pmull v6.1q, v6.1d, v7.1d (destination aliases lhs)
+        0x4ee8e128, // pmull2 v8.1q, v9.2d, v8.2d (destination aliases rhs)
+        0x0eebe16a, // pmull v10.1q, v11.1d, v11.1d (sources alias)
+        0x4eece18c, // pmull2 v12.1q, v12.2d, v12.2d (all alias)
+        0x0eefe1cd, // pmull v13.1q, v14.1d, v15.1d
+        0xb5ffff14, // cbnz x20, start
+    });
+    REQUIRE(block.CycleCount() == 8);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorPolynomialMultiplyLong64;
+    }) == 7);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array edges{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{2},
+        std::uint64_t{0x8000000000000000ULL}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x7fffffffffffffffULL}, std::uint64_t{0xffffffffffffffffULL},
+        std::uint64_t{0xaaaaaaaaaaaaaaaaULL}, std::uint64_t{0x5555555555555555ULL},
+        std::uint64_t{0x0102040810204080ULL},
+    };
+    constexpr std::array<std::array<unsigned, 4>, 7> forms{{
+        {0, 1, 2, 0}, {3, 4, 5, 1}, {6, 6, 7, 0}, {8, 9, 8, 1},
+        {10, 11, 11, 0}, {12, 12, 12, 1}, {13, 14, 15, 0},
+    }};
+    auto product = [](std::uint64_t lhs, std::uint64_t rhs) {
+        std::array<std::uint64_t, 2> result{};
+        for (unsigned bit = 0; bit < 64; ++bit) {
+            if ((rhs >> bit) & 1) {
+                result[0] ^= lhs << bit;
+                if (bit) result[1] ^= lhs >> (64 - bit);
+            }
+        }
+        return result;
+    };
+    REQUIRE(product(0x8000000000000000ULL, 0x8000000000000000ULL) ==
+            (std::array<std::uint64_t, 2>{0, 0x4000000000000000ULL}));
+    REQUIRE(product(0xffffffffffffffffULL, 2) ==
+            (std::array<std::uint64_t, 2>{0xfffffffffffffffeULL, 1}));
+    std::mt19937_64 random{0x0ee2e020};
+    for (unsigned trial = 0; trial < 400; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < 200) {
+            for (unsigned vec = 0; vec < state.vector.size(); ++vec) {
+                state.vector[vec] = {edges[(trial + vec) % edges.size()],
+                                     edges[(trial / 10 + 3 * vec) % edges.size()]};
+            }
+        }
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        INFO("trial=" << trial);
+        for (const auto& [dest, lhs, rhs, lane] : forms) {
+            INFO("destination=" << dest);
+            REQUIRE(state.vector[dest] == product(initial.vector[lhs][lane], initial.vector[rhs][lane]));
+        }
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        REQUIRE(state.reg == baseline.GetRegisters());
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM scalar unsigned variable long shifts differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
