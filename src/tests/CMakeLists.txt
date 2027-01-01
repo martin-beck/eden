@@ -27,6 +27,7 @@ add_executable(tests
     video_core/sw_blitter.cpp
     input_common/calibration_configuration_job.cpp
     shader_recompiler/maxwell_control_flow.cpp
+    video_core/draw_manager.cpp
 )
 
 create_target_directory_groups(tests)

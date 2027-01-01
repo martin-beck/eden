@@ -79,7 +79,7 @@ void Maxwell3D::DrawManager::DrawDeferred(Maxwell3D& maxwell3d) {
     if (draw_state.draw_mode != DrawMode::Instance || draw_state.instance_count == 0) {
         return;
     }
-    DrawEnd(maxwell3d, draw_state.instance_count + 1, true);
+    DrawEnd(maxwell3d, draw_state.instance_count, true);
     draw_state.instance_count = 0;
 }
 
@@ -205,10 +205,15 @@ void Maxwell3D::DrawManager::DrawEnd(Maxwell3D& maxwell3d, u32 instance_count, b
     maxwell3d.ResolveIndirectDrawState();
     switch (draw_state.draw_mode) {
     case DrawMode::Instance:
-        if (!force_draw) {
-            break;
+        if (force_draw) {
+            // The first instance was drawn already. The rasterizer can omit it from the
+            // deferred range when the shader does not use instance built-ins.
+            draw_state.deferred_instance_draw = true;
+            ProcessDraw(maxwell3d, draw_state.draw_indexed, instance_count + 1);
+            draw_state.deferred_instance_draw = false;
+            draw_state.draw_indexed = false;
         }
-        [[fallthrough]];
+        break;
     case DrawMode::General:
         draw_state.base_instance = maxwell3d.regs.global_base_instance_index;
         draw_state.base_index = maxwell3d.regs.global_base_vertex_index;

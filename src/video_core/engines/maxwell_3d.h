@@ -3045,6 +3045,7 @@ public:
             Maxwell3D::Regs::IndexBuffer index_buffer;
             u32 base_instance{};
             u32 instance_count{};
+            bool deferred_instance_draw{};
             std::vector<u8> inline_index_draw_indexes;
         };
         struct DrawTextureState {
