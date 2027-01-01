@@ -820,6 +820,27 @@ enable the tier for gameplay on this evidence. Next isolate native code quality
 from state-transfer overhead, then optimize the boundary and repeat paired
 unprofiled end-to-end runs before any production routing.
 
+A second opt-in column calls the same prepared LLVM entry directly with an
+already-populated test state, outside `Jit::Run()`. Its fixed-input output is
+compared with the bridge, including vectors, FP flags, memory and callback
+events. Three further sequential runs on the same Release build gave these
+warmed median ranges (microseconds per block):
+
+| Profile rank | Prepared via dispatcher | Native entry only | Warmed Dynarmic via dispatcher |
+| --- | ---: | ---: | ---: |
+| 0 | 2.81-3.99 | 2.28-3.69 | 1.93-3.74 |
+| 1 | 3.91-5.06 | 3.62-4.66 | 2.69-4.70 |
+| 2 | 4.09-5.96 | 3.68-5.71 | 2.92-5.56 |
+
+Bypassing the dispatcher, prepared-entry stub and bridge state transfer narrows
+the measured time; this harness cannot attribute the difference to any one of
+them. The native entry still includes FP-mode handling and synthetic callbacks
+and is not directly comparable to a Dynarmic dispatcher call. The native and
+Dynarmic ranges overlap, and their paired ordering changes across runs. This
+does not isolate a generated-instruction throughput advantage or disadvantage.
+Profile the callbacks and each boundary component before changing the
+production CPU path.
+
 ## Proposed hybrid execution
 
 The guest A64 decoder and Dynarmic translator remain authoritative. An offline
