@@ -196,3 +196,78 @@ TEST_CASE("A64 return stack hit observes a halt requested by a memory callback",
     REQUIRE(jit.GetPC() == 0x1044);
     REQUIRE(env.ticks_left == 17);
 }
+
+TEST_CASE("A64 linked backward edge observes a halt requested by a memory callback", "[a64][link-budget]") {
+    struct HaltingEnv : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        bool halt{};
+        unsigned reads{};
+        u64 MemoryRead(u64 address, size_t size) override {
+            if (address == 0x3000) {
+                ++reads;
+                if (halt) jit->HaltExecution();
+            }
+            return A64TestEnv::MemoryRead(address, size);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x14000002, // B 0x1048 (fast forward edge)
+        0xd503201f, // NOP
+        0x39400041, // LDRB W1, [X2]
+        0x17fffffd, // B 0x1040 (guarded backward edge)
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    jit.SetRegister(2, 0x3000);
+    jit.SetPC(0x1040);
+    env.ticks_left = 12;
+    REQUIRE(!jit.Run());
+
+    env.halt = true;
+    env.reads = 0;
+    env.ticks_left = 20;
+    jit.SetPC(0x1040);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(env.reads == 1);
+    REQUIRE(jit.GetPC() == 0x1040);
+    REQUIRE(env.ticks_left == 17);
+}
+
+TEST_CASE("A64 fast forward link does not execute its target after a halt", "[a64][link-budget]") {
+    struct HaltingEnv : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        bool halt{};
+        u64 MemoryRead(u64 address, size_t size) override {
+            if (halt && address == 0x3000) jit->HaltExecution();
+            return A64TestEnv::MemoryRead(address, size);
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x39400041, // LDRB W1, [X2]
+        0x14000002, // B 0x104c
+        0xd503201f, // NOP
+        0x91000463, // ADD X3, X3, #1
+        0x14000000, // B .
+    };
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    jit.SetRegister(2, 0x3000);
+    jit.SetPC(0x1040);
+    env.ticks_left = 8;
+    REQUIRE(!jit.Run()); // Warm the forward link and its target.
+
+    env.halt = true;
+    env.ticks_left = 20;
+    jit.SetRegister(3, 0);
+    jit.SetPC(0x1040);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(jit.GetPC() == 0x104c);
+    REQUIRE(jit.GetRegister(3) == 0);
+    REQUIRE(env.ticks_left == 18);
+}
