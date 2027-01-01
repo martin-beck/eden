@@ -309,6 +309,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
         return static_cast<std::size_t>(inst.GetArg(0).GetA64VecRef()) < 32;
     case IR::Opcode::Add64:
     case IR::Opcode::Sub64:
+        break;
     case IR::Opcode::Add32:
         if (!inst.GetArg(2).IsImmediate()) {
             return false;
@@ -500,10 +501,11 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
         case IR::Opcode::AndNot64:
             break;
         case IR::Opcode::Add32:
-        case IR::Opcode::Add64:
             return source->GetArg(2).IsImmediate() && !source->GetArg(2).GetImmediateAsU64();
-        case IR::Opcode::Sub32:
+        case IR::Opcode::Add64:
         case IR::Opcode::Sub64:
+            break;
+        case IR::Opcode::Sub32:
             return source->GetArg(2).IsImmediate() && source->GetArg(2).GetImmediateAsU64() == 1;
         default:
             return false;

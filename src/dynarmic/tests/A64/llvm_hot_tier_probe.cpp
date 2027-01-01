@@ -988,6 +988,101 @@ TEST_CASE("A64: LLVM arithmetic and logical NZCV differential", "[a64][llvm-prob
     }
 }
 
+TEST_CASE("A64: LLVM dynamic 64-bit carry differential", "[a64][llvm-probe]") {
+    struct Operation {
+        const char* name;
+        std::uint32_t encoding;
+        bool subtract;
+        bool sets_flags;
+    };
+    constexpr std::array operations{
+        Operation{"adc", 0x9a000000, false, false},
+        Operation{"adcs", 0xba000000, false, true},
+        Operation{"sbc", 0xda000000, true, false},
+        Operation{"sbcs", 0xfa000000, true, true},
+    };
+    struct Registers {
+        unsigned rd;
+        unsigned rn;
+        unsigned rm;
+    };
+    constexpr std::array aliases{
+        Registers{0, 1, 2}, Registers{1, 1, 2}, Registers{2, 1, 2},
+        Registers{1, 1, 1}, Registers{0, 0, 0},
+    };
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{2},
+        std::uint64_t{0x7ffffffffffffffe}, std::uint64_t{0x7fffffffffffffff},
+        std::uint64_t{0x8000000000000000}, std::uint64_t{0x8000000000000001},
+        std::numeric_limits<std::uint64_t>::max() - 1,
+        std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xadc5bc5};
+    for (const auto& operation : operations) {
+        for (const auto& alias : aliases) {
+            A64TestEnv env;
+            A64::UserConfig config{};
+            const auto instruction = operation.encoding | alias.rm << 16 | alias.rn << 5 | alias.rd;
+            auto block = MakeLoop(env, config, {instruction, 0x14000001}); // b +4
+            INFO(operation.name << " rd=" << alias.rd << " rn=" << alias.rn << " rm=" << alias.rm);
+            REQUIRE(block.CycleCount() == 2);
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+                return inst.GetOpcode() == (operation.subtract ? IR::Opcode::Sub64 : IR::Opcode::Add64) &&
+                       !inst.GetArg(2).IsImmediate();
+            }));
+            REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+                return inst.GetOpcode() == IR::Opcode::GetNZCVFromOp;
+            }) == operation.sets_flags);
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (std::size_t trial = 0; trial < boundaries.size() * boundaries.size() * 2 + 64; ++trial) {
+                ProbeState state{};
+                for (auto& reg : state.reg) reg = random();
+                if (trial < boundaries.size() * boundaries.size() * 2) {
+                    state.reg[alias.rn] = boundaries[(trial / 2) % boundaries.size()];
+                    state.reg[alias.rm] = boundaries[(trial / (2 * boundaries.size())) % boundaries.size()];
+                }
+                state.nzcv = (random() & 0xdULL) << 28 | std::uint64_t{trial % 2} << 29;
+                state.ticks = block.CycleCount();
+                const auto initial = state;
+                const auto lhs = initial.reg[alias.rn];
+                const auto rhs = initial.reg[alias.rm];
+                const bool carry_in = (initial.nzcv & 0x20000000) != 0;
+                const auto intermediate = operation.subtract ? lhs - rhs : lhs + rhs;
+                const auto result = operation.subtract ? intermediate - !carry_in : intermediate + carry_in;
+                const bool carry_out = operation.subtract ? lhs > rhs || (carry_in && lhs == rhs) :
+                    intermediate < lhs || (carry_in && result < intermediate);
+                const bool overflow = ((operation.subtract ? lhs ^ rhs : ~(lhs ^ rhs)) &
+                                       (lhs ^ result) & 0x8000000000000000ULL) != 0;
+                const std::uint64_t expected_flags = (result >> 63) << 31 |
+                    std::uint64_t{result == 0} << 30 | std::uint64_t{carry_out} << 29 |
+                    std::uint64_t{overflow} << 28;
+
+                probe.entry(&state);
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                    baseline.SetRegister(reg, initial.reg[reg]);
+                }
+                baseline.SetPC(0);
+                baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+                env.ticks_left = initial.ticks;
+                baseline.Run();
+                INFO("trial=" << trial << " lhs=" << lhs << " rhs=" << rhs << " carry=" << carry_in);
+                REQUIRE(state.reg[alias.rd] == result);
+                REQUIRE(state.nzcv == (operation.sets_flags ? expected_flags : initial.nzcv));
+                for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) {
+                    INFO("register=" << reg);
+                    REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+                }
+                REQUIRE(state.nzcv == baseline.GetPstate());
+                REQUIRE(state.pc == baseline.GetPC());
+                REQUIRE(state.ticks == env.ticks_left);
+            }
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM conditional select differential", "[a64][llvm-probe]") {
     constexpr std::array boundaries{
         std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0x7fffffff},
