@@ -361,10 +361,10 @@ SHA-256 `cabbe5c117decdd2fd18f6dd4706d256d2e680f314ff45964481a1b6fbc3221d`
 and FNV-1a64 `0xc089ddb91819928b`. Its first 1,000 entries are identical to
 the original manifest. It selects 418,215,607,467 of 418,216,379,757 nominal
 guest-work units (99.9998%), but selection is not translation support. With
-the opt-in runtime acceptance and differential flags, 9,947 of the 10,000
+the opt-in runtime acceptance and differential flags, 9,948 of the 10,000
 blocks prepared and passed 12 randomized production-bridge states per block
-against Dynarmic on this SSE4.1-capable host. They represent 418,212,367,359
-nominal units (99.9990%). The other 53 candidates remain rejected; see the opt-in
+against Dynarmic on this SSE4.1-capable host. They represent 418,213,079,889
+nominal units (99.9992%). The other 52 candidates remain rejected; see the opt-in
 `EDEN_AMBERLITH_REJECTION_REPORT=1` diagnostic for rank, PC, and first
 unsupported optimized IR operation. The old 24-state optimized-IR census
 still covers the first 1,000 only. These offline tests are not a measured
