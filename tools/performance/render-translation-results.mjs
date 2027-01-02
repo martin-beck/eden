@@ -105,11 +105,12 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     data.production_routing !== 'filtered_opt_in' ||
     data.actual_precompiled_to_jit_transitions !== edges?.precompiled_to_jit ||
     data.evidence !== 'dynarmic/HotTier.md') throw new Error('Invalid or unsupported translation status');
-if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_blocks !== 1 ||
+if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_blocks !== 3 ||
+    aot.rebased_amberlith_blocks !== 1 ||
     aot.runtime_orc_for_pilot !== false || aot.eden_nro_integration !== false ||
-    aot.focused_test_cases !== 50 || aot.focused_assertions !== 7380 ||
+    aot.focused_test_cases !== 51 || aot.focused_assertions !== 8844 ||
     aot.evidence !== '../src/dynarmic/tests/A64/aot_pilot.cpp' ||
-    aot.test_transcript !== '../../benchmarks/aot-pilot-integrated-focused-20270102.txt' ||
+    aot.test_transcript !== '../../benchmarks/aot-batch-integrated-focused-20270102.txt' ||
     !/^[0-9a-f]{64}$/.test(aot.test_transcript_sha256) ||
     !/^[0-9a-f]{64}$/.test(aot.test_binary_sha256) ||
     !/^[0-9a-f]{64}$/.test(aot.test_fixture_sha256) ||

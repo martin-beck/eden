@@ -54,19 +54,20 @@
   },
   "offline_artifact_pilot": {
     "status": "trusted local test only",
-    "fixed_base_integer_blocks": 1,
+    "fixed_base_integer_blocks": 3,
+    "rebased_amberlith_blocks": 1,
     "runtime_orc_for_pilot": false,
     "eden_nro_integration": false,
-    "focused_test_cases": 50,
-    "focused_assertions": 7380,
+    "focused_test_cases": 51,
+    "focused_assertions": 8844,
     "evidence": "../src/dynarmic/tests/A64/aot_pilot.cpp",
-    "test_transcript": "../../benchmarks/aot-pilot-integrated-focused-20270102.txt",
-    "test_transcript_sha256": "b75ed2b6d967b268b59ec3c763232ffcfe20064719460f3c4abf4bf48554751d",
-    "test_binary_sha256": "8d54d46e6594a5220d6f06d2927b54ffb0cf5aaeacd9c5ae5f9b882960259d16",
-    "test_fixture_sha256": "deac5d4911945e29198dd6cac3e4d5434c5d53122a3e6749b9d22dbc2d26dca8",
-    "test_source_sha256": "25561fcc0cd8323e27dc22993e82c5e9954fcf98826822c228a2a8b396c291fc",
-    "test_commit": "39ca9f08c38ce42bf9b71702a1dfdbc82492dcde",
-    "limitation": "The pilot emits a COFF object and reproducible DLL locally, then loads one fixed-base integer block through the prepared bridge without runtime ORC. It does not attest untrusted mapped bytes, support relocation or arbitrary guest blocks, or replace Eden's ROM-launch HotTier::Prepare path."
+    "test_transcript": "../../benchmarks/aot-batch-integrated-focused-20270102.txt",
+    "test_transcript_sha256": "d014f9f0844ef1ae99cb9f95cc90017e249f30d4b2d2a4a1967fe8869152d63b",
+    "test_binary_sha256": "2bab34ae7974f3a9ba08e8e902ec43517deb365e34a610fb474bdf3fc4aa9e81",
+    "test_fixture_sha256": "93b80557b1a1827e62752f90f67da8ff60446989d714cca0cb85fdec757d01bf",
+    "test_source_sha256": "e8f8611cdbba57b79a34dce98f716fbae4c984b336476d4417a7d31609763faa",
+    "test_commit": "54b254f2d9a003d113af186707a3fc159de6af53",
+    "limitation": "The pilot emits three x64 COFF objects and one DLL locally, then loads three fixed-base integer/control-flow exports through the prepared bridge without runtime ORC. One export uses Amberlith rank-124 words rebased into the fixture; it is not installed from the ROM at its original address. The trusted test loader does not attest untrusted mapped bytes, support general relocation, memory or FP blocks, or replace Eden's ROM-launch HotTier::Prepare path."
   },
   "families": [
     {
