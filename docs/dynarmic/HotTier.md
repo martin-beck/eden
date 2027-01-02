@@ -586,6 +586,21 @@ instances and 34,931 distinct encodings. All passed 12 randomized bridge
 states (12,353,623 assertions); 19 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Six of the remaining first-rejected blocks use 32-bit exclusive reads/writes,
+representing 398,882 nominal guest-work units in the pinned profile. They
+are listed in `../../../benchmarks/p2/top10000-rejection-report.txt` (SHA-256
+`0344dabbfa6692277576f3404bf716f3c3e737c559beed0c3329c02bfe1e4132`). They
+remain rejected: ordinary memory callbacks and optional direct page-table
+reads cannot reproduce Dynarmic's JIT-local reservation, shared monitor,
+expected-value exclusive store, ordering fences and memory-abort behavior.
+Eden's Auto CPU configuration can bypass shared-monitor locking, so an
+independent monitor-backed native path would diverge. Admission needs a
+strict opt-in using the same JIT-local reservation and shared monitor, with
+unsupported CPU modes and other exclusive widths failing closed. Before any
+ROM use, test native-load/JIT-store and JIT-load/native-store across blocks,
+failed reservations, competing cores, CLREX/reset, ordered forms, aborts,
+remapping and invalidation. Static profile weight is not a measured CPU cost.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
