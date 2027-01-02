@@ -98,6 +98,7 @@ void Record(Metric metric, std::chrono::nanoseconds elapsed) noexcept;
 std::uint64_t NewCompositeIndex() noexcept;
 void RecordComposite(std::uint64_t request_index, std::chrono::nanoseconds request_delay,
                      std::chrono::nanoseconds renderer_time) noexcept;
+void RecordVulkanCompositeSnapshot() noexcept;
 std::uint64_t NewJitSession() noexcept;
 void RecordBlockCompilation(std::uint64_t session, std::uint64_t descriptor, std::uint64_t guest_pc,
                             std::chrono::nanoseconds elapsed, std::size_t guest_cycles,

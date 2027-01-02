@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -45,6 +46,12 @@ constexpr std::array names{
 };
 static_assert(names.size() == static_cast<std::size_t>(Metric::Count));
 
+constexpr std::array frame_metrics{
+    Metric::GpuThreadSubmit, Metric::DmaProcessCommands, Metric::MaxwellMacroExecute,
+    Metric::VulkanWorkerExecute, Metric::QueueSubmit, Metric::GpuWait,
+    Metric::ShaderTranslate, Metric::PipelineDriver,
+};
+
 struct Totals {
     std::atomic<std::uint64_t> count{0};
     std::atomic<std::uint64_t> nanoseconds{0};
@@ -64,6 +71,11 @@ struct CompositeSample {
     std::uint64_t request_delay_ns;
     std::uint64_t renderer_ns;
 };
+struct VulkanCompositeSnapshot {
+    std::uint64_t index;
+    std::uint64_t elapsed_ns;
+    std::array<std::uint64_t, frame_metrics.size()> cumulative_ns;
+};
 struct State {
     std::atomic<bool> enabled{false};
     std::atomic<std::uint64_t> next_session{1};
@@ -73,6 +85,10 @@ struct State {
     std::mutex mutex;
     std::vector<CompositeSample> composites;
     std::uint64_t dropped_composites = 0;
+    std::deque<VulkanCompositeSnapshot> vulkan_snapshots;
+    std::uint64_t next_vulkan_snapshot_index = 1;
+    std::uint64_t dropped_vulkan_snapshots = 0;
+    std::chrono::steady_clock::time_point started_at;
     std::map<std::pair<std::uint64_t, std::uint64_t>, std::unique_ptr<Block>> blocks;
     std::map<std::uint64_t, std::unique_ptr<HotTransitionCounters>> transition_sessions;
     std::unordered_set<std::uint64_t> selected_descriptors;
@@ -207,6 +223,7 @@ bool Start(const std::string& output_path, const std::string& candidate_path,
     state.candidate_profile_sha256 = std::move(selection.profile_sha256);
     state.pending_candidate_path = runtime_load_base ? "" : candidate_path;
     state.candidate_status = candidate_path.empty() ? "" : (runtime_load_base ? "resolved" : "pending");
+    state.started_at = std::chrono::steady_clock::now();
     state.started = true;
     state.enabled.store(true, std::memory_order_release);
     return true;
@@ -280,6 +297,30 @@ void RecordComposite(std::uint64_t request_index, std::chrono::nanoseconds reque
     }
     state.composites.push_back({request_index, static_cast<std::uint64_t>(request_delay.count()),
                                 static_cast<std::uint64_t>(renderer_time.count())});
+} catch (...) {
+    // Profiling must not interrupt presentation.
+}
+
+void RecordVulkanCompositeSnapshot() noexcept try {
+    if (!Enabled()) return;
+    auto& state = GetState();
+    std::scoped_lock lock{state.mutex};
+    if (!state.enabled.load(std::memory_order_relaxed)) return;
+    VulkanCompositeSnapshot sample{
+        .index = state.next_vulkan_snapshot_index++,
+        .elapsed_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - state.started_at).count()),
+    };
+    for (std::size_t i = 0; i < frame_metrics.size(); ++i) {
+        sample.cumulative_ns[i] =
+            state.totals[static_cast<std::size_t>(frame_metrics[i])].nanoseconds.load(std::memory_order_relaxed);
+    }
+    constexpr std::size_t max_samples = 4096;
+    if (state.vulkan_snapshots.size() == max_samples) {
+        state.vulkan_snapshots.pop_front();
+        ++state.dropped_vulkan_snapshots;
+    }
+    state.vulkan_snapshots.push_back(sample);
 } catch (...) {
     // Profiling must not interrupt presentation.
 }
@@ -396,6 +437,21 @@ void WriteReport() {
         const auto& sample = state.composites[i];
         out << std::format("{{\"request_index\":{},\"request_delay_ns\":{},\"renderer_ns\":{}}}",
                            sample.request_index, sample.request_delay_ns, sample.renderer_ns);
+    }
+    out << "]},\"vulkan_composite_snapshots\":{\"time_unit\":\"host_wall_ns\","
+           "\"semantics\":\"cumulative_host_scopes_at_composite_return\",\"dropped\":"
+        << state.dropped_vulkan_snapshots << ",\"samples\":[";
+    for (std::size_t i = 0; i < state.vulkan_snapshots.size(); ++i) {
+        if (i != 0) out << ',';
+        const auto& sample = state.vulkan_snapshots[i];
+        out << std::format("{{\"index\":{},\"elapsed_ns\":{},\"cumulative_ns\":{{",
+                           sample.index, sample.elapsed_ns);
+        for (std::size_t j = 0; j < frame_metrics.size(); ++j) {
+            if (j != 0) out << ',';
+            out << std::format("\"{}\":{}", names[static_cast<std::size_t>(frame_metrics[j])],
+                               sample.cumulative_ns[j]);
+        }
+        out << "}}";
     }
     out << "]}";
     if (!state.candidate_status.empty()) {
