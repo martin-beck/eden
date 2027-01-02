@@ -274,6 +274,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-fast-off-liveness-20270102",
+      "domain": "CPU",
+      "kind": "Workstation failed diagnostic",
+      "experiment": "Amberlith filtered hybrid fast-off compatibility trace with schema-2 liveness",
+      "workload": "quick game level=3 frames=120 skip=game; one liveness-instrumented run; 176 of 10,000 candidates prepared; fast dispatch, linking and RSB opt-ins disabled",
+      "candidate": "No valid CPU execution time; 600 s harness timeout before level-3 completion",
+      "baseline": "Earlier uninstrumented fast-off attempt also timed out; instrumentation and host conditions differ",
+      "assessment": "Excluded from compatibility-pass and throughput comparisons. The runner timed out with exit -1, no valid timer, frame verdict or final summary. The archived log has 725 partial passing cases and advanced beyond the earlier attempt's log boundary. All 577 schema-2 liveness samples are well formed, contiguous and progressing through the final interval, but final=false and no completed-run totals exist. Inputs, mode, settings and isolated storage pins remained unchanged. Neither a deadlock, eventual completion nor a fast-dispatch effect is established.",
+      "review": "Reviewed independently; valid failed diagnostic, excluded from performance comparison",
+      "source_sha256": "e2379484923d10e7a5673f40f64bc45085ad2eb6fb2b8ae9f728d7279867baff",
+      "source": {
+        "path": "../../benchmarks/hot-tier-fast-off-liveness-20270102/manifest.json",
+        "label": "hot-tier-fast-off-liveness-20270102/manifest.json (local); see hot-tier-liveness.jsonl"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
