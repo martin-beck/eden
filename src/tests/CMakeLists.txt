@@ -45,6 +45,13 @@ target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
 
 add_test(NAME tests COMMAND tests)
 
+if (DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
+    add_executable(nro_aot_gate_tests core/loader/nro_hot_tier.cpp)
+    target_include_directories(nro_aot_gate_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(nro_aot_gate_tests PRIVATE dynarmic::dynarmic Catch2::Catch2WithMain OpenSSL::Crypto)
+    add_test(NAME nro_aot_gate_tests COMMAND nro_aot_gate_tests)
+endif()
+
 # needed for vma
 if (NOT MSVC)
     target_compile_options(tests PRIVATE

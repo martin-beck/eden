@@ -403,6 +403,18 @@ std::unique_ptr<Dynarmic::A64::Jit> ArmDynarmic64::PreparePinnedAmberlithAot(
     return std::make_unique<Dynarmic::A64::Jit>(config);
 }
 
+std::unique_ptr<Dynarmic::A64::Jit> ArmDynarmic64::PreparePinnedAmberlithBatch7(
+    const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base,
+    const std::filesystem::path& dll, const std::array<u8, 32>& image_digest) const {
+    if (candidates.size() != 7) return {};
+    const auto prepared = Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(
+        candidates, load_base, *m_initial_config, dll, image_digest);
+    if (prepared.rejected != 0 || !prepared.blocks || prepared.blocks->blocks.size() != candidates.size()) return {};
+    auto config = *m_initial_config;
+    config.precompiled_blocks = std::move(prepared.blocks);
+    return std::make_unique<Dynarmic::A64::Jit>(config);
+}
+
 void ArmDynarmic64::InstallPreparedAmberlithAot(std::unique_ptr<Dynarmic::A64::Jit> jit) noexcept {
     m_jit.swap(jit);
 }

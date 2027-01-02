@@ -550,6 +550,20 @@ PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std
         config, dll_path, expected_sha256, true, sparse, PilotWords, PilotMetadata);
 }
 
+std::optional<std::vector<HotBlockCandidate>> PinnedAmberlithBatch7Candidates(
+    std::uint64_t load_base, std::uint32_t text_size) {
+    if (load_base != BatchPilot::base || text_size != 2150400) return std::nullopt;
+    std::vector<HotBlockCandidate> candidates;
+    candidates.reserve(BatchPilot::blocks.size());
+    for (const auto& spec : BatchPilot::blocks) {
+        auto candidate = HotBlockCandidate::FromProfile(spec.pc, spec.pc, load_base, 0, text_size,
+            std::vector<std::uint32_t>(spec.words.begin(), spec.words.begin() + spec.count));
+        if (!candidate) return std::nullopt;
+        candidates.push_back(std::move(*candidate));
+    }
+    return candidates;
+}
+
 PreparedBatch LoadPinnedAmberlithBatch7(const std::vector<HotBlockCandidate>& candidates,
                                         std::uint64_t load_base, const UserConfig& config,
                                         const std::filesystem::path& dll_path,

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
@@ -49,6 +50,8 @@ PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std
 
 // Testable, explicit opt-in only. The caller must hash the original NRO bytes
 // before passing image_sha256; Dynarmic cannot attest an NRO from callbacks.
+std::optional<std::vector<HotBlockCandidate>> PinnedAmberlithBatch7Candidates(
+    std::uint64_t load_base, std::uint32_t text_size);
 PreparedBatch LoadPinnedAmberlithBatch7(const std::vector<HotBlockCandidate>& candidates,
                                         std::uint64_t load_base, const UserConfig& config,
                                         const std::filesystem::path& dll_path,

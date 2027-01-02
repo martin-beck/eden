@@ -117,6 +117,9 @@ public:
     std::unique_ptr<Dynarmic::A64::Jit> PreparePinnedAmberlithAot(
         const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
         const std::filesystem::path& dll, const std::array<u8, 32>& digest) const;
+    std::unique_ptr<Dynarmic::A64::Jit> PreparePinnedAmberlithBatch7(
+        const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base,
+        const std::filesystem::path& dll, const std::array<u8, 32>& image_digest) const;
     void InstallPreparedAmberlithAot(std::unique_ptr<Dynarmic::A64::Jit> jit) noexcept;
 #endif
 

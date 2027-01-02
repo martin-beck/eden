@@ -1342,6 +1342,27 @@ bool KProcess::InstallPinnedAmberlithAot(const Dynarmic::A64::HotBlockCandidate&
     }
     return true;
 }
+
+bool KProcess::InstallPinnedAmberlithBatch7(
+    const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base,
+    const std::filesystem::path& dll, const std::array<u8, 32>& image_digest) {
+    if (!Is64Bit() || Settings::IsNceEnabled() || candidates.size() != 7) return false;
+    std::array<std::unique_ptr<Dynarmic::A64::Jit>, Core::Hardware::NUM_CPU_CORES> staged;
+    try {
+        for (std::size_t i = 0; i < staged.size(); ++i) {
+            auto* arm = static_cast<Core::ArmDynarmic64*>(m_arm_interfaces[i].get());
+            if (!arm) return false;
+            staged[i] = arm->PreparePinnedAmberlithBatch7(candidates, load_base, dll, image_digest);
+            if (!staged[i]) return false;
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    for (std::size_t i = 0; i < staged.size(); ++i) {
+        static_cast<Core::ArmDynarmic64*>(m_arm_interfaces[i].get())->InstallPreparedAmberlithAot(std::move(staged[i]));
+    }
+    return true;
+}
 #endif
 
 void KProcess::InitializeInterfaces(KernelCore& kernel) {

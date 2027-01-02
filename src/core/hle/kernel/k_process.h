@@ -541,6 +541,9 @@ public:
 #ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
     bool InstallPinnedAmberlithAot(const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
                                    const std::filesystem::path& dll, const std::array<u8, 32>& digest);
+    bool InstallPinnedAmberlithBatch7(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates,
+                                      u64 load_base, const std::filesystem::path& dll,
+                                      const std::array<u8, 32>& image_digest);
 #endif
 
     void InitializeInterfaces(KernelCore& kernel);
