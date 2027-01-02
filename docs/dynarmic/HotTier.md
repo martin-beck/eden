@@ -598,6 +598,15 @@ The opt-in trace affects the 956.704-second guest timer, so it is a routing
 and compatibility diagnostic, not a throughput comparison or evidence that
 the latest 9,975-block offline corpus can run in a game. Its preceding
 900-second attempt timed out without a final record and is excluded.
+The 522,344,828 native-to-JIT edges are 98.11% of the 532,408,705 native
+entries in this filtered run. This ratio suggests fragmented tier residency:
+most native entries are followed by JIT work before another native entry.
+It does not attribute the earlier 51.07% elapsed difference to a specific
+cost. A matched opt-in experiment should separate bridge state transfer and
+dispatch overhead from generated-code time, then test whether safely admitting
+adjacent blocks reduces edges and end-to-end elapsed time. Pre-run LLVM
+preparation stays outside the timed interval; Dynarmic runtime JIT work stays
+inside it.
 
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
