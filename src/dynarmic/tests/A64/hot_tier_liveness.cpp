@@ -127,6 +127,25 @@ struct ScopedRsbExperiment {
     }
 };
 
+struct ScopedFastDispatchExperiment {
+    std::optional<std::string> previous;
+
+    explicit ScopedFastDispatchExperiment(const char* value) {
+        if (const char* old = std::getenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT")) previous = old;
+        Set(value);
+    }
+    ~ScopedFastDispatchExperiment() { Set(previous ? previous->c_str() : ""); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT", value);
+#else
+        if (*value) setenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT", value, 1);
+        else unsetenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT");
+#endif
+    }
+};
+
 struct TemporaryJsonl {
     std::filesystem::path path = std::filesystem::temp_directory_path() /
         ("eden-hot-liveness-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
@@ -537,6 +556,10 @@ TEST_CASE("A64 hot-tier liveness measures executed tier edges across dispatch mo
 }
 
 TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[a64][hot-block][liveness]") {
+    const char* fast_dispatch = "";
+    SECTION("default fast dispatch") { fast_dispatch = ""; }
+    SECTION("opt-in fast dispatch") { fast_dispatch = "1"; }
+    ScopedFastDispatchExperiment fast{fast_dispatch};
     ScopedLivenessPath setting;
     ScopedLinkExperiment no_linking{false};
     for (const char* rsb_setting : {"", "invalid", "1"}) {
@@ -555,7 +578,7 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
             0x14000003, // B 0x1054
             0xd503201f, // NOP
             0xd65f03c0, // RET X30, prepared at 0x1050
-            0x14000000, // B .
+            0xd61f0040, // BR X2, indirect self-loop at 0x1054.
         };
         const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
             0x1050, 0x1050, 0x1000, 0x40, 0x20, {env.code_mem[4]});
@@ -583,6 +606,14 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
             REQUIRE(jit.GetRegister(0) == 2);
             REQUIRE(calls == 1);
 
+            jit.SetRegister(2, 0x1054);
+            run(0x1054, 3);
+            REQUIRE(jit.GetPC() == 0x1054);
+            REQUIRE(env.ticks_left == 0);
+            run(0x1054, 3);
+            REQUIRE(jit.GetPC() == 0x1054);
+            REQUIRE(env.ticks_left == 0);
+
             run(0x1040, 1);
             run(0x1050, 1);
             REQUIRE(jit.GetPC() == 0x1044);
@@ -605,7 +636,7 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
             REQUIRE(jit.GetPC() == 0x1050);
             env.code_mem[4] = 0x91000821; // ADD X1, X1, #2; RET now at 0x1054.
             env.code_mem[5] = 0xd65f03c0;
-            jit.InvalidateCacheRange(0x1050, 4);
+            jit.InvalidateCacheRange(0x1050, 8);
             run(0x1050, 2);
             REQUIRE(calls == 3); // Revoked prepared entry is never reused.
             REQUIRE(jit.GetRegister(1) == 2);
@@ -618,10 +649,11 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
         REQUIRE(final->final);
         REQUIRE(final->selected_dispatches == 3);
         REQUIRE(final->precompiled_entries == 3);
-        REQUIRE(final->jit_entries == 9);
+        REQUIRE(final->jit_entries == 15);
         REQUIRE(final->precompiled_to_jit == 0);
         REQUIRE(final->jit_to_precompiled == 0); // Each Run starts a fresh tier history.
-        REQUIRE(final->jit_dispatches == (std::string_view{rsb_setting} == "1" ? 8 : 9));
+        REQUIRE(final->jit_dispatches == (std::string_view{rsb_setting} == "1" ? 8 : 9) +
+                    (std::string_view{fast_dispatch} == "1" ? 3 : 6));
     }
 }
 
