@@ -586,6 +586,15 @@ instances and 34,931 distinct encodings. All passed 12 randomized bridge
 states (12,353,623 assertions); 19 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+The x64 JIT IOC correction was then extended across every legal scale 0-32.
+An independent software-FP comparison covers all scales, four rounding modes,
+FZ/DN combinations, signed threshold boundaries, infinities, NaNs, signed
+zeros and randomized bits (186,912 assertions; transcript
+`../../../benchmarks/hot-tier-fp32-fixed-s32-all-scales-20270102.txt`, SHA-256
+`87480a2f7081004dee9c023af3a4c5ae7c6ceccf506ff932dd45e6f7e2c02f83`).
+It checks result and IOC, not the existing FZ/subnormal IDC behavior. The
+10,000-block census remains at 9,981 prepared after this JIT-only correction.
+
 Six of the remaining first-rejected blocks use 32-bit exclusive reads/writes,
 representing 398,882 nominal guest-work units in the pinned profile. They
 are listed in `../../../benchmarks/p2/top10000-rejection-report.txt` (SHA-256

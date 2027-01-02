@@ -100,7 +100,7 @@ TEST_CASE("A64: x64 signed single-to-word truncation flags agree with software F
     A64::UserConfig config{};
     config.callbacks = &env;
     std::mt19937 random{0xfc72032};
-    for (const std::uint32_t scale : {0U, 1U, 3U, 16U, 32U}) {
+    for (std::uint32_t scale = 0; scale <= 32; ++scale) {
         const std::uint32_t threshold = 0x4f000000U - (scale << 23); // 2^(31 - scale).
         const std::array<std::pair<std::uint32_t, bool>, 21> patterns{{
             {0, false}, {0x80000000U, false}, {1, false}, {0x80000001U, false},
