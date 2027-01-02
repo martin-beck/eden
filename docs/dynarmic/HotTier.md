@@ -574,6 +574,18 @@ instances and 34,928 distinct encodings. All passed 12 randomized bridge
 states (12,353,465 assertions); 20 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+The 64-bit vector paired-add Q form admits one more pinned block. The focused
+test checks `(lhs0 + lhs1, rhs0 + rhs1)` with modulo-64-bit wraparound,
+aliases, an independent two-sum oracle, full-state Dynarmic differential and
+reserved/other-width rejection (94,948 assertions; transcript
+`../../../benchmarks/hot-tier-vector-paired-add64-20270102.txt`, SHA-256
+`10cd6b42095f9f8f73defb15a20f63da6d3312c47c2b59b0e023581a939ac667`).
+The combined census prepares 9,981 / 10,000 blocks, covering 56,878,923,960
+historical entries, 418,215,193,693 nominal guest-work units, 73,329 static
+instances and 34,931 distinct encodings. All passed 12 randomized bridge
+states (12,353,623 assertions); 19 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
@@ -617,7 +629,7 @@ The counters are nondecreasing event totals; `sample_consistency: relaxed`
 does not make the different fields one atomic cross-counter snapshot.
 The opt-in trace affects the 956.704-second guest timer, so it is a routing
 and compatibility diagnostic, not a throughput comparison or evidence that
-the latest 9,975-block offline corpus can run in a game. Its preceding
+the full offline prepared corpus can run in a game. Its preceding
 900-second attempt timed out without a final record and is excluded.
 The 522,344,828 native-to-JIT edges are 98.11% of the 532,408,705 native
 entries in this filtered run. This ratio suggests fragmented tier residency:
