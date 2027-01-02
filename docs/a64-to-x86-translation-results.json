@@ -139,6 +139,32 @@
     "performance_comparison": false,
     "evidence": "The opt-in pinned DLL installed and the linked/default-fast-dispatch ROM route completed the same 989-case signature as its Dynarmic-only control, including 120 frames and five judged passes. No native block entry or tier transition was traced. The single session timer includes guest execution and runtime JIT work, but not earlier NRO loading or DLL installation; it is descriptive, not a performance comparison."
   },
+  "pinned_aot_nro_linked_trace": {
+    "status": "complete_instrumented",
+    "source": "../../benchmarks/aot-r124-nro-a5-link-live-20270102/manifest.json",
+    "manifest_sha256": "187373bce1df290ad9932e617a20409f67f4d47686d559db718fbe49ac4b4aac",
+    "log_source": "../../benchmarks/aot-r124-nro-a5-link-live-20270102/run-01.log",
+    "log_sha256": "7e39c464c49b8915bccfeafb80b1eca7f0842570d2054ebf537cd1c6e40e89e3",
+    "liveness_source": "../../benchmarks/aot-r124-nro-a5-link-live-20270102/liveness.jsonl",
+    "liveness_sha256": "4b6dff5a16a0b4a75f7cd015ec151bae3c47bac90357e257792f342736dec65c",
+    "liveness_schema": 2,
+    "liveness_records": 811,
+    "pinned_rank": 124,
+    "installed_blocks": 1,
+    "passed": 969,
+    "failed": 0,
+    "skipped": 20,
+    "crashed": 0,
+    "frames_passed": 120,
+    "judged_frames_passed": 5,
+    "precompiled_entries": "449031963",
+    "jit_entries": "65987286279",
+    "precompiled_to_jit": "449031963",
+    "jit_to_precompiled": "449031963",
+    "bridge_entries": "449031963",
+    "performance_comparison": false,
+    "evidence": "One opt-in, instrumented rank-124 AOT ROM run completed the b1/a4 989-case and 120-frame verdict. The final schema-2 snapshot records actual precompiled block entries, matching bridge entries/exits and tier transitions. Counts apply to this one pinned block and run; tracing affects runtime, so the session timer is not a performance comparison."
+  },
   "families": [
     {
       "name": "Integer",

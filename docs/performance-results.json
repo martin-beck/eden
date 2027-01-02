@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-nro-a5-link-live-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed instrumented ROM route diagnostic",
+      "experiment": "Amberlith pinned rank-124 AOT with linked/default-fast-dispatch route trace (a5)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; schema-2 per-block route tracing",
+      "candidate": "449,031,963 precompiled entries; 65,987,286,279 JIT entries; 449,031,963 transitions each direction; 969 passed, 20 skipped",
+      "baseline": "Same executable/NRO and 989-case signature as b1/a4; this instrumented run has no comparable throughput baseline",
+      "assessment": "Compatibility-complete with actual pinned native execution: exit 0, 120 frames and five judged passes. All 811 trace records parse, final snapshot validates and bridge entries/exits equal native entries. Lookup dispatches are distinct from executed entries; intermediate counters are relaxed samples. The 838.364 s instrumented guest-session timer is excluded from performance comparisons with uninstrumented a4/b1. One pinned block only, not general AOT coverage or a speedup.",
+      "review": "Reviewed independently; executed route, no performance claim",
+      "source_sha256": "187373bce1df290ad9932e617a20409f67f4d47686d559db718fbe49ac4b4aac",
+      "source": {"path": "../../benchmarks/aot-r124-nro-a5-link-live-20270102/manifest.json", "label": "aot-r124-nro-a5-link-live-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-nro-a4-link-20270102",
       "domain": "CPU",
       "kind": "Reviewed workstation compatibility diagnostic",

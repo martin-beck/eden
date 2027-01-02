@@ -96,6 +96,7 @@ const aot = data.offline_artifact_pilot;
 const pinnedNro = data.pinned_aot_nro_run;
 const partialAot = data.pinned_aot_nro_partial_interval;
 const linkedAot = data.pinned_aot_nro_linked_run;
+const tracedAot = data.pinned_aot_nro_linked_trace;
 if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     validation.profile_sha256 !== data.profile_sha256 ||
     validation.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
@@ -330,6 +331,86 @@ if (linkedManifest.id !== 'aot-r124-nro-a4-link-20270102' ||
     !linkedLogBytes.toString('utf8').includes('Pinned Amberlith NRO AOT installed')) {
     throw new Error('Linked pinned AOT NRO archive does not support completed compatibility');
 }
+if (!tracedAot || tracedAot.status !== 'complete_instrumented' ||
+    tracedAot.source !== '../../benchmarks/aot-r124-nro-a5-link-live-20270102/manifest.json' ||
+    tracedAot.log_source !== '../../benchmarks/aot-r124-nro-a5-link-live-20270102/run-01.log' ||
+    tracedAot.liveness_source !== '../../benchmarks/aot-r124-nro-a5-link-live-20270102/liveness.jsonl' ||
+    !/^[0-9a-f]{64}$/.test(tracedAot.manifest_sha256) ||
+    !/^[0-9a-f]{64}$/.test(tracedAot.log_sha256) ||
+    !/^[0-9a-f]{64}$/.test(tracedAot.liveness_sha256) ||
+    tracedAot.liveness_schema !== 2 || tracedAot.liveness_records !== 811 ||
+    tracedAot.pinned_rank !== pinnedAot.amberlith_rank || tracedAot.installed_blocks !== 1 ||
+    tracedAot.passed !== 969 || tracedAot.failed !== 0 || tracedAot.skipped !== 20 ||
+    tracedAot.crashed !== 0 || tracedAot.frames_passed !== 120 ||
+    tracedAot.judged_frames_passed !== 5 ||
+    !['precompiled_entries', 'jit_entries', 'precompiled_to_jit', 'jit_to_precompiled', 'bridge_entries']
+        .every(key => /^[1-9][0-9]*$/.test(tracedAot[key])) ||
+    tracedAot.precompiled_entries !== tracedAot.bridge_entries ||
+    tracedAot.precompiled_to_jit !== tracedAot.precompiled_entries ||
+    tracedAot.jit_to_precompiled !== tracedAot.precompiled_entries ||
+    tracedAot.performance_comparison !== false || !tracedAot.evidence) {
+    throw new Error('Invalid traced pinned AOT NRO status');
+}
+const tracedManifestBytes = await readFile(path.resolve(root, 'docs', tracedAot.source));
+const tracedLogBytes = await readFile(path.resolve(root, 'docs', tracedAot.log_source));
+const tracedLivenessBytes = await readFile(path.resolve(root, 'docs', tracedAot.liveness_source));
+if (createHash('sha256').update(tracedManifestBytes).digest('hex') !== tracedAot.manifest_sha256 ||
+    createHash('sha256').update(tracedLogBytes).digest('hex') !== tracedAot.log_sha256 ||
+    createHash('sha256').update(tracedLivenessBytes).digest('hex') !== tracedAot.liveness_sha256) {
+    throw new Error('Traced pinned AOT NRO archive hash differs');
+}
+const tracedManifest = JSON.parse(tracedManifestBytes.toString('utf8'));
+const tracedEvidence = tracedManifest.evidence;
+const tracedRecords = tracedLivenessBytes.toString('utf8').trimEnd().split(/\r?\n/).map(line => JSON.parse(line));
+const counters = ['selected_dispatches', 'jit_dispatches', 'precompiled_entries', 'jit_entries',
+    'precompiled_to_jit', 'jit_to_precompiled', 'bridge_entries'];
+const lastTrace = tracedRecords.at(-1);
+if (tracedRecords.length !== tracedAot.liveness_records ||
+    !tracedRecords.every((record, index) => record.schema === tracedAot.liveness_schema &&
+        record.seq === index && record.final === (index === tracedRecords.length - 1) &&
+        record.session_start_unix_ms === tracedRecords[0].session_start_unix_ms &&
+        record.native_scope === 'executed_block_entry' && record.dispatch_scope === 'lookup' &&
+        record.sample_consistency === 'relaxed' &&
+        counters.every(key => Number.isSafeInteger(record[key]) && record[key] >= 0 &&
+            (index === 0 || record[key] >= tracedRecords[index - 1][key]))) ||
+    !counters.slice(2).every(key => String(lastTrace[key]) === tracedAot[key]) ||
+    lastTrace.bridge_exits !== lastTrace.bridge_entries || lastTrace.bridge_in_flight !== 0 ||
+    lastTrace.last_bridge_pc !== '0x00000000801f93c0') {
+    throw new Error('Traced pinned AOT NRO JSONL does not support final native entries');
+}
+if (tracedManifest.id !== 'aot-r124-nro-a5-link-live-20270102' ||
+    tracedManifest.status !== 'complete' || tracedManifest.exit_code !== 0 ||
+    tracedManifest.timed_out !== false || tracedManifest.evidence_valid !== true ||
+    tracedManifest.liveness_valid !== true || tracedManifest.aot_execution_observed !== true ||
+    tracedManifest.compatibility_only !== true || tracedManifest.performance_admitted !== false ||
+    tracedManifest.instrumented !== true ||
+    tracedManifest.linked_plus_fast_dispatch_experiment !== true ||
+    tracedManifest.rsb_experiment !== false || tracedManifest.aot_requested !== true ||
+    tracedManifest.hot_tier_manifest_unset !== true || tracedManifest.cpu_timer_requested !== true ||
+    tracedManifest.log_sha256.toLowerCase() !== tracedAot.log_sha256 ||
+    tracedManifest.liveness_sha256.toLowerCase() !== tracedAot.liveness_sha256 ||
+    tracedManifest.runner_sha256 !== '3C530C4F7EF1672A3F3CBD3BCC5C2B2C5D24B9E0235B4EBDAE6B02AABF6A8442' ||
+    tracedManifest.executable_sha256 !== linkedManifest.executable_sha256 ||
+    tracedManifest.nro_sha256 !== linkedManifest.nro_sha256 ||
+    tracedManifest.aot_dll_sha256 !== linkedManifest.aot_dll_sha256 ||
+    tracedManifest.mode !== linkedManifest.mode ||
+    JSON.stringify(tracedManifest.settings) !== JSON.stringify(linkedManifest.settings) ||
+    tracedManifest.custom_ini_sha256 !== linkedManifest.custom_ini_sha256 ||
+    !tracedEvidence || tracedEvidence.valid !== true || tracedEvidence.case_count !== 989 ||
+    tracedEvidence.aot_installed_markers !== tracedAot.installed_blocks ||
+    tracedEvidence.aot_rejected_markers !== 0 || tracedEvidence.hot_tier_prepared_markers !== 0 ||
+    !tracedEvidence.summary ||
+    ['passed', 'failed', 'skipped', 'crashed'].some(key => tracedEvidence.summary[key] !== tracedAot[key]) ||
+    tracedEvidence.frame_case?.result !== 'pass' ||
+    !Array.isArray(tracedEvidence.judged) ||
+    tracedEvidence.judged.length !== tracedAot.judged_frames_passed ||
+    !tracedEvidence.judged.every(c => c.result === 'pass') ||
+    JSON.stringify(tracedEvidence.case_signature) !== JSON.stringify(referenceManifest.evidence.case_signature) ||
+    !tracedManifest.liveness || counters.slice(2).some(key =>
+        String(tracedManifest.liveness[key]) !== tracedAot[key]) ||
+    !tracedLogBytes.toString('utf8').includes('Pinned Amberlith NRO AOT installed')) {
+    throw new Error('Traced pinned AOT NRO manifest does not support completed execution');
+}
 if (!filtered || filtered.status !== 'complete' ||
     filtered.source !== '../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json' ||
     !/^[0-9a-f]{64}$/.test(filtered.manifest_sha256) ||
@@ -454,7 +535,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 .notice{border-left:3px solid #b65b38;padding:8px 14px;background:#fff}.meta{font-size:13px;overflow-wrap:anywhere}a{color:#006e65}a:hover{color:#a84929}
 @media(max-width:600px){main{padding:18px 16px}header{padding:20px 16px}table{font-size:13px}th,td{padding:8px 6px}}
 </style></head><body>
-<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. Historical filtered hybrid ROM and CPU-mode runs completed. One pinned AOT NRO run completed under a linked/default-fast-dispatch opt-in, but native block execution was not traced. Full-corpus compatibility and isolated LLVM execution performance remain unvalidated.</p></header>
+<header><h1>A64 to x86 translation status</h1><p>${escape(data.scope)}. An opt-in pinned AOT NRO run completed with native and JIT block entries traced for one precompiled block. Full-corpus compatibility and isolated LLVM execution performance remain unvalidated.</p></header>
 <main><section><h2>Verified corpus coverage</h2><dl>
 <div><dt>Probe-prepared and differential-tested blocks</dt><dd>${integer(validation.tested_blocks)} / ${integer(data.profiled_blocks)}<small>${pct(validation.tested_blocks, data.profiled_blocks)} of distinct profiled blocks; not production-bridge coverage</small></dd></div>
 <div><dt>Instruction instances in those blocks</dt><dd>${integer(data.selected_instruction_instances)}<small>Static instances; ${validation.randomized_states_per_block} randomized states per selected block</small></dd></div>
@@ -504,19 +585,26 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Observed precompiled entries</dt><dd>${integer(partialAot.interval_precompiled_entries)}<small>No pinned AOT execution observed in this partial interval; installed does not mean executed</small></dd></div>
 <div><dt>Observed tier transitions</dt><dd>${integer(partialAot.interval_precompiled_to_jit)}<small>Precompiled to JIT; ${integer(partialAot.interval_jit_to_precompiled)} JIT to precompiled in this partial interval only</small></dd></div>
 <div><dt>Partial compatibility cases</dt><dd>${integer(partialAot.partial_passing_cases)} passed<small>Separate instrumented run timed out at ${integer(partialAot.timeout_seconds)} seconds; no game verdict</small></dd></div>
-</dl><p class="meta">${escape(partialAot.evidence)} <a href="${escape(partialAot.source)}">Archived manifest</a> SHA-256 <code>${escape(partialAot.manifest_sha256)}</code>; <a href="${escape(partialAot.liveness_source)}">partial JSONL</a> SHA-256 <code>${escape(partialAot.liveness_sha256)}</code>; <a href="${escape(partialAot.log_source)}">archived log</a> SHA-256 <code>${escape(partialAot.log_sha256)}</code>. The last record is not final and the archive marks liveness validation false. Full-game AOT/JIT entries and transitions remain unmeasured; these relaxed-snapshot counts are not a performance comparison.</p></section>
+</dl><p class="meta">${escape(partialAot.evidence)} <a href="${escape(partialAot.source)}">Archived manifest</a> SHA-256 <code>${escape(partialAot.manifest_sha256)}</code>; <a href="${escape(partialAot.liveness_source)}">partial JSONL</a> SHA-256 <code>${escape(partialAot.liveness_sha256)}</code>; <a href="${escape(partialAot.log_source)}">archived log</a> SHA-256 <code>${escape(partialAot.log_sha256)}</code>. The last record is not final and the archive marks liveness validation false. This a3 run has no full-game counts and is not a performance comparison.</p></section>
 <section><h2>Pinned AOT linked ROM completion</h2><dl>
 <div><dt>Installed pinned blocks</dt><dd>${integer(linkedAot.installed_blocks)}<small>Original-address rank ${integer(linkedAot.pinned_rank)}; loader marker, not an executed-entry count</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(linkedAot.passed)} passed<small>${integer(linkedAot.failed)} failed, ${integer(linkedAot.skipped)} skipped, ${integer(linkedAot.crashed)} crashed; ${integer(linkedAot.frames_passed)} frames and ${integer(linkedAot.judged_frames_passed)} judged passes</small></dd></div>
 <div><dt>AOT/JIT entries and transitions</dt><dd>Not measured<small>Linked/default-fast-dispatch opt-in completed; no final route trace</small></dd></div>
 <div><dt>Guest-session timer</dt><dd>${(Number(linkedAot.guest_session_ns) / 1e9).toFixed(3)} s<small>Includes guest execution and runtime JIT work, not earlier AOT installation; descriptive only</small></dd></div>
 </dl><p class="meta">${escape(linkedAot.evidence)} <a href="${escape(linkedAot.source)}">Archived manifest</a> SHA-256 <code>${escape(linkedAot.manifest_sha256)}</code>; <a href="${escape(linkedAot.log_source)}">archived log</a> SHA-256 <code>${escape(linkedAot.log_sha256)}</code>. This completed compatibility diagnostic does not establish that the pinned block executed or improved speed.</p></section>
+<section><h2>Pinned AOT executed ROM trace</h2><dl>
+<div><dt>Precompiled block entries</dt><dd>${integer(tracedAot.precompiled_entries)}<small>Rank ${integer(tracedAot.pinned_rank)} only; final executed-entry counter, not a lookup</small></dd></div>
+<div><dt>Dynarmic JIT block entries</dt><dd>${integer(tracedAot.jit_entries)}<small>Same completed instrumented Amberlith session</small></dd></div>
+<div><dt>Precompiled to JIT transitions</dt><dd>${integer(tracedAot.precompiled_to_jit)}<small>${integer(tracedAot.jit_to_precompiled)} in the other direction; within Jit::Run segments</small></dd></div>
+<div><dt>Bridge entries</dt><dd>${integer(tracedAot.bridge_entries)}<small>Final entries and exits match native entries; zero in flight</small></dd></div>
+<div><dt>Amberlith verdict</dt><dd>${integer(tracedAot.passed)} passed<small>${integer(tracedAot.failed)} failed, ${integer(tracedAot.skipped)} skipped, ${integer(tracedAot.crashed)} crashed; ${integer(tracedAot.frames_passed)} frames and ${integer(tracedAot.judged_frames_passed)} judged passes</small></dd></div>
+</dl><p class="meta">${escape(tracedAot.evidence)} <a href="${escape(tracedAot.source)}">Archived manifest</a> SHA-256 <code>${escape(tracedAot.manifest_sha256)}</code>; <a href="${escape(tracedAot.liveness_source)}">schema-${integer(tracedAot.liveness_schema)} trace</a> SHA-256 <code>${escape(tracedAot.liveness_sha256)}</code>, ${integer(tracedAot.liveness_records)} records and a final snapshot; <a href="${escape(tracedAot.log_source)}">archived log</a> SHA-256 <code>${escape(tracedAot.log_sha256)}</code>. Intermediate counters use relaxed sampling. This is native execution evidence, not an instrumented-versus-uninstrumented speed comparison.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
 <section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate Amberlith Dynarmic-only run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected descriptor boundaries; these are <strong>not</strong> LLVM-to-JIT edges. The later filtered schema-${integer(edges.liveness_schema)} ROM trace measured ${integer(edges.precompiled_to_jit)} actual precompiled-to-JIT entries in one completed instrumented session. Neither diagnostic is a speed comparison or a full-corpus ROM validation.</p>
 <p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. The opt-in production bridge prepares callback-backed memory blocks and returns after each native block to observe halt requests. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p>
-<p><strong>Historical offline artifact pilot:</strong> ${escape(aot.limitation)} A separate trusted fixture compiles Amberlith rank ${integer(pinnedAot.amberlith_rank)} at its original guest PC ${escape(pinnedAot.guest_pc)} and load base ${escape(pinnedAot.load_base)}; its DLL SHA-256 is <code>${escape(pinnedAot.dll_sha256)}</code>. The <a href="${escape(pinnedAot.source)}">current original-address differential test source</a> is verified against its current SHA-256 <code>${escape(pinnedAot.current_source_sha256)}</code>, but the older test transcript does not validate this later source revision. The separately verified historical opt-in transcript reported ${integer(aot.focused_assertions)} assertions in ${integer(aot.focused_test_cases)} cases. <a href="${escape(aot.evidence)}">Batch pilot test</a>; <a href="${escape(aot.test_transcript)}">archived integrated test output</a> SHA-256 <code>${escape(aot.test_transcript_sha256)}</code>, test binary <code>${escape(aot.test_binary_sha256)}</code>, batch fixture DLL <code>${escape(aot.test_fixture_sha256)}</code>. The legacy manifest route uses runtime LLVM ORC preparation at NRO load. The newer explicit pinned AOT-only opt-in loads the locally built DLL without runtime ORC; neither incomplete ROM attempt above establishes general compatibility or a general offline artifact workflow.</p></section>
+<p><strong>Historical offline artifact pilot:</strong> ${escape(aot.limitation)} A separate trusted fixture compiles Amberlith rank ${integer(pinnedAot.amberlith_rank)} at its original guest PC ${escape(pinnedAot.guest_pc)} and load base ${escape(pinnedAot.load_base)}; its DLL SHA-256 is <code>${escape(pinnedAot.dll_sha256)}</code>. The <a href="${escape(pinnedAot.source)}">current original-address differential test source</a> is verified against its current SHA-256 <code>${escape(pinnedAot.current_source_sha256)}</code>, but the older test transcript does not validate this later source revision. The separately verified historical opt-in transcript reported ${integer(aot.focused_assertions)} assertions in ${integer(aot.focused_test_cases)} cases. <a href="${escape(aot.evidence)}">Batch pilot test</a>; <a href="${escape(aot.test_transcript)}">archived integrated test output</a> SHA-256 <code>${escape(aot.test_transcript_sha256)}</code>, test binary <code>${escape(aot.test_binary_sha256)}</code>, batch fixture DLL <code>${escape(aot.test_fixture_sha256)}</code>. The legacy manifest route uses runtime LLVM ORC preparation at NRO load. The newer explicit pinned AOT-only opt-in loads the locally built DLL without runtime ORC; the completed rank-124 trace validates only one selected block and not a general offline artifact workflow.</p></section>
 <section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
 <p>Reviewed boundary diagnostic: <a href="${escape(boundary.source)}">local profile JSON</a>, SHA-256 <code>${escape(boundary.profile_sha256)}</code>, runtime load base <code>${escape(boundary.runtime_load_base)}</code>. ${integer(boundary.observed_selected_descriptors)} / ${integer(boundary.selected_descriptors)} selected descriptors observed; Amberlith ${boundary.amberlith_passed} passed, ${boundary.amberlith_failed} failed, ${boundary.amberlith_skipped} skipped.</p>
 <p>Guarded preparation: ${escape(runtime.status)}. ${escape(runtime.configuration)}. Counts came from the pinned test's <code>EDEN_AMBERLITH_RUNTIME_ACCEPTANCE=1</code> option, not from a game run.</p>
