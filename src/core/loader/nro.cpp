@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -24,6 +25,7 @@
 #include "common/common_funcs.h"
 #include "common/logging.h"
 #include "common/performance_profile.h"
+#include "core/amberlith_cpu_identity.h"
 #include "core/core.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/romfs_factory.h"
@@ -38,6 +40,9 @@
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
 #include "dynarmic/interface/A64/hot_block_manifest.h"
+#endif
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+#include <openssl/evp.h>
 #endif
 
 #ifdef HAS_NCE
@@ -239,6 +244,41 @@ static std::optional<std::vector<Dynarmic::A64::HotBlockCandidate>> ReadHotTierM
 }
 #endif
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+enum class NroHotTierMode { None, AotOnly, Manifest };
+
+static constexpr NroHotTierMode SelectNroHotTierMode(const char* aot_opt_in,
+                                                     const char* manifest_path) {
+    if (aot_opt_in) {
+        return aot_opt_in[0] == '1' && aot_opt_in[1] == '\0' ? NroHotTierMode::AotOnly
+                                                               : NroHotTierMode::None;
+    }
+    return manifest_path && *manifest_path ? NroHotTierMode::Manifest : NroHotTierMode::None;
+}
+
+static_assert(SelectNroHotTierMode("1", "manifest") == NroHotTierMode::AotOnly);
+static_assert(SelectNroHotTierMode("0", "manifest") == NroHotTierMode::None);
+static_assert(SelectNroHotTierMode("1 ", "manifest") == NroHotTierMode::None);
+static_assert(SelectNroHotTierMode("", "manifest") == NroHotTierMode::None);
+static_assert(SelectNroHotTierMode(nullptr, "manifest") == NroHotTierMode::Manifest);
+static_assert(SelectNroHotTierMode(nullptr, "") == NroHotTierMode::None);
+#endif
+
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+static bool IsPinnedAmberlithImage(const std::vector<u8>& image) {
+    std::array<u8, 32> digest{};
+    unsigned int length{};
+    return EVP_Digest(image.data(), image.size(), digest.data(), &length, EVP_sha256(), nullptr) == 1 &&
+           length == digest.size() && digest == Core::PinnedAmberlithNroSha256;
+}
+
+static constexpr std::array<u8, 32> PinnedAmberlithRank124DllSha256{
+    0x7b, 0x15, 0x45, 0x81, 0x74, 0x60, 0x58, 0x97, 0xf1, 0x2d, 0x81,
+    0x37, 0xb7, 0xe9, 0xfa, 0x26, 0x72, 0xf1, 0x55, 0xf5, 0xd0, 0x88,
+    0x02, 0x6c, 0x88, 0x56, 0x1d, 0x60, 0x59, 0x13, 0xf6, 0x87,
+};
+#endif
+
 static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
                         const std::vector<u8>& data) {
     if (data.size() < sizeof(NroHeader)) {
@@ -385,7 +425,47 @@ static bool LoadNroImpl(Core::System& system, Kernel::KProcess& process,
     codeset.memory = std::move(program_image);
     process.LoadModule(system.Kernel(), std::move(codeset), process.GetEntryPoint());
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
-    if (const char* manifest_path = std::getenv("EDEN_A64_HOT_TIER_MANIFEST"); manifest_path && *manifest_path) {
+    const char* aot_opt_in = std::getenv("EDEN_A64_AOT_NRO_ONLY");
+    const char* manifest_path = std::getenv("EDEN_A64_HOT_TIER_MANIFEST");
+    const auto hot_tier_mode = SelectNroHotTierMode(aot_opt_in, manifest_path);
+    if (aot_opt_in) {
+        if (hot_tier_mode != NroHotTierMode::AotOnly) {
+            LOG_WARNING(Loader, "Pinned Amberlith NRO AOT rejected: opt-in must be exactly 1");
+        } else {
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+            constexpr u64 pinned_base = 0x80171000;
+            constexpr u64 pinned_pc = 0x801f93c0;
+            constexpr u32 pinned_text_size = 2150400;
+            const char* dll_path = std::getenv("EDEN_A64_AOT_NRO_DLL");
+            if (GetInteger(process.GetEntryPoint()) != pinned_base ||
+                nro_header.segments[0].offset != 0 || nro_header.segments[0].size != pinned_text_size ||
+                !IsPinnedAmberlithImage(data) || !dll_path || !*dll_path) {
+                LOG_WARNING(Loader, "Pinned Amberlith NRO AOT rejected: image, base or DLL path mismatch");
+            } else {
+                const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+                    pinned_pc, pinned_pc, pinned_base, 0, pinned_text_size,
+                    {0x7100103f, 0x54000508});
+                if (!candidate) {
+                    LOG_WARNING(Loader, "Pinned Amberlith NRO AOT candidate is invalid");
+                } else {
+                    std::optional<std::filesystem::path> artifact_path;
+                    try {
+                        artifact_path = std::filesystem::u8path(dll_path);
+                    } catch (const std::exception&) {
+                        LOG_WARNING(Loader, "Pinned Amberlith NRO AOT rejected: invalid DLL path");
+                    }
+                    if (artifact_path) {
+                        const bool installed = process.InstallPinnedAmberlithAot(*candidate, pinned_base,
+                            *artifact_path, PinnedAmberlithRank124DllSha256);
+                        LOG_INFO(Loader, "Pinned Amberlith NRO AOT {}", installed ? "installed" : "rejected");
+                    }
+                }
+            }
+#else
+            LOG_WARNING(Loader, "Pinned Amberlith NRO AOT requested but not built");
+#endif
+        }
+    } else if (hot_tier_mode == NroHotTierMode::Manifest) {
         const auto candidates = ReadHotTierManifest(manifest_path, data, nro_header);
         if (!candidates) {
             LOG_WARNING(Loader, "Invalid A64 hot-tier manifest for this NRO: {}", manifest_path);

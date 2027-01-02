@@ -374,7 +374,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     m_initial_config = config;
 #endif
-    m_jit.emplace(config);
+    m_jit = std::make_unique<Dynarmic::A64::Jit>(config);
 }
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
@@ -385,9 +385,26 @@ std::size_t ArmDynarmic64::InstallHotTier(const std::vector<Dynarmic::A64::HotBl
     const auto count = prepared.blocks->blocks.size();
     if (count == 0) return 0;
     config.precompiled_blocks = std::move(prepared.blocks);
-    m_jit.reset();
-    m_jit.emplace(config);
+    auto jit = std::make_unique<Dynarmic::A64::Jit>(config);
+    m_jit.swap(jit);
     return count;
+}
+#endif
+
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+std::unique_ptr<Dynarmic::A64::Jit> ArmDynarmic64::PreparePinnedAmberlithAot(
+    const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
+    const std::filesystem::path& dll, const std::array<u8, 32>& digest) const {
+    const auto prepared = Dynarmic::A64::HotTier::LoadPinnedAmberlithRank124(
+        candidate, load_base, *m_initial_config, dll, digest);
+    if (prepared.rejected != 0 || !prepared.blocks || prepared.blocks->blocks.size() != 1) return {};
+    auto config = *m_initial_config;
+    config.precompiled_blocks = std::move(prepared.blocks);
+    return std::make_unique<Dynarmic::A64::Jit>(config);
+}
+
+void ArmDynarmic64::InstallPreparedAmberlithAot(std::unique_ptr<Dynarmic::A64::Jit> jit) noexcept {
+    m_jit.swap(jit);
 }
 #endif
 

@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <array>
+#include <filesystem>
 #include <map>
 #include <vector>
 
@@ -535,6 +537,10 @@ public:
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     std::size_t InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base);
+#endif
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+    bool InstallPinnedAmberlithAot(const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
+                                   const std::filesystem::path& dll, const std::array<u8, 32>& digest);
 #endif
 
     void InitializeInterfaces(KernelCore& kernel);

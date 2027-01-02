@@ -7,6 +7,8 @@
 #pragma once
 
 #include <atomic>
+#include <array>
+#include <filesystem>
 #include <memory>
 
 #include <dynarmic/interface/A64/a64.h>
@@ -111,6 +113,12 @@ public:
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     std::size_t InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCandidate>& candidates, u64 load_base);
 #endif
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+    std::unique_ptr<Dynarmic::A64::Jit> PreparePinnedAmberlithAot(
+        const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
+        const std::filesystem::path& dll, const std::array<u8, 32>& digest) const;
+    void InstallPreparedAmberlithAot(std::unique_ptr<Dynarmic::A64::Jit> jit) noexcept;
+#endif
 
 protected:
     const Kernel::DebugWatchpoint* HaltedWatchpoint() const override;
@@ -128,7 +136,7 @@ private:
     std::size_t m_core_index{};
     StallGate* m_gate{};
 
-    std::optional<Dynarmic::A64::Jit> m_jit{};
+    std::unique_ptr<Dynarmic::A64::Jit> m_jit{};
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     std::optional<Dynarmic::A64::UserConfig> m_initial_config{};
 #endif

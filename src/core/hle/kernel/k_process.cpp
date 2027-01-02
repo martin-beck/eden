@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <exception>
 #include <random>
 #include "common/scope_exit.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
@@ -1318,6 +1319,28 @@ std::size_t KProcess::InstallHotTier(const std::vector<Dynarmic::A64::HotBlockCa
         minimum = std::min(minimum, static_cast<Core::ArmDynarmic64*>(arm.get())->InstallHotTier(candidates, load_base));
     }
     return minimum;
+}
+#endif
+
+#ifdef DYNARMIC_LLVM_AOT_NRO_EXPERIMENT
+bool KProcess::InstallPinnedAmberlithAot(const Dynarmic::A64::HotBlockCandidate& candidate, u64 load_base,
+                                         const std::filesystem::path& dll, const std::array<u8, 32>& digest) {
+    if (!Is64Bit() || Settings::IsNceEnabled()) return false;
+    std::array<std::unique_ptr<Dynarmic::A64::Jit>, Core::Hardware::NUM_CPU_CORES> staged;
+    try {
+        for (std::size_t i = 0; i < staged.size(); ++i) {
+            auto* arm = static_cast<Core::ArmDynarmic64*>(m_arm_interfaces[i].get());
+            if (!arm) return false;
+            staged[i] = arm->PreparePinnedAmberlithAot(candidate, load_base, dll, digest);
+            if (!staged[i]) return false;
+        }
+    } catch (const std::exception&) {
+        return false;
+    }
+    for (std::size_t i = 0; i < staged.size(); ++i) {
+        static_cast<Core::ArmDynarmic64*>(m_arm_interfaces[i].get())->InstallPreparedAmberlithAot(std::move(staged[i]));
+    }
+    return true;
 }
 #endif
 
