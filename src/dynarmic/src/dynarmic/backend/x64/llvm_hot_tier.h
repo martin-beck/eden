@@ -579,6 +579,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorInterleaveLower64:
     case IR::Opcode::VectorPopulationCount:
     case IR::Opcode::VectorMultiply32:
+    case IR::Opcode::VectorReduceAdd32:
     case IR::Opcode::VectorSub8:
     case IR::Opcode::VectorMultiplySignedWiden16:
     case IR::Opcode::VectorPolynomialMultiplyLong64:
@@ -1307,6 +1308,18 @@ public:
                     auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "subtract_byte_rhs");
                     value = LLVMBuildBitCast(builder, LLVMBuildSub(builder, lhs, rhs, "subtract_byte_lanes"),
                                              i128, "subtract_byte_vector");
+                    break;
+                }
+                case IR::Opcode::VectorReduceAdd32: {
+                    auto* lanes = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128),
+                        LLVMVectorType(i32, 4), "reduce_word_lanes");
+                    auto* sum = LLVMConstInt(i32, 0, 0);
+                    for (unsigned index = 0; index < 4; ++index) {
+                        sum = LLVMBuildAdd(builder, sum,
+                            LLVMBuildExtractElement(builder, lanes, LLVMConstInt(i32, index, 0), "reduce_word"),
+                            "reduce_word_sum");
+                    }
+                    value = LLVMBuildZExt(builder, sum, i128, "reduce_word_scalar");
                     break;
                 }
                 case IR::Opcode::VectorLogicalVShift8:

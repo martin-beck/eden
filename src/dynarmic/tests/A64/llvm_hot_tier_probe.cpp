@@ -5378,6 +5378,106 @@ TEST_CASE("A64: prepared DC ZVA write abort and halt match Dynarmic", "[a64][llv
     }
 }
 
+TEST_CASE("A64: LLVM word across-lane reduction differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    for (const auto unsupported : {
+             0x0e31b8e6U, // addv b6, v7.8b
+             0x4e31b928U, // addv b8, v9.16b
+             0x0e71b96aU, // addv h10, v11.4h
+             0x4e71b9acU, // addv h12, v13.8h
+         }) {
+        auto rejected = MakeLoop(env, config, {unsupported, 0xb5ffffe9});
+        REQUIRE_FALSE(SupportedOperations(rejected));
+        REQUIRE(std::any_of(rejected.instructions.begin(), rejected.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::VectorReduceAdd8 ||
+                   inst.GetOpcode() == IR::Opcode::VectorReduceAdd16;
+        }));
+    }
+    auto invalid_d = MakeLoop(env, config, {0x0eb1b820U, 0xd65f03c0}); // addv s0, v1.2s is reserved.
+    REQUIRE_FALSE((SupportedOperations(invalid_d) && SupportedTerminal(invalid_d)));
+    auto block = MakeLoop(env, config, {
+        0x4eb1b820, // addv s0, v1.4s
+        0x4eb1b842, // addv s2, v2.4s (destination aliases source)
+        0x4eb1b883, // addv s3, v4.4s
+        0x4eb1b8a5, // addv s5, v5.4s (destination aliases source)
+        0xb5ffff94, // cbnz x20, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 5);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorReduceAdd32;
+    }) == 4);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array<std::array<std::uint32_t, 4>, 10> patterns{{
+        {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 0, 0, 0x80000000},
+        {0xffffffff, 1, 0, 0}, {0xffffffff, 1, 1, 1},
+        {0x80000000, 0x80000000, 0, 0}, {0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff},
+        {0x7fffffff, 0x7fffffff, 1, 1}, {0xaaaaaaaa, 0x55555555, 0x80000000, 0x7fffffff},
+        {0x01020304, 0xfedcba98, 0x80000001, 0x7ffffffe},
+    }};
+    auto reduction = [](const std::array<std::uint64_t, 2>& source) {
+        const auto first = static_cast<std::uint32_t>(source[0]);
+        const auto second = static_cast<std::uint32_t>(source[0] >> 32);
+        const auto third = static_cast<std::uint32_t>(source[1]);
+        const auto fourth = static_cast<std::uint32_t>(source[1] >> 32);
+        return std::array<std::uint64_t, 2>{static_cast<std::uint32_t>(first + second + third + fourth), 0};
+    };
+    REQUIRE(reduction({0x00000001ffffffffULL, 0x0000000100000001ULL}) ==
+            (std::array<std::uint64_t, 2>{2, 0}));
+    std::mt19937_64 random{0x4eb1b820};
+    for (unsigned trial = 0; trial < 600; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < 400) {
+            for (const unsigned source : {1U, 2U, 4U, 5U}) {
+                const auto& lanes = patterns[(trial + source) % patterns.size()];
+                state.vector[source] = {
+                    std::uint64_t{lanes[0]} | (std::uint64_t{lanes[1]} << 32),
+                    std::uint64_t{lanes[2]} | (std::uint64_t{lanes[3]} << 32),
+                };
+            }
+        }
+        state.reg[20] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        const auto initial = state;
+        probe.Run(&state);
+        INFO("trial=" << trial);
+        for (const auto& [dest, source] : {std::pair{0U, 1U}, std::pair{2U, 2U},
+                                          std::pair{3U, 4U}, std::pair{5U, 5U}}) {
+            INFO("destination=" << dest);
+            REQUIRE(state.vector[dest] == reduction(initial.vector[source]));
+        }
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        REQUIRE(state.reg == baseline.GetRegisters());
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM polynomial long multiply differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
