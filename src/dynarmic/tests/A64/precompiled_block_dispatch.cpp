@@ -179,17 +179,23 @@ struct ScriptedClockEnv : A64TestEnv {
     std::vector<std::uint64_t> script;
     std::vector<std::string> events;
     std::size_t reads{};
+    std::size_t halt_after_read{};
     std::size_t tick_queries{};
     std::size_t tick_charges{};
+    std::size_t compilations{};
     bool executing_at_read{};
 
     std::uint64_t GetCNTPCT() override {
         events.emplace_back("counter:" + std::to_string(reads));
         executing_at_read = jit->IsExecuting();
         const auto index = reads++;
-        if (reads >= script.size()) jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+        if (reads >= (halt_after_read ? halt_after_read : script.size())) {
+            jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+        }
         return index < script.size() ? script[index] : 0;
     }
+
+    void CompileBegin() override { ++compilations; }
 
     void AddTicks(std::uint64_t ticks) override {
         ++tick_charges;
@@ -431,11 +437,46 @@ TEST_CASE("A64 LLVM wall-clock CNTPCT continues across prepared entries without 
         }
         Dynarmic::A64::Jit jit{config};
         env.jit = &jit;
-        jit.SetPC(first_pc);
-        jit.SetFpcr(0);
-        // Keep host inexact status from obscuring the timer/dispatch comparison.
-        jit.SetFpsr(0x10);
-        env.ticks_left = 8;
+        const auto reset = [&] {
+            jit.Reset();
+            jit.SetPC(first_pc);
+            jit.SetFpcr(0);
+            jit.SetFpsr(0);
+            env.reads = 0;
+            env.events.clear();
+            env.tick_queries = 0;
+            env.tick_charges = 0;
+            env.ticks_left = 8;
+        };
+        const auto snapshot = [&] {
+            return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                              jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors()};
+        };
+
+        // A cold dispatcher lookup can compile under guest MXCSR and set IXC.
+        // Warm both JIT blocks, then compare cache hits from identical state.
+        reset();
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.reads == 2);
+        const auto warmed_compilations = env.compilations;
+        if (!native) REQUIRE(warmed_compilations >= 2);
+
+        reset();
+        env.halt_after_read = 1;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.reads == 1);
+        REQUIRE(jit.GetPC() == second_pc);
+        REQUIRE(jit.GetFpsr() == 0);
+        const auto after_first = snapshot();
+        env.halt_after_read = 2;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.reads == 2);
+        REQUIRE(jit.GetPC() == second_pc + 4);
+        REQUIRE(jit.GetFpsr() == 0);
+        const auto after_second = snapshot();
+
+        reset();
+        env.halt_after_read = 2;
         REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
         REQUIRE(env.reads == 2);
         REQUIRE(env.executing_at_read);
@@ -443,14 +484,15 @@ TEST_CASE("A64 LLVM wall-clock CNTPCT continues across prepared entries without 
         REQUIRE(env.tick_queries == 0);
         REQUIRE(env.tick_charges == 0);
         REQUIRE(env.ticks_left == 8);
+        REQUIRE(env.compilations == warmed_compilations);
+        REQUIRE(jit.GetFpsr() == 0);
         REQUIRE(jit.GetRegister(0) == env.script[0]);
         REQUIRE(jit.GetRegister(1) == env.script[1]);
         if (native) {
-            REQUIRE(first_entry->calls == 1);
-            REQUIRE(second_entry->calls == 1);
+            REQUIRE(first_entry->calls == 3);
+            REQUIRE(second_entry->calls == 3);
         }
-        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
-                          jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors(), env.events, env.ticks_left};
+        return std::tuple{after_first, after_second, snapshot(), env.events, env.ticks_left};
     };
     const auto prepared_state = run(true);
     const auto jit_state = run(false);
