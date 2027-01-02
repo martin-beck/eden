@@ -629,6 +629,26 @@ The combined offline census prepares 9,984 / 10,000 blocks, covering
 `345857217cbb8283a7fcbb773f21cf0d43e4cf789a77363ccecfd48678638308`).
 Sixteen candidates remain unprepared; no new game-run result uses this binary.
 
+Zero-scale FP64-to-signed-long directed conversions admit two more pinned
+blocks: toward-minus-infinity and toward-plus-infinity. The guarded LLVM entry
+calls a precompiled host helper on SSE4.1+AVX x64 hosts without AVX-512
+orthogonal-float support; other feature paths remain rejected. The focused
+differential checks NaNs, signed overflow, subnormals, sticky FPSR flags,
+FPCR modes, aliases and full state (225,838 assertions; transcript
+`../../../benchmarks/hot-tier-fp64-s64-directed-20270102.txt`, SHA-256
+`f463f062685f771b2dbf66b3dc6df499c05daf5faa23d9891623eb331361d524`).
+Positive-overflow and quiet-NaN flag handling matches the current x64 JIT,
+not an independent architectural FP oracle; this is parity evidence, not a
+claim of inline conversion speed. The combined offline census prepares
+9,986 / 10,000 blocks, covering 56,878,924,460 historical entries,
+418,215,198,098 nominal guest-work units, 73,390 static instruction instances
+and 34,967 distinct encodings. All passed 12 randomized production-bridge
+states (12,354,413 assertions; transcript
+`../../../benchmarks/hot-tier-census-9986-20270102.txt`, SHA-256
+`db83c844176d0f18b9d5fb67eda6f119c2551af93f4958425a02ca63be231d6e`).
+Fourteen candidates remain unprepared; the installed-ROM and performance
+measurements still use earlier binaries and filters.
+
 Six of the remaining first-rejected blocks use 32-bit exclusive reads/writes,
 representing 398,882 nominal guest-work units in the pinned profile. They
 are listed in `../../../benchmarks/p2/top10000-rejection-report.txt` (SHA-256
