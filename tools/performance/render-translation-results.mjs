@@ -92,6 +92,7 @@ const filtered = data.runtime_filtered_run;
 const edges = data.runtime_edges_run;
 const expanded = data.expanded_corpus;
 const wallClock = expanded?.wall_clock_variant;
+const orderedCallback = expanded?.callback_only_ordered_variant;
 const aot = data.offline_artifact_pilot;
 const pinnedNro = data.pinned_aot_nro_run;
 const partialAot = data.pinned_aot_nro_partial_interval;
@@ -509,6 +510,37 @@ if (!wallClock || wallClock.configuration !== 'wall_clock_cntpct=true; enable_cy
     !wallClock.evidence.includes('preparation-only')) {
     throw new Error('Invalid wall-clock preparation diagnostic');
 }
+if (!orderedCallback ||
+    orderedCallback.configuration !== 'callback-only memory; ordered STLR W admitted; mapped page-table/fastmem rejected' ||
+    orderedCallback.prepared_blocks !== expanded.prepared_blocks + 1 ||
+    orderedCallback.prepared_blocks !== expanded.candidate_blocks - 8 ||
+    BigInt(orderedCallback.prepared_entries) !== BigInt(expanded.prepared_entries) + 140n ||
+    BigInt(orderedCallback.prepared_guest_work) !== BigInt(expanded.prepared_guest_work) + 280n ||
+    orderedCallback.prepared_instruction_instances !== expanded.prepared_instruction_instances + 2 ||
+    orderedCallback.prepared_distinct_encoded_words !== expanded.prepared_distinct_encoded_words + 1 ||
+    orderedCallback.production_bridge_randomized_states_per_prepared_block !== 12 ||
+    orderedCallback.census_source !== '../../benchmarks/hot-tier-census-ordered-callback-20270102.txt' ||
+    !/^[0-9a-f]{64}$/.test(orderedCallback.census_sha256) ||
+    !/^[0-9a-f]{64}$/.test(orderedCallback.test_binary_sha256) ||
+    !/^[0-9a-f]{40}$/.test(orderedCallback.test_commit) ||
+    !orderedCallback.evidence.includes('not a production')) {
+    throw new Error('Invalid callback-only ordered-store diagnostic');
+}
+const orderedTranscript = await readFile(path.resolve(root, 'docs', orderedCallback.census_source));
+if (createHash('sha256').update(orderedTranscript).digest('hex') !== orderedCallback.census_sha256 ||
+    !orderedTranscript.toString('utf8').includes(
+        `Amberlith runtime-eligible prepared blocks: ${orderedCallback.prepared_blocks} / ${expanded.candidate_blocks}; ` +
+        `entries=${orderedCallback.prepared_entries}; work=${orderedCallback.prepared_guest_work}; ` +
+        `static-instances=${orderedCallback.prepared_instruction_instances}; ` +
+        `distinct-encodings=${orderedCallback.prepared_distinct_encoded_words}`) ||
+    !orderedTranscript.toString('utf8').includes(
+        `Amberlith production bridge differential: ${orderedCallback.prepared_blocks} blocks x 12 randomized states passed`) ||
+    !orderedTranscript.toString('utf8').includes('All tests passed (12355362 assertions in 1 test case)') ||
+    !orderedTranscript.toString('utf8').includes('Amberlith rejected summary IR/ExclusiveReadMemory32 count=4') ||
+    !orderedTranscript.toString('utf8').includes('Amberlith rejected summary IR/ExclusiveWriteMemory32 count=2') ||
+    !orderedTranscript.toString('utf8').includes('Amberlith rejected summary IR/GetCNTPCT count=2')) {
+    throw new Error('Callback-only ordered-store census evidence differs');
+}
 if (!boundary || boundary.status !== 'resolved' || boundary.selected_descriptors !== data.candidate_blocks ||
     boundary.observed_selected_descriptors !== data.candidate_blocks ||
     !/^[0-9a-f]{64}$/.test(boundary.profile_sha256) ||
@@ -553,13 +585,15 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 </dl></section>
 <section><h2>Top 10,000 expansion</h2><dl>
 <div><dt>Selected profiled blocks</dt><dd>${integer(expanded.candidate_blocks)} / ${integer(data.profiled_blocks)}<small>${pct(expanded.selected_guest_work, data.profiled_guest_work)} of recorded nominal guest work</small></dd></div>
-<div><dt>LLVM-prepared and differential-tested</dt><dd>${integer(expanded.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>${integer(expanded.candidate_blocks - expanded.prepared_blocks)} rejected; ${integer(expanded.production_bridge_randomized_states_per_prepared_block)} randomized states per prepared block</small></dd></div>
+<div><dt>Earlier baseline prepared and differential-tested</dt><dd>${integer(expanded.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>${integer(expanded.candidate_blocks - expanded.prepared_blocks)} rejected; ${integer(expanded.production_bridge_randomized_states_per_prepared_block)} randomized states per prepared block</small></dd></div>
 <div><dt>Prepared guest-work proxy</dt><dd>${pct(expanded.prepared_guest_work, data.profiled_guest_work)}<small>${integer(expanded.prepared_guest_work)} nominal units; not host performance</small></dd></div>
 <div><dt>Prepared block entries</dt><dd>${pct(expanded.prepared_entries, data.profiled_entries)}<small>${integer(expanded.prepared_entries)} recorded Dynarmic entries, not LLVM executions</small></dd></div>
 <div><dt>Static encoded instruction instances</dt><dd>${integer(expanded.prepared_instruction_instances)} / ${integer(expanded.static_instruction_instances)}<small>${integer(expanded.prepared_distinct_encoded_words)} distinct encodings in prepared blocks</small></dd></div>
 <div><dt>Conditional wall-clock preparation</dt><dd>${integer(wallClock.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>Two additional counter-read blocks; seven still rejected. Preparation-only census, not a full-corpus differential or game run</small></dd></div>
 <div><dt>Wall-clock prepared encodings</dt><dd>${integer(wallClock.prepared_distinct_encoded_words)}<small>${integer(wallClock.prepared_instruction_instances)} static instances; ${integer(wallClock.prepared_entries)} historical entries, not native executions</small></dd></div>
-</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Default census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+<div><dt>Callback-only ordered-store differential</dt><dd>${integer(orderedCallback.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>Eight still rejected; ${integer(orderedCallback.production_bridge_randomized_states_per_prepared_block)} randomized states per prepared block; mapped-memory install rejected</small></dd></div>
+<div><dt>Callback-only prepared encodings</dt><dd>${integer(orderedCallback.prepared_distinct_encoded_words)}<small>${integer(orderedCallback.prepared_instruction_instances)} static instances; ${integer(orderedCallback.prepared_entries)} historical entries, not native executions</small></dd></div>
+</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Earlier baseline census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. ${escape(orderedCallback.evidence)} <a href="${escape(orderedCallback.census_source)}">Callback-only ordered-store census</a> SHA-256 <code>${escape(orderedCallback.census_sha256)}</code>, local test binary SHA-256 <code>${escape(orderedCallback.test_binary_sha256)}</code>, commit <code>${escape(orderedCallback.test_commit)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or native/JIT transitions for the expanded corpus.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(filtered.passed)} passed<small>${integer(filtered.failed)} failed, ${integer(filtered.skipped)} skipped, ${integer(filtered.crashed)} crashed; ${integer(filtered.frames_passed)}-frame case and ${integer(filtered.judged_frames_passed)} judged frames passed</small></dd></div>

@@ -41,6 +41,20 @@
       "census_sha256": "f4b57ff43dc373bf81cbd3d7f6ffe250c7c44d4e64197e8198a8a81615c7a52a",
       "evidence": "Offline opt-in preparation-only census. The two additional timer-read blocks have isolated native-versus-Dynarmic checks and a separate warmed multi-entry synthetic test; the whole 9,993-block wall-clock corpus was not differentially run. No wall-clock game run or throughput comparison was made."
     },
+    "callback_only_ordered_variant": {
+      "configuration": "callback-only memory; ordered STLR W admitted; mapped page-table/fastmem rejected",
+      "prepared_blocks": 9992,
+      "prepared_entries": "56878931357",
+      "prepared_guest_work": "418215206821",
+      "prepared_instruction_instances": 73457,
+      "prepared_distinct_encoded_words": 35006,
+      "production_bridge_randomized_states_per_prepared_block": 12,
+      "census_source": "../../benchmarks/hot-tier-census-ordered-callback-20270102.txt",
+      "census_sha256": "d6c8f2a0e127e5be320170dd1418a06a58a43e2994e02eb488ff14657111a61a",
+      "test_binary_sha256": "3926896c8a7b99cef25a54500ac2cd796623b35bbdd7453ade52ac4b11d92617",
+      "test_commit": "f7ee4ae085d05278c8bee08c204831eda8f85685",
+      "evidence": "Offline callback-only preparation and bridge differential, not a production mapped-memory ROM or performance run. One newly admitted rank-9912 STLR W block accounts for 140 historical entries and 280 nominal guest-work units; eight candidates remain rejected."
+    },
     "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected. A reviewed same-binary game-timed cohort measured 51.07% longer elapsed; a separate CPU-mode B-C-C-B cohort with 176 filtered blocks installed measured 34.93% longer for the hybrid configuration. Neither isolates LLVM execution cost or tests the full prepared corpus"
   },
   "validation": {
