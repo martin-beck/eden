@@ -226,6 +226,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-rsb-on2-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed candidate",
+      "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with opt-in RSB enabled, bracket on2",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 169 of 10,000 candidates prepared; linked dispatch",
+      "candidate": "572.171102 s guest-main-thread Run to DONE; render-thread mean 12.435 ms",
+      "baseline": "RSB-on on1 574.263619 s; RSB-off off1 640.953632 s; off-on-on-off cohort incomplete",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings match off1/on1; RSB opt-in matches on1. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation. No host-load evidence or speed claim from this incomplete bracket.",
+      "review": "Reviewed independently; valid descriptive on2 sample only",
+      "source_sha256": "55821609dc1f3eb6122497e038c5616c46e734cf87abc67762d091815668b911",
+      "source": {
+        "path": "../../benchmarks/hot-tier-rsb-on2-20270101/manifest.json",
+        "label": "hot-tier-rsb-on2-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
