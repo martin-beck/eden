@@ -8722,6 +8722,117 @@ TEST_CASE("A64: LLVM single-to-unsigned-word floor differential", "[a64][llvm-pr
     }
 }
 
+TEST_CASE("A64: LLVM single-to-unsigned-word trunc differential", "[a64][llvm-probe]") {
+    struct Form {
+        std::uint32_t instruction;
+        std::size_t source;
+        std::size_t destination;
+        bool vector_destination;
+    };
+    constexpr std::array forms{
+        Form{0x1e3903e0, 31, 0, false}, // pinned rank 7601: fcvtzu w0, s31
+        Form{0x7ea1bbdf, 30, 31, true}, // pinned rank 8416: fcvtzu s31, s30
+        Form{0x7ea1b821, 1, 1, true},  // fcvtzu s1, s1
+    };
+    constexpr std::array patterns{
+        std::uint32_t{0}, std::uint32_t{0x80000000},
+        std::uint32_t{1}, std::uint32_t{0x80000001},
+        std::uint32_t{0x007fffff}, std::uint32_t{0x807fffff},
+        std::uint32_t{0x00800000}, std::uint32_t{0x80800000},
+        std::bit_cast<std::uint32_t>(0.5f), std::bit_cast<std::uint32_t>(1.5f),
+        std::bit_cast<std::uint32_t>(-0.5f), std::bit_cast<std::uint32_t>(-1.5f),
+        std::uint32_t{0x4f000000}, std::uint32_t{0x4f000001},
+        std::uint32_t{0x4f7fffff}, std::uint32_t{0x4f800000}, std::uint32_t{0x4f800001},
+        std::uint32_t{0x7f7fffff},
+        std::uint32_t{0x7f800000}, std::uint32_t{0xff800000},
+        std::uint32_t{0x7fc00001}, std::uint32_t{0xffc00001},
+        std::uint32_t{0x7f800001}, std::uint32_t{0xff800001},
+    };
+    std::mt19937_64 random{0xfc127032};
+    for (const auto& form : forms) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        auto block = MakeLoop(env, config, {form.instruction, 0xb5ffffe9}); // cbnz x9, start
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPSingleToFixedU32 && inst.GetArg(1).IsImmediate() &&
+                   inst.GetArg(1).GetImmediateAsU64() == 0 && inst.GetArg(2).IsImmediate() &&
+                   inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero);
+        }) == 1);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < patterns.size() * 16 + 512; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            const auto input = trial < patterns.size() * 16 ? patterns[trial % patterns.size()] :
+                static_cast<std::uint32_t>(random());
+            state.vector[form.source][0] = (state.vector[form.source][0] & 0xffffffff00000000ULL) | input;
+            state.reg[9] = 0;
+            state.ticks = block.CycleCount();
+            state.nzcv = random() & 0xf0000000;
+            const auto mode = (trial / patterns.size()) % 16;
+            state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+            constexpr std::array<std::uint64_t, 5> sticky_flags{0, 0x10, 0x80, 0x90, 0x08000000};
+            state.fpsr = sticky_flags[trial % sticky_flags.size()];
+            const auto initial = state;
+            FP::FPSR oracle_fpsr{static_cast<std::uint32_t>(initial.fpsr)};
+            const auto oracle = static_cast<std::uint32_t>(FP::FPToFixed<std::uint32_t>(32, input, 0, true,
+                FP::FPCR{static_cast<std::uint32_t>(initial.fpcr)}, FP::RoundingMode::TowardsZero, oracle_fpsr));
+            auto oracle_flags = oracle_fpsr.Value();
+            const auto magnitude = input & 0x7fffffff;
+            if ((initial.fpcr & (1ULL << 24)) && magnitude != 0 && magnitude < 0x00800000) {
+                oracle_flags = (oracle_flags & ~0x80U) | (static_cast<std::uint32_t>(initial.fpsr) & 0x80U);
+            }
+#if defined(__x86_64__) || defined(_M_X64)
+            const auto host_mxcsr = _mm_getcsr();
+#endif
+            probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+            REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("instruction=" << std::hex << form.instruction << " input=" << input << std::dec
+                 << " trial=" << trial << " fpcr=" << initial.fpcr);
+            if (form.vector_destination) {
+                REQUIRE(static_cast<std::uint32_t>(state.vector[form.destination][0]) == oracle);
+            } else {
+                REQUIRE(static_cast<std::uint32_t>(state.reg[form.destination]) == oracle);
+            }
+            REQUIRE(state.fpsr == oracle_flags);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+    }
+    A64TestEnv env;
+    A64::UserConfig config{};
+    const auto scaled = MakeLoop(env, config, {0x1e19f7e0, 0x14000000}); // fcvtzu w0, s31, #3
+    REQUIRE(std::any_of(scaled.instructions.begin(), scaled.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPSingleToFixedU32 && inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(1).GetImmediateAsU64() == 3;
+    }));
+    REQUIRE_FALSE(SupportedOperations(scaled));
+}
+
 TEST_CASE("A64: LLVM FP32 numeric per-operation exception flags", "[a64][llvm-probe]") {
     constexpr std::array patterns{
         std::uint32_t{0}, std::uint32_t{0x80000000},

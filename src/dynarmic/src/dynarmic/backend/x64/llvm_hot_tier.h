@@ -257,6 +257,21 @@ std::uint32_t ProbeDoubleToUnsignedWordCeil(std::uint64_t bits, ProbeState* stat
     return static_cast<std::uint32_t>(result);
 }
 
+std::uint32_t ProbeSingleToUnsignedWordTrunc(std::uint32_t bits, ProbeState* state) {
+    ScopedProbeHostMxcsr host_fp;
+    FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
+    const auto result = FP::FPToFixed<std::uint32_t>(32, bits, 0, true,
+        FP::FPCR{static_cast<std::uint32_t>(state->fpcr)}, FP::RoundingMode::TowardsZero, fpsr);
+    auto flags = fpsr.Value();
+    const auto magnitude = bits & 0x7fffffff;
+    if ((state->fpcr & (1ULL << 24)) && magnitude != 0 && magnitude < 0x00800000) {
+        // The x64 truncation path flushes this input without raising IDC.
+        flags = (flags & ~0x80U) | (static_cast<std::uint32_t>(state->fpsr) & 0x80U);
+    }
+    state->fpsr = flags;
+    return static_cast<std::uint32_t>(result);
+}
+
 void CheckLLVM(LLVMErrorRef error) {
     if (!error) {
         return;
@@ -470,7 +485,8 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::FPSingleToFixedU32:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
-               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity);
+               (inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity) ||
+                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero));
     case IR::Opcode::FPSingleToFixedS32:
         return inst.GetArg(1).IsImmediate() &&
                (inst.GetArg(1).GetImmediateAsU64() == 0 || inst.GetArg(1).GetImmediateAsU64() == 3) &&
@@ -2227,6 +2243,16 @@ public:
                 }
                 case IR::Opcode::FPSingleToFixedU32: {
                     auto* source = resolve(inst.GetArg(0), i32);
+                    if (inst.GetArg(2).GetImmediateAsU64() ==
+                        static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero)) {
+                        LLVMTypeRef params[] = {i32, pointer};
+                        auto* callback_type = LLVMFunctionType(i32, params, 2, 0);
+                        auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                            reinterpret_cast<std::uintptr_t>(&ProbeSingleToUnsignedWordTrunc), 0), pointer);
+                        LLVMValueRef args[] = {source, state};
+                        value = LLVMBuildCall2(builder, callback_type, callback, args, 2, "trunc_unsigned_word");
+                        break;
+                    }
                     auto* float_type = LLVMFloatTypeInContext(ctx);
                     auto* floor_intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.floor.f32");
                     LLVMTypeRef floor_params[] = {float_type, LLVMMetadataTypeInContext(ctx)};
