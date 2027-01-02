@@ -9969,6 +9969,56 @@ TEST_CASE("A64: LLVM halfword memory and lane differential", "[a64][llvm-probe]"
     }
 }
 
+TEST_CASE("A64: optimized ordered word read retains a seq-cst fence", "[a64][llvm-probe][ordered-read]") {
+    struct Inspection {
+        std::size_t fences{};
+        std::size_t seq_cst_fences{};
+        std::size_t calls_before_fence{};
+        std::size_t calls_after_fence{};
+    } ordered, normal;
+    const auto inspect = +[](LLVMModuleRef module, void* context) {
+        auto& result = *static_cast<Inspection*>(context);
+        for (auto* function = LLVMGetFirstFunction(module); function; function = LLVMGetNextFunction(function)) {
+            for (auto* basic_block = LLVMGetFirstBasicBlock(function); basic_block;
+                 basic_block = LLVMGetNextBasicBlock(basic_block)) {
+                bool saw_fence = false;
+                std::size_t preceding_calls = 0;
+                for (auto* inst = LLVMGetFirstInstruction(basic_block); inst; inst = LLVMGetNextInstruction(inst)) {
+                    switch (LLVMGetInstructionOpcode(inst)) {
+                    case LLVMFence:
+                        ++result.fences;
+                        result.calls_before_fence += preceding_calls;
+                        if (LLVMGetOrdering(inst) == LLVMAtomicOrderingSequentiallyConsistent) {
+                            ++result.seq_cst_fences;
+                        }
+                        saw_fence = true;
+                        break;
+                    case LLVMCall:
+                        if (saw_fence) ++result.calls_after_fence;
+                        else ++preceding_calls;
+                        break;
+                    default: break;
+                    }
+                }
+            }
+        }
+    };
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto ordered_block = MakeLoop(env, config, {0x88dffc20, 0x14000000}); // ldar w0, [x1]
+    auto normal_block = MakeLoop(env, config, {0xb9400020, 0x14000000}); // ldr w0, [x1]
+    REQUIRE(SupportedOperations(ordered_block));
+    REQUIRE(SupportedOperations(normal_block));
+    LLVMIntegerLoop ordered_probe{ordered_block, nullptr, false, false, std::nullopt, inspect, &ordered};
+    LLVMIntegerLoop normal_probe{normal_block, nullptr, false, false, std::nullopt, inspect, &normal};
+    REQUIRE(ordered.fences == 1);
+    REQUIRE(ordered.seq_cst_fences == 1);
+    REQUIRE(ordered.calls_before_fence == 0);
+    REQUIRE(ordered.calls_after_fence >= 1);
+    REQUIRE(normal.fences == 0);
+    REQUIRE(normal.seq_cst_fences == 0);
+}
+
 TEST_CASE("A64: LLVM pinned ordered word reads match Dynarmic", "[a64][llvm-probe][ordered-read]") {
     struct ReadEnv final : RecordingA64TestEnv {
         std::uint32_t result{};

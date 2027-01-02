@@ -731,10 +731,12 @@ bool SupportedTerminal(const IR::Block& block) {
 class LLVMIntegerLoop {
 public:
     using Entry = void (*)(ProbeState*);
+    using ModuleInspector = void (*)(LLVMModuleRef, void*);
 
     explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr,
                              bool mapped_memory = false, bool check_memory_abort = false,
-                             std::optional<std::uint32_t> dczid_el0 = std::nullopt)
+                             std::optional<std::uint32_t> dczid_el0 = std::nullopt,
+                             ModuleInspector inspect_optimized_module = nullptr, void* inspection_context = nullptr)
         : cycle_count{block.CycleCount()}, shared_session{session} {
         if (!SupportedOperations(block) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
@@ -3283,6 +3285,7 @@ public:
             auto* pass_error = LLVMRunPasses(module, "default<O2>", nullptr, options);
             LLVMDisposePassBuilderOptions(options);
             CheckLLVM(pass_error);
+            if (inspect_optimized_module) inspect_optimized_module(module, inspection_context);
             LLVMDisposeBuilder(builder);
             builder = nullptr;
 
