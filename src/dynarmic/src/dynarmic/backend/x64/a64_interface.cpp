@@ -77,6 +77,7 @@ struct ValidatedPrecompiledBlock {
     void (*execute)(Jit&, std::int64_t&, void*) noexcept;
     void* context;
     std::shared_ptr<void> owner;
+    bool sync_virtual_ticks_on_entry;
 };
 
 struct PreparedConfig {
@@ -91,6 +92,9 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
         conf.precompiled_blocks->dczid_el0 != conf.dczid_el0 ||
         (conf.precompiled_blocks->requires_callback_only_memory &&
          (conf.page_table || conf.fastmem_pointer)) ||
+        (std::any_of(conf.precompiled_blocks->blocks.begin(), conf.precompiled_blocks->blocks.end(),
+                     [](const PrecompiledBlock& block) { return block.sync_virtual_ticks_on_entry; }) &&
+         (!conf.enable_cycle_counting || conf.wall_clock_cntpct)) ||
         (conf.precompiled_blocks->callbacks &&
          (conf.precompiled_blocks->callbacks != conf.callbacks ||
           conf.precompiled_blocks->tpidrro_el0 != conf.tpidrro_el0 ||
@@ -108,7 +112,7 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
             if (!location || !seen.insert(location->UniqueHash()).second) continue;
             const auto pc = location->PC();
             blocks.push_back({location->UniqueHash(), pc, pc + block.candidate.ByteSize() - 1, block.candidate,
-                              block.execute, block.context, block.owner});
+                              block.execute, block.context, block.owner, block.sync_virtual_ticks_on_entry});
         }
     }
     if (blocks.empty()) {
@@ -350,7 +354,8 @@ private:
             if (!location || location->UniqueHash() != block.descriptor) continue;
             block_of_code.EnsureMemoryCommitted(stub_reserve);
             const auto entry = emitter.EmitPrecompiledStub(parent_jit, block.descriptor,
-                                                           block.execute, block.context);
+                                                           block.execute, block.context,
+                                                           block.sync_virtual_ticks_on_entry);
             precompiled.emplace(block.descriptor, PrecompiledEntry{entry, block.start, block.end, block.owner});
         }
     }

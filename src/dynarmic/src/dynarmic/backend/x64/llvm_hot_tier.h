@@ -702,9 +702,9 @@ bool SupportedOperation(const IR::Inst& inst) {
     return SupportedOperationWithFeatures(inst, Backend::X64::GetHostFeatures());
 }
 
-bool SupportedOperations(const IR::Block& block, bool wall_clock_cntpct = false) {
-    return std::all_of(block.instructions.begin(), block.instructions.end(), [wall_clock_cntpct](const IR::Inst& inst) {
-        return (wall_clock_cntpct && inst.GetOpcode() == IR::Opcode::A64GetCNTPCT) || SupportedOperation(inst);
+bool SupportedOperations(const IR::Block& block, bool allow_cntpct = false) {
+    return std::all_of(block.instructions.begin(), block.instructions.end(), [allow_cntpct](const IR::Inst& inst) {
+        return (allow_cntpct && inst.GetOpcode() == IR::Opcode::A64GetCNTPCT) || SupportedOperation(inst);
     });
 }
 
@@ -784,9 +784,9 @@ public:
                              bool mapped_memory = false, bool check_memory_abort = false,
                              std::optional<std::uint32_t> dczid_el0 = std::nullopt,
                              ModuleInspector inspect_optimized_module = nullptr, void* inspection_context = nullptr,
-                             bool wall_clock_cntpct = false)
+                             bool allow_cntpct = false)
         : cycle_count{block.CycleCount()}, shared_session{session} {
-        if (!SupportedOperations(block, wall_clock_cntpct) || block.CycleCount() == 0) {
+        if (!SupportedOperations(block, allow_cntpct) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
         }
         if (!SupportedTerminal(block)) {

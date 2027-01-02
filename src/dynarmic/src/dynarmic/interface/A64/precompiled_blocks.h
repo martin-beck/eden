@@ -21,6 +21,7 @@ struct PrecompiledBlock {
     void (*execute)(Jit&, std::int64_t& cycles_remaining, void* context) noexcept;
     void* context;
     std::shared_ptr<void> owner;
+    bool sync_virtual_ticks_on_entry{};
 };
 
 struct PrecompiledBlockSet {

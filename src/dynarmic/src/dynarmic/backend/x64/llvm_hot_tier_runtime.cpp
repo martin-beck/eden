@@ -262,6 +262,8 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     const bool page_table_reads = page_table_reads_env && std::strcmp(page_table_reads_env, "1") == 0;
     const auto liveness = Liveness::AcquireFromEnv();
     const char* skip_writes_env = std::getenv("EDEN_A64_HOT_TIER_SKIP_WRITES");
+    const char* virtual_cntpct_env = std::getenv("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT");
+    const bool virtual_cntpct_opt_in = virtual_cntpct_env && std::strcmp(virtual_cntpct_env, "1") == 0;
     const bool skip_writes = skip_writes_env && std::strcmp(skip_writes_env, "1") == 0;
     if (skip_writes_env && !skip_writes && std::strcmp(skip_writes_env, "0") != 0) {
         return {blocks, candidates.size()};
@@ -297,9 +299,12 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
             }
             Optimization::Optimize(block, config, {});
             const bool wall_clock_cntpct = config.wall_clock_cntpct && !config.enable_cycle_counting;
-            if (!wall_clock_cntpct && std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
-                    return inst.GetOpcode() == IR::Opcode::A64GetCNTPCT;
-                })) {
+            const bool has_cntpct = std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+                return inst.GetOpcode() == IR::Opcode::A64GetCNTPCT;
+            });
+            const bool virtual_cntpct = virtual_cntpct_opt_in && config.enable_cycle_counting &&
+                                        !config.wall_clock_cntpct && has_cntpct;
+            if (has_cntpct && !wall_clock_cntpct && !virtual_cntpct) {
                 ++rejected;
                 continue;
             }
@@ -328,12 +333,13 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
             });
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
                                                                config.check_halt_on_memory_access,
-                                                               config.dczid_el0, nullptr, nullptr, wall_clock_cntpct);
+                                                               config.dczid_el0, nullptr, nullptr,
+                                                               wall_clock_cntpct || virtual_cntpct);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
                                                    config.enable_cycle_counting, page_table_reads && !ordered_read,
                                                    liveness, location->UniqueHash(), config.processor_id);
-            blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
+            blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge), virtual_cntpct});
             blocks->requires_callback_only_memory |= ordered_write;
         } catch (...) {
             ++rejected;

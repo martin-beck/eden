@@ -86,7 +86,7 @@ void A64EmitX64::SetLiveness(A64::HotTier::Liveness* reporter) noexcept {
 
 CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                         void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
-                                        void* context) {
+                                        void* context, bool sync_virtual_ticks_on_entry) {
     code.EnableWriting();
     code.align();
     const CodePtr entry = code.getCurr();
@@ -99,6 +99,9 @@ CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
         code.pop(rax);
     }
     EmitNativeTransition(true, descriptor);
+    if (sync_virtual_ticks_on_entry) {
+        code.UpdateTicks();
+    }
     code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(jit));
     code.lea(code.ABI_PARAM2, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
     code.mov(code.ABI_PARAM3, reinterpret_cast<u64>(context));

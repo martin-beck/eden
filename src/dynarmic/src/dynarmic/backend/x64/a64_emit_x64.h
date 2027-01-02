@@ -54,7 +54,7 @@ public:
     BlockDescriptor Emit(IR::Block& block) noexcept;
     CodePtr EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                 void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
-                                void* context);
+                                void* context, bool sync_virtual_ticks_on_entry);
     void EmitNativeTransition(bool precompiled, u64 descriptor);
     u64 ProfileSession() const { return profile_session; }
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME

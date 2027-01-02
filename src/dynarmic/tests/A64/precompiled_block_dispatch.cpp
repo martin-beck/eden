@@ -306,16 +306,140 @@ struct ScopedSkipWrites {
 #endif
     }
 };
+
+struct ScopedVirtualCntpct {
+    std::optional<std::string> previous;
+
+    ScopedVirtualCntpct() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT")) previous = value;
+    }
+    ~ScopedVirtualCntpct() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT");
+#endif
+    }
+};
 #endif
 
 }  // namespace
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM virtual CNTPCT synchronizes at prepared entry", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedVirtualCntpct virtual_cntpct;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x1000;
+    constexpr std::uint64_t pc = 0x1048;
+    struct Env : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        std::vector<std::uint64_t> counter_ticks;
+        std::vector<std::uint64_t> charges;
+        std::size_t counter_calls{};
+
+        void AddTicks(std::uint64_t ticks) override {
+            charges.push_back(ticks);
+            A64TestEnv::AddTicks(ticks);
+        }
+        std::uint64_t GetCNTPCT() override {
+            counter_ticks.push_back(ticks_left);
+            if (++counter_calls == 2) jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+            return A64TestEnv::GetCNTPCT();
+        }
+    } native_env, baseline_env;
+    const std::vector<std::uint32_t> words{
+        0x91000463, 0x14000001, // ADD X3, X3, #1; B to first counter.
+        0xd53be020, 0x91000401, 0xf1000442, 0x14000001, // MRS; ADD; SUBS; B.
+        0xd53be024, 0x91000484, 0x14000000, // Fallback MRS; ADD; B .
+    };
+    native_env.code_mem_start_address = baseline_env.code_mem_start_address = 0x1040;
+    native_env.code_mem = baseline_env.code_mem = words;
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        pc, pc, base, pc - base, 100, {words[2], words[3], words[4], words[5]});
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &native_env;
+    ScopedVirtualCntpct::Set(nullptr);
+    REQUIRE(Dynarmic::A64::HotTier::Prepare({*candidate}, base, config).rejected == 1);
+    ScopedVirtualCntpct::Set("true");
+    REQUIRE(Dynarmic::A64::HotTier::Prepare({*candidate}, base, config).rejected == 1);
+    ScopedVirtualCntpct::Set("1");
+    config.enable_cycle_counting = false;
+    REQUIRE(Dynarmic::A64::HotTier::Prepare({*candidate}, base, config).rejected == 1);
+    config.enable_cycle_counting = true;
+    config.wall_clock_cntpct = true;
+    REQUIRE(Dynarmic::A64::HotTier::Prepare({*candidate}, base, config).rejected == 1);
+    config.wall_clock_cntpct = false;
+    const auto prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*prepared.blocks);
+    auto entry = CountSvcEntry(counted->blocks.front());
+    config.precompiled_blocks = counted;
+    Dynarmic::A64::Jit native{config};
+    native_env.jit = &native;
+    config.callbacks = &baseline_env;
+    config.precompiled_blocks.reset();
+    config.optimizations &= ~(Dynarmic::OptimizationFlag::BlockLinking |
+                              Dynarmic::OptimizationFlag::FastDispatch |
+                              Dynarmic::OptimizationFlag::ReturnStackBuffer);
+    Dynarmic::A64::Jit baseline{config};
+    baseline_env.jit = &baseline;
+
+    for (const auto budget : {2ULL, 3ULL, 5ULL, 9ULL, 20ULL}) {
+        for (auto* env : {&native_env, &baseline_env}) {
+            env->ticks_left = budget;
+            env->counter_ticks.clear();
+            env->charges.clear();
+            env->counter_calls = 0;
+        }
+        for (auto* jit : {&native, &baseline}) {
+            jit->Reset();
+            jit->SetPC(budget == 2 ? pc : 0x1040);
+            jit->SetRegister(2, 10);
+            jit->SetRegister(3, 0x1234);
+            jit->SetSP(0x1080);
+            jit->SetPstate(0xf0000000);
+            jit->SetFpcr(0);
+            jit->SetFpsr(0);
+        }
+        const auto hits = entry->calls;
+        const auto native_reason = native.Run();
+        const auto baseline_reason = baseline.Run();
+        INFO("budget=" << budget);
+        REQUIRE(native_reason == baseline_reason);
+        REQUIRE(native.GetPC() == baseline.GetPC());
+        REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+        REQUIRE(native.GetVectors() == baseline.GetVectors());
+        REQUIRE(native.GetSP() == baseline.GetSP());
+        REQUIRE(native.GetPstate() == baseline.GetPstate());
+        REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+        REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+        REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+        REQUIRE(native_env.counter_ticks == baseline_env.counter_ticks);
+        REQUIRE(native_env.charges == baseline_env.charges);
+        REQUIRE(entry->calls > hits);
+        if (budget == 20) {
+            REQUIRE(native_env.counter_ticks == std::vector<std::uint64_t>{18, 14});
+        } else if (budget == 2) {
+            REQUIRE(native_env.counter_ticks == std::vector<std::uint64_t>{2});
+        }
+    }
+}
+
 TEST_CASE("A64 LLVM wall-clock CNTPCT calls stay ordered and virtual ticks reject", "[a64][hot-block][llvm]") {
     ScopedMinWords min_words;
     ScopedSkipWrites skip_writes;
+    ScopedVirtualCntpct virtual_cntpct;
     ScopedMinWords::Set(nullptr);
     ScopedSkipWrites::Set(nullptr);
+    ScopedVirtualCntpct::Set(nullptr);
     constexpr std::uint64_t base = 0x1000;
     constexpr std::uint64_t pc = 0x1040;
     const std::vector<std::uint32_t> words{

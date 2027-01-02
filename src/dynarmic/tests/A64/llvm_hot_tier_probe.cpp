@@ -11741,6 +11741,114 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
     REQUIRE_FALSE(static_cast<bool>(manifest >> trailing));
     REQUIRE(full_work > 0);
 
+    if (const char* focused = std::getenv("EDEN_AMBERLITH_VIRTUAL_CNTPCT_TWO_BLOCKS");
+        focused && std::string_view{focused} == "1") {
+        REQUIRE(expected_count == 10000);
+        const char* opt_in = std::getenv("EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT");
+        REQUIRE(opt_in != nullptr);
+        REQUIRE(std::string_view{opt_in} == "1");
+        struct ClockEnv : RecordingA64TestEnv {
+            std::vector<std::uint64_t> counter_ticks;
+            std::vector<std::uint64_t> charged_ticks;
+            std::uint64_t GetCNTPCT() override {
+                counter_ticks.push_back(ticks_left);
+                return A64TestEnv::GetCNTPCT();
+            }
+            void AddTicks(std::uint64_t ticks) override {
+                charged_ticks.push_back(ticks);
+                A64TestEnv::AddTicks(ticks);
+            }
+        } native_env, baseline_env;
+        for (auto* env : {&native_env, &baseline_env}) {
+            env->code_mem_start_address = load_base;
+            env->code_mem.reserve(image.size() / 4);
+            for (std::size_t offset = 0; offset + 4 <= image.size(); offset += 4) {
+                env->code_mem.push_back(word(offset));
+            }
+        }
+        std::uint64_t tpidrro = 0x1234fedcba987650ULL;
+        A64::UserConfig config{};
+        config.callbacks = &native_env;
+        config.tpidrro_el0 = &tpidrro;
+        config.check_halt_on_memory_access = true;
+        const std::array ranks{7382U, 8864U};
+        const std::array pcs{0x8021c9a8ULL, 0x8021c994ULL};
+        std::vector<A64::HotBlockCandidate> identities;
+        for (std::size_t i = 0; i < ranks.size(); ++i) {
+            REQUIRE(candidates[ranks[i]].pc == pcs[i]);
+            REQUIRE(candidates[ranks[i]].cycles > 1);
+            identities.push_back(candidates[ranks[i]].identity);
+        }
+        const auto batch = A64::HotTier::Prepare(identities, load_base, config);
+        REQUIRE(batch.rejected == 0);
+        REQUIRE(batch.blocks->blocks.size() == ranks.size());
+        auto counted = std::make_shared<A64::PrecompiledBlockSet>(*batch.blocks);
+        std::array<CountedPreparedBlock, 2> counters{};
+        for (std::size_t i = 0; i < counters.size(); ++i) {
+            counters[i] = {counted->blocks[i].execute, counted->blocks[i].context, 0};
+            counted->blocks[i].execute = ExecuteCountedPreparedBlock;
+            counted->blocks[i].context = &counters[i];
+        }
+        config.precompiled_blocks = counted;
+        A64::Jit native{config};
+        config.callbacks = &baseline_env;
+        config.precompiled_blocks.reset();
+        config.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch |
+                                  OptimizationFlag::ReturnStackBuffer);
+        A64::Jit baseline{config};
+        std::mt19937_64 random{0xc017c7};
+        for (std::size_t i = 0; i < ranks.size(); ++i) {
+            const auto& candidate = candidates[ranks[i]];
+            for (std::size_t trial = 0; trial < 12; ++trial) {
+                native.Reset();
+                baseline.Reset();
+                std::array<std::uint64_t, 31> regs;
+                std::array<A64::Vector, 32> vectors;
+                for (auto& reg : regs) reg = random();
+                for (auto& vector : vectors) vector = {random(), random()};
+                const auto sp = random() & ~15ULL;
+                const auto nzcv = static_cast<std::uint32_t>(random()) & 0xf0000000U;
+                for (auto* jit : {&native, &baseline}) {
+                    jit->SetRegisters(regs);
+                    jit->SetVectors(vectors);
+                    jit->SetSP(sp);
+                    jit->SetPC(candidate.pc);
+                    jit->SetPstate(nzcv);
+                    jit->SetFpcr(0);
+                    jit->SetFpsr(0);
+                }
+                for (auto* env : {&native_env, &baseline_env}) {
+                    env->ticks_left = candidate.cycles;
+                    env->modified_memory.clear();
+                    env->events.clear();
+                    env->counter_ticks.clear();
+                    env->charged_ticks.clear();
+                }
+                const auto hits = counters[i].hits;
+                const auto native_reason = native.Run();
+                const auto baseline_reason = baseline.Run();
+                INFO("rank=" << ranks[i] << " trial=" << trial);
+                REQUIRE(counters[i].hits == hits + 1);
+                REQUIRE(native_reason == baseline_reason);
+                REQUIRE(native.GetPC() == baseline.GetPC());
+                REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+                REQUIRE(native.GetVectors() == baseline.GetVectors());
+                REQUIRE(native.GetSP() == baseline.GetSP());
+                REQUIRE(native.GetPstate() == baseline.GetPstate());
+                REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+                REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+                REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+                REQUIRE(native_env.counter_ticks == baseline_env.counter_ticks);
+                REQUIRE(native_env.counter_ticks.size() == 1);
+                REQUIRE(native_env.counter_ticks.front() == candidate.cycles);
+                REQUIRE(native_env.charged_ticks == baseline_env.charged_ticks);
+                REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+                REQUIRE(native_env.events == baseline_env.events);
+            }
+        }
+        std::cout << "Amberlith virtual CNTPCT focused differential: 2 pinned blocks x 12 states passed\n";
+    }
+
     if (const char* census = std::getenv("EDEN_AMBERLITH_RUNTIME_ACCEPTANCE");
         census && std::string_view{census} == "1") {
         RecordingA64TestEnv runtime_env;
