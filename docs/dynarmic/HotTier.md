@@ -568,6 +568,26 @@ graphics-peer lock intervals were not archived, and two runs per mode do not
 establish broad performance behavior. The four pinned manifests are linked in
 `../performance-result.html`; no speedup is claimed.
 
+A separate opt-in schema-2 liveness run on an earlier 9,956-block build
+installed 168 filtered blocks (16-word minimum, guarded reads, write-block
+rejection and linked dispatch). Amberlith completed 969 passed, 0 failed,
+20 skipped, 0 crashed, with 120 frames and five judged graphics frames passed.
+Its 934 contiguous snapshots include a final record: 532,408,705 native
+precompiled entries, 65,903,924,228 Dynarmic JIT entries, 522,344,828
+precompiled-to-JIT and 522,344,987 JIT-to-precompiled edges within Jit::Run
+segments. These are executed-block tier edges, distinct from 532,400,521
+selected-block and 4,149,729,729 JIT lookup dispatches. The archived manifest
+`../../../benchmarks/hot-tier-9956-edges-long-20270102/manifest.json` has
+SHA-256 `67c1ff5fa6e6b924718e69e6aa0fd00735f1b2788319ce4ce0fa47ec0d8b676d`;
+the schema-2 `hot-tier-liveness.jsonl` alongside it has SHA-256
+`f671187dbcb73b1f5f60dcd4b25c3b420cff96fea3e17c0f908b68b68b291500`.
+The counters are nondecreasing event totals; `sample_consistency: relaxed`
+does not make the different fields one atomic cross-counter snapshot.
+The opt-in trace affects the 956.704-second guest timer, so it is a routing
+and compatibility diagnostic, not a throughput comparison or evidence that
+the latest 9,975-block offline corpus can run in a game. Its preceding
+900-second attempt timed out without a final record and is excluded.
+
 The probe also admits strict FP32 division and the observed zero-scale,
 nearest-even `FPFixedU32ToSingle` form. A 1,313-trial compound FP32
 differential exercises normal/denormal/infinite/NaN division and integer

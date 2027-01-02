@@ -89,6 +89,7 @@ const validation = data.validation;
 const boundary = data.dynarmic_boundary_proxy;
 const runtime = data.runtime_preparation;
 const filtered = data.runtime_filtered_run;
+const edges = data.runtime_edges_run;
 const expanded = data.expanded_corpus;
 if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     validation.profile_sha256 !== data.profile_sha256 ||
@@ -99,7 +100,8 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     data.selected_distinct_encoded_words > data.profiled_distinct_encoded_words ||
     BigInt(data.selected_entries) > BigInt(data.profiled_entries) ||
     BigInt(data.selected_guest_work) > BigInt(data.profiled_guest_work) ||
-    data.production_routing !== 'filtered_opt_in' || data.actual_precompiled_to_jit_transitions !== null ||
+    data.production_routing !== 'filtered_opt_in' ||
+    data.actual_precompiled_to_jit_transitions !== edges?.precompiled_to_jit ||
     data.evidence !== 'dynarmic/HotTier.md') throw new Error('Invalid or unsupported translation status');
 if (!filtered || filtered.status !== 'complete' ||
     filtered.source !== '../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json' ||
@@ -118,6 +120,32 @@ if (!filtered || filtered.status !== 'complete' ||
     !/^[1-9][0-9]*$/.test(filtered.page_table_hits) ||
     filtered.actual_precompiled_to_jit_transitions !== null) {
     throw new Error('Invalid filtered ROM diagnostic');
+}
+if (!edges || edges.status !== 'complete' ||
+    edges.source !== '../../benchmarks/hot-tier-9956-edges-long-20270102/manifest.json' ||
+    edges.liveness_source !== '../../benchmarks/hot-tier-9956-edges-long-20270102/hot-tier-liveness.jsonl' ||
+    !/^[0-9a-f]{64}$/.test(edges.manifest_sha256) ||
+    !/^[0-9a-f]{64}$/.test(edges.liveness_sha256) ||
+    !/^[0-9a-f]{64}$/.test(edges.executable_sha256) ||
+    edges.candidate_blocks !== expanded.candidate_blocks ||
+    !Number.isSafeInteger(edges.prepared_blocks) || edges.prepared_blocks < 1 ||
+    edges.prepared_blocks > expanded.prepared_blocks || edges.min_words !== 16 ||
+    edges.skip_writes !== true || edges.page_table_reads !== true ||
+    edges.liveness_schema !== 2 || edges.liveness_records !== 934 ||
+    edges.instrumented !== true || edges.passed !== 969 || edges.failed !== 0 ||
+    edges.skipped !== 20 || edges.crashed !== 0 || edges.frames_passed !== 120 ||
+    edges.judged_frames_passed !== 5 ||
+    !/^[1-9][0-9]*$/.test(edges.precompiled_entries) ||
+    !/^[1-9][0-9]*$/.test(edges.jit_entries) ||
+    !/^[1-9][0-9]*$/.test(edges.precompiled_to_jit) ||
+    !/^[1-9][0-9]*$/.test(edges.jit_to_precompiled) ||
+    !/^[1-9][0-9]*$/.test(edges.selected_lookup_dispatches) ||
+    !/^[1-9][0-9]*$/.test(edges.jit_lookup_dispatches) ||
+    BigInt(edges.precompiled_to_jit) > BigInt(edges.precompiled_entries) ||
+    BigInt(edges.jit_to_precompiled) > BigInt(edges.precompiled_entries) ||
+    BigInt(edges.precompiled_entries) + BigInt(edges.jit_entries) <
+        BigInt(edges.precompiled_to_jit) + BigInt(edges.jit_to_precompiled)) {
+    throw new Error('Invalid exact-tier ROM diagnostic');
 }
 if (!runtime || runtime.nro_sha256 !== data.nro_sha256 ||
     runtime.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
@@ -188,7 +216,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Recorded block entries in selected blocks</dt><dd>${pct(data.selected_entries, data.profiled_entries)}<small>${integer(data.selected_entries)} / ${integer(data.profiled_entries)} recorded entries</small></dd></div>
 <div><dt>Recorded guest-work proxy covered</dt><dd>${pct(data.selected_guest_work, data.profiled_guest_work)}<small>Entries times nominal guest ticks, not host CPU time</small></dd></div>
 <div><dt>Dynarmic top-1,000 selected-to-other boundaries</dt><dd>${integer(boundary.selected_to_other)}<small>${integer(boundary.other_to_selected)} in the other direction; within Jit::Run segments</small></dd></div>
-<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>Not measured<small>Filtered routing observed, but no native/JIT edge trace</small></dd></div>
+<div><dt>Actual precompiled-to-JIT transitions in game run</dt><dd>${integer(edges.precompiled_to_jit)}<small>One filtered, instrumented ROM run with ${integer(edges.prepared_blocks)} blocks installed; not the offline 10,000-block corpus</small></dd></div>
 <div><dt>Blocks prepared by guarded runtime</dt><dd>${integer(runtime.prepared_blocks)} / ${integer(data.candidate_blocks)}<small>Opt-in top-1,000 test diagnostic; ${integer(runtime.rejected_blocks)} rejected</small></dd></div>
 <div><dt>Production bridge differential</dt><dd>${integer(runtime.production_bridge_randomized_states_per_block)} states per block<small>Compared with Dynarmic in a test harness; not ROM-level execution</small></dd></div>
 <div><dt>Encodings in runtime-prepared blocks</dt><dd>${integer(runtime.distinct_encoded_words)}<small>${integer(runtime.static_instruction_instances)} static instances; no full instruction-family certification</small></dd></div>
@@ -209,10 +237,18 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>JIT lookup dispatches</dt><dd>${integer(filtered.jit_lookup_dispatches)}<small>Instrumented lookup counter; selected and JIT paths both exercised</small></dd></div>
 <div><dt>Guarded page-table read hits</dt><dd>${integer(filtered.page_table_hits)}<small>Opt-in diagnostic path, not a speedup measurement</small></dd></div>
 </dl><p class="meta">${escape(filtered.evidence)}. <a href="${escape(filtered.source)}">Archived workstation manifest</a> SHA-256 <code>${escape(filtered.manifest_sha256)}</code>; executable SHA-256 <code>${escape(filtered.executable_sha256)}</code>. This predates the latest offline census. Runtime filters leave ${integer(filtered.candidate_blocks - filtered.prepared_blocks)} candidates unprepared; this does not establish how many were executed. The full prepared corpus has not passed this ROM test.</p></section>
+<section><h2>Exact-tier workstation ROM trace</h2><dl>
+<div><dt>Installed LLVM blocks</dt><dd>${integer(edges.prepared_blocks)} / ${integer(edges.candidate_blocks)}<small>Minimum ${integer(edges.min_words)} guest words; guarded reads and write-block rejection</small></dd></div>
+<div><dt>Precompiled block entries</dt><dd>${integer(edges.precompiled_entries)}<small>Executed native entries, not lookup dispatches</small></dd></div>
+<div><dt>Dynarmic JIT block entries</dt><dd>${integer(edges.jit_entries)}<small>Executed JIT entries in the same completed session</small></dd></div>
+<div><dt>Precompiled to JIT</dt><dd>${integer(edges.precompiled_to_jit)}<small>Native/JIT tier edges within Jit::Run segments</small></dd></div>
+<div><dt>JIT to precompiled</dt><dd>${integer(edges.jit_to_precompiled)}<small>Opposite-direction tier edges; segment starts do not count as edges</small></dd></div>
+<div><dt>Amberlith verdict</dt><dd>${integer(edges.passed)} passed<small>${integer(edges.failed)} failed, ${integer(edges.skipped)} skipped, ${integer(edges.crashed)} crashed; ${integer(edges.frames_passed)} frames and ${integer(edges.judged_frames_passed)} judged frames passed</small></dd></div>
+</dl><p class="meta">${escape(edges.evidence)}. <a href="${escape(edges.source)}">Archived manifest</a> SHA-256 <code>${escape(edges.manifest_sha256)}</code>; <a href="${escape(edges.liveness_source)}">schema-${integer(edges.liveness_schema)} liveness JSONL</a> SHA-256 <code>${escape(edges.liveness_sha256)}</code>, ${integer(edges.liveness_records)} records with a final snapshot; executable SHA-256 <code>${escape(edges.executable_sha256)}</code>. Lookup dispatches (${integer(edges.selected_lookup_dispatches)} selected, ${integer(edges.jit_lookup_dispatches)} JIT) are distinct counters. The fields use relaxed sampling and are not an atomic cross-counter snapshot. Instrumentation affects elapsed time, so this is not a speed comparison; the full offline prepared corpus has not been installed in a completed game run.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
-<section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate, reviewed Amberlith run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected Dynarmic descriptor boundaries, with ${pct(boundary.selected_entries, BigInt(boundary.selected_entries) + BigInt(boundary.other_entries))} of block entries in the selected set. These are <strong>not</strong> actual LLVM-to-JIT transitions or a speed comparison. The filtered ROM run verifies routing activity but does not count tier-to-tier edges.</p>
+<section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate Amberlith Dynarmic-only run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected descriptor boundaries; these are <strong>not</strong> LLVM-to-JIT edges. The later filtered schema-${integer(edges.liveness_schema)} ROM trace measured ${integer(edges.precompiled_to_jit)} actual precompiled-to-JIT entries in one completed instrumented session. Neither diagnostic is a speed comparison or a full-corpus ROM validation.</p>
 <p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. The opt-in production bridge prepares callback-backed memory blocks and returns after each native block to observe halt requests. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p></section>
 <section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
 <p>Reviewed boundary diagnostic: <a href="${escape(boundary.source)}">local profile JSON</a>, SHA-256 <code>${escape(boundary.profile_sha256)}</code>, runtime load base <code>${escape(boundary.runtime_load_base)}</code>. ${integer(boundary.observed_selected_descriptors)} / ${integer(boundary.selected_descriptors)} selected descriptors observed; Amberlith ${boundary.amberlith_passed} passed, ${boundary.amberlith_failed} failed, ${boundary.amberlith_skipped} skipped.</p>

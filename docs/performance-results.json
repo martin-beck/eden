@@ -82,6 +82,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-9956-edges-timeout-20270101",
+      "domain": "CPU",
+      "kind": "Excluded workstation diagnostic",
+      "experiment": "Amberlith filtered hybrid exact-tier-transition trace attempt",
+      "workload": "quick game level=3 frames=120 skip=game; min_words=16; 168 of 10,000 candidates prepared; schema-2 liveness enabled",
+      "candidate": "No completed execution time or game result; CPU timer and tier-edge total invalid",
+      "baseline": "No valid matched comparison",
+      "assessment": "Excluded from all compatibility and throughput comparisons. The one-run 900-second timeout stopped Eden before DONE, final liveness snapshot, summary and frame verdicts. The log has 951 passing and 20 skipped case records, with no recorded failure or crash, and ends around NVDRV initialization. All 871 schema-2 snapshots parse and their counters progress, but the last relaxed sample is not a completed-run native/JIT transition count. Manifest failed, timed_out=true, exit -1. Raw evidence is retained; no deadlock or correctness defect is established.",
+      "review": "Reviewed independently; timed-out compatibility diagnostic and excluded",
+      "source_sha256": "917ce4c77ef7a4553863d9668ec5485a2b3f9af7b2f10cae0b0b55277c49ee03",
+      "source": {
+        "path": "../../benchmarks/hot-tier-9956-edges-20270101/manifest.json",
+        "label": "hot-tier-9956-edges-20270101/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-skip-writes-min16-compatible-20270101",
       "domain": "CPU",
       "kind": "Workstation compatibility diagnostic",
@@ -95,6 +111,22 @@
       "source": {
         "path": "../../benchmarks/hot-tier-skip-writes-min16-20270101/manifest.json",
         "label": "hot-tier-skip-writes-min16-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "cpu-hot-tier-9956-exact-edges-20270102",
+      "domain": "CPU",
+      "kind": "Workstation compatibility diagnostic",
+      "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with exact tier-edge trace",
+      "workload": "quick game level=3 frames=120 skip=game; min_words=16; 168 of 10,000 candidates prepared; schema-2 liveness enabled",
+      "candidate": "969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged frames passed; 522,344,828 native-to-JIT edges",
+      "baseline": "No matched uninstrumented comparison; 956.704 s guest timer is instrumentation-influenced",
+      "assessment": "Completed under the workstation lock with pinned inputs and a final 934-record liveness trace. The same session recorded 532,408,705 native precompiled entries, 65,903,924,228 JIT entries and 522,344,987 opposite-direction edges. Lookup dispatches are separate counters. This validates a narrow filtered ROM route, not the latest offline corpus or a throughput benefit; do not compare this instrumented timer to the unprofiled bracket.",
+      "review": "Reviewed independently; compatible instrumented diagnostic, not a performance comparison",
+      "source_sha256": "67c1ff5fa6e6b924718e69e6aa0fd00735f1b2788319ce4ce0fa47ec0d8b676d",
+      "source": {
+        "path": "../../benchmarks/hot-tier-9956-edges-long-20270102/manifest.json",
+        "label": "hot-tier-9956-edges-long-20270102/manifest.json (local)"
       }
     },
     {
