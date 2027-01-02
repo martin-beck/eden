@@ -8,6 +8,15 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#include <bcrypt.h>
+#endif
 
 #include "dynarmic/backend/x64/llvm_hot_tier.h"
 #include "dynarmic/backend/x64/hot_tier_liveness.h"
@@ -47,6 +56,9 @@ struct Bridge {
     std::shared_ptr<Liveness> liveness;
     std::uint64_t descriptor;
     std::uint8_t core;
+    LLVMIntegerLoop::Entry aot_entry{};
+    std::uint64_t aot_cycles{};
+    std::shared_ptr<void> module_owner{};
 };
 
 struct CallbackContext {
@@ -144,13 +156,14 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.nzcv = jit.GetPstate();
         // Return to Dynarmic after each block so halt and cache invalidation
         // requests are observed at the same dispatch boundary as JIT blocks.
+        const auto cycles = bridge.compiled ? bridge.compiled->cycle_count : bridge.aot_cycles;
         state.ticks = bridge.enable_cycle_counting
-                          ? (remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), bridge.compiled->cycle_count) : 0)
-                          : bridge.compiled->cycle_count;
+                          ? (remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), cycles) : 0)
+                          : cycles;
         state.fpcr = jit.GetFpcr();
         state.fpsr = jit.GetFpsr();
         state.tpidrro = bridge.tpidrro ? *bridge.tpidrro : 0;
-        for (auto mask = bridge.compiled->vector_reads; mask; mask &= mask - 1) {
+        for (auto mask = bridge.compiled ? bridge.compiled->vector_reads : 0U; mask; mask &= mask - 1) {
             state.vector[std::countr_zero(mask)] = jit.GetVector(std::countr_zero(mask));
         }
         CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort,
@@ -161,14 +174,15 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.read_memory128 = ReadMemory128;
         state.write_memory128 = WriteMemory128;
         state.get_cntpct = ReadCNTPCT;
-        bridge.compiled->Run(&state);
+        if (bridge.compiled) bridge.compiled->Run(&state);
+        else bridge.aot_entry(&state);
         jit.SetRegisters(state.reg);
         jit.SetSP(state.sp);
         jit.SetPC(state.pc);
         jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
         jit.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
         jit.SetFpsr(static_cast<std::uint32_t>(state.fpsr));
-        for (auto mask = bridge.compiled->vector_writes; mask; mask &= mask - 1) {
+        for (auto mask = bridge.compiled ? bridge.compiled->vector_writes : 0U; mask; mask &= mask - 1) {
             jit.SetVector(std::countr_zero(mask), state.vector[std::countr_zero(mask)]);
         }
         if (state.pending_svc) {
@@ -268,5 +282,77 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     }
     return {std::move(blocks), rejected};
 }
+
+#ifdef _WIN32
+std::uint64_t RuntimeOrcModuleCount() {
+    return runtime_orc_modules.load(std::memory_order_relaxed);
+}
+
+PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std::uint64_t load_base,
+                                        const UserConfig& config, const std::filesystem::path& dll_path,
+                                        const std::array<std::uint8_t, 32>& expected_sha256) {
+    auto blocks = std::make_shared<PrecompiledBlockSet>();
+    blocks->load_base = load_base;
+    blocks->callbacks = config.callbacks;
+    blocks->tpidrro_el0 = config.tpidrro_el0;
+    blocks->dczid_el0 = config.dczid_el0;
+    blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
+    blocks->enable_cycle_counting = config.enable_cycle_counting;
+    blocks->wall_clock_cntpct = config.wall_clock_cntpct;
+    constexpr std::uint64_t pilot_base = 0x1000;
+    constexpr std::uint64_t pilot_pc = 0x1040;
+    constexpr std::array<std::uint32_t, 2> pilot_words{0x91000400, 0x17ffffff};
+    if (!config.callbacks || load_base != pilot_base || candidate.ImageOffset() != pilot_pc - pilot_base ||
+        candidate.ByteSize() != pilot_words.size() * sizeof(std::uint32_t) ||
+        !config.enable_cycle_counting || config.wall_clock_cntpct || config.check_halt_on_memory_access) {
+        return {blocks, 1};
+    }
+    const auto location = candidate.Validate(*config.callbacks, load_base);
+    if (!location || location->UniqueHash() != pilot_pc) return {blocks, 1};
+    for (std::size_t i = 0; i < pilot_words.size(); ++i) {
+        if (config.callbacks->MemoryReadCode(pilot_pc + i * 4) != pilot_words[i]) return {blocks, 1};
+    }
+    try {
+        if (!dll_path.is_absolute()) return {blocks, 1};
+        const HANDLE file = CreateFileW(dll_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return {blocks, 1};
+        struct CloseFile {
+            HANDLE file;
+            ~CloseFile() { CloseHandle(file); }
+        } close_file{file};
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 8 * 1024 * 1024) {
+            return {blocks, 1};
+        }
+        std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size.QuadPart));
+        DWORD read{};
+        if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read != bytes.size()) {
+            return {blocks, 1};
+        }
+        std::array<std::uint8_t, 32> digest{};
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes.data(), static_cast<ULONG>(bytes.size()),
+                       digest.data(), static_cast<ULONG>(digest.size())) < 0 || digest != expected_sha256) {
+            return {blocks, 1};
+        }
+        const HMODULE module = LoadLibraryExW(dll_path.c_str(), nullptr,
+                                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!module) return {blocks, 1};
+        std::shared_ptr<void> owner{module, [](void* handle) { FreeLibrary(static_cast<HMODULE>(handle)); }};
+        const auto export_address = GetProcAddress(module, "a64_integer_loop");
+        if (!export_address) return {blocks, 1};
+        auto bridge = std::make_shared<Bridge>(nullptr, nullptr, config.callbacks, config.tpidrro_el0,
+                                               false, true, false, Liveness::AcquireFromEnv(),
+                                               location->UniqueHash(), config.processor_id);
+        bridge->aot_entry = reinterpret_cast<LLVMIntegerLoop::Entry>(export_address);
+        bridge->aot_cycles = pilot_words.size();
+        bridge->module_owner = std::move(owner);
+        blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
+    } catch (...) {
+        return {blocks, 1};
+    }
+    return {std::move(blocks), 0};
+}
+#endif
 
 } // namespace Dynarmic::A64::HotTier

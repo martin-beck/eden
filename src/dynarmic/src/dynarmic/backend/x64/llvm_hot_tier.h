@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -327,6 +328,8 @@ public:
     LLVMOrcLLJITRef jit{};
     std::uint64_t next_symbol{};
 };
+
+inline std::atomic_uint64_t runtime_orc_modules{};
 
 bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeature features) {
     switch (inst.GetOpcode()) {
@@ -3343,6 +3346,7 @@ public:
 
             auto* thread_safe_module = LLVMOrcCreateNewThreadSafeModule(module, context);
             module = nullptr;
+            runtime_orc_modules.fetch_add(1, std::memory_order_relaxed);
             CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), thread_safe_module));
             LLVMOrcExecutorAddress address{};
             CheckLLVM(LLVMOrcLLJITLookup(jit, &address, symbol.c_str()));

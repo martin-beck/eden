@@ -94,6 +94,31 @@ if (DYNARMIC_LLVM_HOT_TIER_PROBE)
     endif()
 endif()
 
+if (WIN32 AND ARCHITECTURE_x86_64 AND DYNARMIC_LLVM_HOT_TIER_RUNTIME AND DYNARMIC_LLVM_HOT_TIER_PROBE)
+    get_filename_component(LLVM_TOOL_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    find_program(LLVM_LLD_LINK NAMES lld-link HINTS "${LLVM_TOOL_DIR}" REQUIRED)
+    add_executable(dynarmic_aot_pilot_emitter A64/aot_pilot_emitter.cpp)
+    target_include_directories(dynarmic_aot_pilot_emitter PRIVATE . ../src ${LLVM_C_INCLUDE_DIR})
+    target_link_libraries(dynarmic_aot_pilot_emitter PRIVATE dynarmic ${LLVM_C_LIBRARY})
+    target_compile_options(dynarmic_aot_pilot_emitter PRIVATE ${DYNARMIC_CXX_FLAGS})
+    if (MSVC AND CXX_CLANG AND ARCHITECTURE_x86_64)
+        target_compile_options(dynarmic_aot_pilot_emitter PRIVATE /volatile:ms)
+    endif()
+
+    set(AOT_PILOT_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot.obj")
+    set(AOT_PILOT_DLL "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot.dll")
+    add_custom_command(OUTPUT "${AOT_PILOT_DLL}"
+        COMMAND $<TARGET_FILE:dynarmic_aot_pilot_emitter> "${AOT_PILOT_OBJECT}"
+        COMMAND "${LLVM_LLD_LINK}" /dll /noentry /machine:x64 /export:a64_integer_loop
+                "/out:${AOT_PILOT_DLL}" "${AOT_PILOT_OBJECT}"
+        DEPENDS dynarmic_aot_pilot_emitter
+        VERBATIM)
+    add_custom_target(dynarmic_aot_pilot_fixture DEPENDS "${AOT_PILOT_DLL}")
+    add_dependencies(dynarmic_tests dynarmic_aot_pilot_fixture)
+    target_sources(dynarmic_tests PRIVATE A64/aot_pilot.cpp)
+    target_compile_definitions(dynarmic_tests PRIVATE DYNARMIC_AOT_PILOT_DLL_PATH="${AOT_PILOT_DLL}")
+endif()
+
 include(CreateDirectoryGroups)
 
 #
