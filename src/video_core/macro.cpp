@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -20,6 +21,7 @@
 #endif
 
 #include "common/assert.h"
+#include "common/performance_profile.h"
 #include "common/scope_exit.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -1475,8 +1477,28 @@ static void Dump(u64 hash, std::span<const u32> code, bool decompiled = false) {
 
 void MacroEngine::Execute(VideoCore::Host& system, Engines::Maxwell3D& maxwell3d, u32 method,
                           std::span<const u32> parameters) {
+    using Common::PerformanceProfile::Metric;
+    static constexpr std::array macro_metrics{
+        Metric::MaxwellMacroExecute, Metric::MaxwellMacroExecute,
+        Metric::MacroDrawArraysIndirect, Metric::MacroDrawIndexedIndirect,
+        Metric::MacroMultiDrawIndexedIndirectCount, Metric::MacroMultiLayerClear,
+        Metric::MacroC713C83D8F63CCF3, Metric::MacroD7333D26E0A93EDE,
+        Metric::MacroBindShader, Metric::MacroSetRasterBoundingBox,
+        Metric::MacroClearConstBuffer, Metric::MacroClearMemory,
+        Metric::MacroTransformFeedbackSetup, Metric::MacroDrawIndirectByteCount,
+        Metric::MacroInterpreter, Metric::MacroMultiDrawArraysIndirectCount,
+        Metric::MacroDynamicCached,
+    };
+    static_assert(macro_metrics.size() == std::variant_size_v<AnyCachedMacro>);
     const auto execute_variant = [&system, &maxwell3d, &parameters,
                                   method](AnyCachedMacro& cached) {
+        const bool profiling = Common::PerformanceProfile::Enabled();
+        const auto metric_index = profiling ? cached.index() : 0;
+        if (metric_index >= macro_metrics.size()) {
+            UNREACHABLE();
+            return;
+        }
+        Common::PerformanceProfile::ScopedTimer timer{macro_metrics[metric_index], profiling};
         if (std::holds_alternative<MacroInterpreterImpl>(cached) ||
             std::holds_alternative<std::unique_ptr<DynamicCachedMacro>>(cached) ||
             Settings::values.disable_macro_hle) {
