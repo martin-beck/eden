@@ -495,9 +495,12 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                inst.GetArg(2).IsImmediate() &&
                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
     case IR::Opcode::FPFixedS32ToSingle:
-        return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
+        return inst.GetArg(1).IsImmediate() &&
+               (inst.GetArg(1).GetImmediateAsU64() == 0 || inst.GetArg(1).GetImmediateAsU64() == 2) &&
                inst.GetArg(2).IsImmediate() &&
-               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven);
+               (inst.GetArg(1).GetImmediateAsU64() == 2 ?
+                inst.GetArg(2).GetImmediateAsU64() <= static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero) :
+                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieEven));
     case IR::Opcode::FPDoubleToFixedU32:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
@@ -2153,6 +2156,8 @@ public:
                 case IR::Opcode::FPFixedU32ToSingle:
                 case IR::Opcode::FPFixedS32ToSingle: {
                     const bool signed_word = inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle;
+                    const auto fbits = inst.GetArg(1).GetImmediateAsU64();
+                    const bool dynamic_rounding = fbits != 0;
                     auto* source = resolve(inst.GetArg(0), i32);
                     auto* float_type = LLVMFloatTypeInContext(ctx);
                     const char* intrinsic_name = signed_word ? "llvm.experimental.constrained.sitofp.f32.i32" :
@@ -2164,15 +2169,15 @@ public:
                     LLVMValueRef args[] = {
                         source,
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx,
-                            !signed_word && inst.GetArg(1).GetImmediateAsU64() == 3 ? "round.dynamic" : "round.tonearest",
-                            !signed_word && inst.GetArg(1).GetImmediateAsU64() == 3 ? 13 : 15)),
+                            dynamic_rounding ? "round.dynamic" : "round.tonearest",
+                            dynamic_rounding ? 13 : 15)),
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
                     };
                     auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "fixed_to_single");
                     LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
-                    if (!signed_word && inst.GetArg(1).GetImmediateAsU64() == 3) {
+                    if (fbits != 0) {
                         converted = LLVMBuildFMul(builder, converted,
-                            LLVMConstReal(float_type, 0.125), "scaled_fixed_to_single");
+                            LLVMConstReal(float_type, signed_word ? 0.25 : 0.125), "scaled_fixed_to_single");
                     }
                     value = LLVMBuildBitCast(builder, converted, i32, "fixed_single_bits");
                     break;

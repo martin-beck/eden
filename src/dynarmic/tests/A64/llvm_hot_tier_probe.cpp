@@ -8368,6 +8368,211 @@ TEST_CASE("A64: LLVM signed word-to-single differential", "[a64][llvm-probe]") {
     }
 }
 
+TEST_CASE("A64: LLVM pinned signed word-to-scaled-single differential", "[a64][llvm-probe]") {
+    constexpr std::array code{
+        0x1e02f81fU, // Pinned rank 8540: scvtf s31, w0, #2
+        0x1e02f800U, // scvtf s0, w0, #2
+        0x1e02f820U, // scvtf s0, w1, #2; repeated destination
+        0xd1000529U, // sub x9, x9, #1
+        0xb5ffff89U, // cbnz x9, start
+    };
+    constexpr std::array patterns{
+        0U, 1U, 2U, 3U, 0xffffffffU, 0xfffffffeU, 0xfffffffdU,
+        0x007ffffeU, 0x007fffffU, 0x00800000U, 0x00800001U,
+        0x00fffffeU, 0x00ffffffU, 0x01000000U, 0x01000001U,
+        0x01000002U, 0x01000003U, 0xfefffffdU, 0xfefffffeU,
+        0xfeffffffU, 0xff000000U, 0xff000001U, 0xff000002U,
+        0x7ffffffeU, 0x7fffffffU, 0x80000000U, 0x80000001U,
+    };
+    std::mt19937_64 random{0x8540f532};
+    for (std::uint32_t mode = 0; mode < 4; ++mode) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        env.code_mem.assign(code.begin(), code.end());
+        config.callbacks = &env;
+        const A64::LocationDescriptor location{0, FP::FPCR{mode << 22}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(block.CycleCount() == code.size());
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle && inst.GetArg(1).IsImmediate() &&
+                   inst.GetArg(1).GetImmediateAsU64() == 2 && inst.GetArg(2).IsImmediate() &&
+                   inst.GetArg(2).GetImmediateAsU64() == mode && SupportedOperation(inst);
+        }) == 3);
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < patterns.size() * patterns.size() + 256; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            if (trial < patterns.size() * patterns.size()) {
+                state.reg[0] = (state.reg[0] & 0xffffffff00000000ULL) | patterns[trial / patterns.size()];
+                state.reg[1] = (state.reg[1] & 0xffffffff00000000ULL) | patterns[trial % patterns.size()];
+            }
+            state.reg[9] = 1 + trial % 3;
+            state.ticks = block.CycleCount() * state.reg[9];
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = (mode << 22) | (((trial / 4) % 2) << 24) | (((trial / 8) % 2) << 25);
+            state.fpsr = std::array<std::uint64_t, 4>{0, 0x10, 0x08000000, 0x0800001f}[trial % 4];
+            const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+            {
+                struct RestoreMxcsr {
+                    std::uint32_t value = _mm_getcsr();
+                    ~RestoreMxcsr() { _mm_setcsr(value); }
+                } restore;
+                _mm_setcsr(0x1f80 | 0x4000 | 0x20);
+                const auto host_mxcsr = _mm_getcsr();
+                probe.Run(&state);
+                REQUIRE(_mm_getcsr() == host_mxcsr);
+            }
+#else
+            probe.Run(&state);
+#endif
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("mode=" << mode << " trial=" << trial);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+    }
+
+    for (const std::uint32_t instruction : {0x1e02fc20U, 0x1e02f420U}) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        const auto block = MakeLoop(env, config, {instruction, 0x14000000}); // #1 and #3 remain rejected.
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle && !SupportedOperation(inst);
+        }));
+        REQUIRE_FALSE(SupportedOperations(block));
+    }
+    for (std::uint32_t mode = 1; mode < 4; ++mode) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        env.code_mem = {0x1e220020, 0x14000000}; // Unscaled non-nearest remains rejected.
+        config.callbacks = &env;
+        const A64::LocationDescriptor location{0, FP::FPCR{mode << 22}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle && !SupportedOperation(inst);
+        }));
+        REQUIRE_FALSE(SupportedOperations(block));
+    }
+}
+
+TEST_CASE("A64: LLVM pinned signed scaled single block differential", "[a64][llvm-probe]") {
+    constexpr std::uint64_t pc = 0x80183878;
+    constexpr std::array code{
+        0x531d7060U, 0x5291c721U, 0x72a71c61U, 0x4b030000U, 0x90001544U, 0x91084084U,
+        0x9ba17c01U, 0x5291c725U, 0x72a79c65U, 0x1e2700a2U, 0xd361fc21U, 0x0b010c21U,
+        0x4b010000U, 0x528cccc1U, 0x72a7ecc1U, 0x51001000U, 0x1e02f81fU, 0x52955560U,
+        0x72b55540U, 0x1e270023U, 0x9ba07c60U, 0x29400921U, 0xd362fc00U, 0x1e3f0bfdU,
+        0x1e3f2bffU, 0x0b000400U, 0x51000421U, 0x51000442U, 0x4b000460U, 0xd37df000U,
+        0x8b000086U, 0xb8606880U, 0x1e3a2bbeU, 0x1e3d3b5aU, 0xb94004c6U, 0x1b007c20U,
+        0x91018141U, 0x1e3e1bffU, 0x1b067c42U, 0x1e230000U, 0x11000c60U, 0x1e230041U,
+        0x91018162U, 0x1e390800U, 0x1e390821U, 0x1e3e1b5aU, 0x0f00041eU, 0x1e3e0be4U,
+        0x1e3a3884U, 0x1e3e0b5aU, 0x1e3f2b5aU, 0x1e230884U, 0x1e230b43U, 0x97fffec9U,
+    };
+    RecordingA64TestEnv probe_env, baseline_env;
+    probe_env.code_mem_start_address = baseline_env.code_mem_start_address = pc;
+    probe_env.code_mem.assign(code.begin(), code.end());
+    baseline_env.code_mem = probe_env.code_mem;
+    A64::UserConfig config{};
+    config.callbacks = &probe_env;
+    const A64::LocationDescriptor location{pc, {}};
+    IR::Block block{location};
+    A64::Translate(block, location, config);
+    Optimization::Optimize(block, config, {});
+    REQUIRE(block.CycleCount() == code.size());
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPFixedS32ToSingle && inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(1).GetImmediateAsU64() == 2 && SupportedOperation(inst);
+    }) == 1);
+    LLVMIntegerLoop probe{block};
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    A64::Jit baseline{baseline_config};
+    constexpr std::array inputs{0U, 1U, 0xffffffffU, 0x00ffffffU, 0x01000001U,
+                                0x7fffffffU, 0x80000000U, 0xff000001U};
+    std::mt19937_64 random{pc};
+    for (std::size_t trial = 0; trial < 64; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        state.reg[0] = (state.reg[0] & 0xffffffff00000000ULL) |
+                       (trial < inputs.size() ? inputs[trial] : static_cast<std::uint32_t>(random()));
+        state.pc = pc;
+        state.ticks = block.CycleCount();
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = 0; // The pinned location descriptor has default FPCR.
+        state.fpsr = std::array<std::uint64_t, 4>{0, 0x10, 0x08000000, 0x0800001f}[trial % 4];
+        state.memory_context = &probe_env;
+        state.read_memory = ProbeMemoryRead;
+        state.write_memory = ProbeMemoryWrite;
+        state.read_memory128 = ProbeMemoryRead128;
+        state.write_memory128 = ProbeMemoryWrite128;
+        const auto initial = state;
+        probe.Run(&state);
+        baseline.SetRegisters(initial.reg);
+        baseline.SetVectors(initial.vector);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        baseline_env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("rank=8540 trial=" << trial);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        REQUIRE(state.vector == baseline.GetVectors());
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == baseline_env.ticks_left);
+        REQUIRE(state.consumed_cycles == block.CycleCount());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(probe_env.events == baseline_env.events);
+        REQUIRE(probe_env.modified_memory == baseline_env.modified_memory);
+        probe_env.events.clear();
+        baseline_env.events.clear();
+        probe_env.reads.clear();
+        baseline_env.reads.clear();
+        probe_env.writes.clear();
+        baseline_env.writes.clear();
+        probe_env.modified_memory.clear();
+        baseline_env.modified_memory.clear();
+    }
+}
+
 TEST_CASE("A64: LLVM unscaled signed long-to-FP differential", "[a64][llvm-probe]") {
     constexpr std::array code{
         0x9e220020U, // scvtf s0, x1
