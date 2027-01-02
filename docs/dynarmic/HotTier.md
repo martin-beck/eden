@@ -595,6 +595,21 @@ zeros and randomized bits (186,912 assertions; transcript
 It checks result and IOC, not the existing FZ/subnormal IDC behavior. The
 10,000-block census remains at 9,981 prepared after this JIT-only correction.
 
+Byte-to-long sign extension admits the six-instruction block at `0x801d85c4`.
+The focused test covers signed-byte boundaries, upper source-register noise,
+aliases, full guest state and the pinned block's memory events against Dynarmic
+(14,232 assertions; transcript
+`../../../benchmarks/hot-tier-signext-byte-long-20270102.txt`, SHA-256
+`3d0a689892ec06fae18a864a1e965892045e1183a005158f5697939a3ac244b5`).
+The combined offline census prepares 9,982 / 10,000 blocks, covering
+56,878,924,166 historical entries, 418,215,194,929 nominal guest-work units,
+73,335 static instruction instances and 34,934 distinct encodings. All passed
+12 randomized production-bridge states (12,353,781 assertions; transcript
+`../../../benchmarks/hot-tier-census-9982-20270102.txt`, SHA-256
+`5b7a82c495fd4146e7ecd29c0b3edd7e561a0c33de4179beb0d076146c64092b`).
+Eighteen candidates remain unprepared; the installed-ROM and performance
+measurements below still use earlier binaries and filters.
+
 Six of the remaining first-rejected blocks use 32-bit exclusive reads/writes,
 representing 398,882 nominal guest-work units in the pinned profile. They
 are listed in `../../../benchmarks/p2/top10000-rejection-report.txt` (SHA-256
@@ -1101,6 +1116,14 @@ diagnostics, not native game executions, full instruction-family coverage,
 or a speed result. The test
 bridge copies register state for each entry; the differential test alone is not
 a performance result or a claim that the 1,000 entries run in production.
+
+`EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT=1` separately retains the
+descriptor-keyed indirect-branch fast-dispatch table for a prepared-block JIT,
+while direct block linking stays disabled. It is off by default. Local tests
+check prepared/JIT indirect targets, FPCR-separated descriptors, range/full
+invalidation, ticks and halt, and the opt-in RSB flag in the same JIT with
+cached indirect branches. This is diagnostic admission, not a measured ROM
+speedup; the workstation performance comparison remains pending.
 
 An opt-in same-block harness (`EDEN_AMBERLITH_BRIDGE_BENCH=1` alongside the
 1,000-entry census inputs) measures `Jit::Run()` around each of the top three
