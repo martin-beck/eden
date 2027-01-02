@@ -470,6 +470,11 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
                inst.GetArg(2).IsImmediate() &&
                inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity);
+    case IR::Opcode::FPSingleToFixedS32:
+        return inst.GetArg(1).IsImmediate() &&
+               (inst.GetArg(1).GetImmediateAsU64() == 0 || inst.GetArg(1).GetImmediateAsU64() == 3) &&
+               inst.GetArg(2).IsImmediate() &&
+               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero);
     case IR::Opcode::FPDoubleToFixedS64:
     case IR::Opcode::FPDoubleToFixedS32:
         return inst.GetArg(1).IsImmediate() && inst.GetArg(1).GetImmediateAsU64() == 0 &&
@@ -724,6 +729,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPSingleToDouble || inst.GetOpcode() == IR::Opcode::FPDoubleToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedU32 ||
                    inst.GetOpcode() == IR::Opcode::FPSingleToFixedU32 ||
+                   inst.GetOpcode() == IR::Opcode::FPSingleToFixedS32 ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32;
         });
@@ -2256,6 +2262,60 @@ public:
                     LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
                     value = LLVMBuildSelect(builder, overflow, LLVMConstInt(i32, 0xffffffff, 0), converted,
                         "saturated_unsigned_word");
+                    break;
+                }
+                case IR::Opcode::FPSingleToFixedS32: {
+                    auto* float_type = LLVMFloatTypeInContext(ctx);
+                    auto* double_type = LLVMDoubleTypeInContext(ctx);
+                    auto* source = resolve(inst.GetArg(0), i32);
+                    auto* input = LLVMBuildBitCast(builder, source, float_type, "signed_single_input");
+                    if (inst.GetArg(1).GetImmediateAsU64() == 3) {
+                        auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.fmul.f32");
+                        LLVMTypeRef params[] = {float_type, float_type,
+                            LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
+                        auto* intrinsic_type = LLVMFunctionType(float_type, params, 4, 0);
+                        if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.fmul.f32", intrinsic_type);
+                        LLVMValueRef args[] = {
+                            input, LLVMConstReal(float_type, 8.0),
+                            LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
+                            LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15)),
+                        };
+                        input = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 4, "scaled_signed_single");
+                        LLVMAddCallSiteAttribute(input, LLVMAttributeFunctionIndex, strictfp);
+                    }
+                    auto* widened = LLVMBuildFPExt(builder, input, double_type, "signed_single_widened");
+                    auto* bits = LLVMBuildBitCast(builder, widened, i64, "signed_single_bits");
+                    auto* magnitude = LLVMBuildAnd(builder, bits,
+                        LLVMConstInt(i64, 0x7fffffffffffffffULL, 0), "signed_single_magnitude");
+                    auto* nan = LLVMBuildICmp(builder, LLVMIntUGT, magnitude,
+                        LLVMConstInt(i64, 0x7ff0000000000000ULL, 0), "signed_single_nan");
+                    auto* negative_overflow = LLVMBuildAnd(builder,
+                        LLVMBuildICmp(builder, LLVMIntUGT, bits,
+                            LLVMConstInt(i64, 0xc1e0000000000000ULL, 0), "signed_single_below_minimum"),
+                        LLVMBuildNot(builder, nan, "signed_single_not_nan"), "signed_single_negative_overflow");
+                    auto* positive_overflow = LLVMBuildICmp(builder, LLVMIntUGT,
+                        LLVMBuildAnd(builder, bits, LLVMConstInt(i64, 0x7fffffffffffffffULL, 0), "positive_magnitude"),
+                        LLVMConstInt(i64, 0x41dfffffffc00000ULL, 0), "signed_single_positive_overflow");
+                    positive_overflow = LLVMBuildAnd(builder, positive_overflow,
+                        LLVMBuildICmp(builder, LLVMIntEQ,
+                            LLVMBuildAnd(builder, bits, LLVMConstInt(i64, 0x8000000000000000ULL, 0), "sign_bit"),
+                            LLVMConstInt(i64, 0, 0), "positive_sign"), "positive_clamp");
+                    LLVMBuildStore(builder, LLVMBuildOr(builder, LLVMBuildLoad2(builder, i64, fpsr_slot, "fpsr"),
+                        LLVMBuildZExt(builder, negative_overflow, i64, "invalid_bit"), "signed_single_fpsr"), fpsr_slot);
+                    auto* sanitized = LLVMBuildSelect(builder, LLVMBuildOr(builder, nan, negative_overflow,
+                        "invalid_input"), LLVMConstReal(double_type, 0.0),
+                        LLVMBuildSelect(builder, positive_overflow, LLVMConstReal(double_type, 2147483647.0),
+                            widened, "clamped_positive"), "sanitized_signed_single");
+                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.fptosi.i32.f64");
+                    LLVMTypeRef params[] = {double_type, LLVMMetadataTypeInContext(ctx)};
+                    auto* intrinsic_type = LLVMFunctionType(i32, params, 2, 0);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.fptosi.i32.f64", intrinsic_type);
+                    LLVMValueRef args[] = {sanitized,
+                        LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "fpexcept.strict", 15))};
+                    auto* converted = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 2, "signed_single_word");
+                    LLVMAddCallSiteAttribute(converted, LLVMAttributeFunctionIndex, strictfp);
+                    value = LLVMBuildSelect(builder, negative_overflow, LLVMConstInt(i32, 0x80000000ULL, 0),
+                        converted, "signed_single_result");
                     break;
                 }
                 case IR::Opcode::FPDoubleToFixedS64:

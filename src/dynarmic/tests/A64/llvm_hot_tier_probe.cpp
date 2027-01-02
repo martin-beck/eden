@@ -2849,6 +2849,115 @@ TEST_CASE("A64: LLVM double-to-signed-long conversion differential", "[a64][llvm
     }
 }
 
+TEST_CASE("A64: LLVM single-to-signed-word truncation differential", "[a64][llvm-probe]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    for (const auto unsupported : {
+             0x1e18fd49U, // fcvtzs w9, s10, #1
+             0x1e18818bU, // fcvtzs w11, s12, #32
+             0x1e3001cdU, // fcvtms w13, s14
+             0x1e28020fU, // fcvtps w15, s16
+             0x1e200251U, // fcvtns w17, s18
+             0x1e240293U, // fcvtas w19, s20
+         }) {
+        auto rejected = MakeLoop(env, config, {unsupported, 0xb5ffffe9});
+        REQUIRE_FALSE(SupportedOperations(rejected));
+        REQUIRE(std::any_of(rejected.instructions.begin(), rejected.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPSingleToFixedS32;
+        }));
+    }
+    auto block = MakeLoop(env, config, {
+        0x1e380000, // fcvtzs w0, s0 (register number aliases vector source)
+        0x1e18f7e1, // fcvtzs w1, s31, #3 (pinned form)
+        0x5ea1b863, // fcvtzs s3, s3 (scalar destination aliases source)
+        0x5f3dfca4, // fcvtzs s4, s5, #3
+        0x1e3800c6, // fcvtzs w6, s6
+        0x1e18f507, // fcvtzs w7, s8, #3
+        0xb5ffff29, // cbnz x9, start
+    });
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(block.CycleCount() == 7);
+    REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::FPSingleToFixedS32 && inst.GetArg(1).IsImmediate() &&
+               inst.GetArg(2).IsImmediate() &&
+               inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsZero);
+    }) == 6);
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    constexpr std::array patterns{
+        std::uint32_t{0}, std::uint32_t{0x80000000},
+        std::uint32_t{1}, std::uint32_t{0x80000001},
+        std::uint32_t{0x007fffff}, std::uint32_t{0x807fffff},
+        std::uint32_t{0x00800000}, std::uint32_t{0x80800000},
+        std::bit_cast<std::uint32_t>(0.125f), std::bit_cast<std::uint32_t>(0.5f),
+        std::bit_cast<std::uint32_t>(-0.125f), std::bit_cast<std::uint32_t>(-0.5f),
+        std::bit_cast<std::uint32_t>(1.75f), std::bit_cast<std::uint32_t>(-1.75f),
+        std::uint32_t{0x4effffff}, std::uint32_t{0x4f000000},
+        std::uint32_t{0x4f000001}, std::uint32_t{0xcf000000},
+        std::uint32_t{0xcf000001}, std::uint32_t{0x7f7fffff},
+        std::uint32_t{0x7f800000}, std::uint32_t{0xff800000},
+        std::uint32_t{0x7fc00001}, std::uint32_t{0xffc00001},
+        std::uint32_t{0x7f800001}, std::uint32_t{0xff800001},
+    };
+    constexpr std::array<std::uint32_t, 4> initial_fpsr{0, 0x10, 0x08000000, 0x81};
+    std::mt19937_64 random{0x1e18f7e1};
+    constexpr auto matrix_size = patterns.size() * patterns.size();
+    for (std::size_t trial = 0; trial < matrix_size * 16 + 512; ++trial) {
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) vec = {random(), random()};
+        if (trial < matrix_size * 16) {
+            const auto pair = trial % matrix_size;
+            const auto left = patterns[pair / patterns.size()];
+            const auto right = patterns[pair % patterns.size()];
+            for (const auto index : {0, 3, 6}) {
+                state.vector[index][0] = (state.vector[index][0] & 0xffffffff00000000ULL) | left;
+            }
+            for (const auto index : {31, 5, 8}) {
+                state.vector[index][0] = (state.vector[index][0] & 0xffffffff00000000ULL) | right;
+            }
+        }
+        state.reg[9] = trial % 2;
+        state.ticks = block.CycleCount();
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        const auto mode = (trial / matrix_size) % 16;
+        state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+        state.fpsr = initial_fpsr[trial % initial_fpsr.size()];
+        const auto initial = state;
+#if defined(__x86_64__) || defined(_M_X64)
+        const auto host_mxcsr = _mm_getcsr();
+#endif
+        probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+        REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+        for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+        for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " fpcr=" << initial.fpcr << " left=0x" << std::hex << initial.vector[0][0]
+                      << " right=0x" << initial.vector[31][0]);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+            INFO("vector=" << vec);
+            REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+        }
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == env.ticks_left);
+    }
+}
+
 TEST_CASE("A64: LLVM double-to-signed-word conversion differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
