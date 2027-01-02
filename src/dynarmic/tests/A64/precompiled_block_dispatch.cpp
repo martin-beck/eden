@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,7 @@
 
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/interface/A64/precompiled_blocks.h"
+#include "dynarmic/interface/exclusive_monitor.h"
 #include "dynarmic/tests/A64/testenv.h"
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
 #include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
@@ -143,6 +145,71 @@ struct ScopedDispatchCounts {
         return {count("\"selected_dispatches\":"), count("\"jit_dispatches\":")};
     }
 };
+
+struct SvcBridgeEnv : A64TestEnv {
+    Dynarmic::A64::Jit* jit{};
+    bool halt{};
+    std::vector<std::string> events;
+    std::uint32_t immediate{};
+    std::uint64_t callback_pc{};
+    std::uint64_t callback_x0{};
+    std::uint64_t callback_sp{};
+    std::uint32_t callback_pstate{};
+    bool callback_executing{};
+
+    void CallSVC(std::uint32_t value) override {
+        events.emplace_back("svc");
+        immediate = value;
+        callback_pc = jit->GetPC();
+        callback_x0 = jit->GetRegister(0);
+        callback_sp = jit->GetSP();
+        callback_pstate = jit->GetPstate();
+        callback_executing = jit->IsExecuting();
+        if (halt) jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+    }
+
+    void AddTicks(std::uint64_t ticks) override {
+        events.emplace_back("ticks:" + std::to_string(ticks));
+        A64TestEnv::AddTicks(ticks);
+    }
+};
+
+struct CountedSvcEntry {
+    Dynarmic::A64::PrecompiledBlock original;
+    std::size_t calls{};
+};
+
+void ExecuteCountedSvc(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    auto& entry = *static_cast<CountedSvcEntry*>(context);
+    ++entry.calls;
+    entry.original.execute(jit, remaining, entry.original.context);
+}
+
+std::shared_ptr<CountedSvcEntry> CountSvcEntry(Dynarmic::A64::PrecompiledBlock& block) {
+    auto counter = std::make_shared<CountedSvcEntry>(CountedSvcEntry{block, 0});
+    block.execute = ExecuteCountedSvc;
+    block.context = counter.get();
+    block.owner = counter;
+    return counter;
+}
+
+struct ScopedRsbExperiment {
+    std::optional<std::string> previous;
+
+    ScopedRsbExperiment() {
+        if (const char* value = std::getenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT")) previous = value;
+    }
+    ~ScopedRsbExperiment() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT", value, 1);
+        else unsetenv("EDEN_A64_PRECOMPILED_RSB_EXPERIMENT");
+#endif
+    }
+};
 #endif
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
@@ -204,6 +271,206 @@ struct ScopedSkipWrites {
 }  // namespace
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM allowlisted SVC bridge matches callback and CheckHalt", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedRsbExperiment rsb_setting;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t recorded_base = 0x80171000;
+    for (const auto& [recorded_pc, word, immediate] : {
+             std::tuple{0x8034cab8ULL, 0xd4000421U, 0x21U},
+             std::tuple{0x8034cac8ULL, 0xd40004e1U, 0x27U}}) {
+        for (const auto rebase : {0ULL, 0x100000ULL}) {
+            for (const bool rsb : {false, true}) {
+                ScopedRsbExperiment::Set(rsb ? "1" : "0");
+                const auto base = recorded_base + rebase;
+                const auto pc = recorded_pc + rebase;
+                for (const bool halt : {false, true}) {
+                    const auto run = [&](bool native) {
+                        SvcBridgeEnv env;
+                        env.code_mem_start_address = pc;
+                        env.code_mem = {word, 0x14000000}; // SVC; B .
+                        env.halt = halt;
+                        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+                            recorded_pc, recorded_pc, recorded_base,
+                            static_cast<std::uint32_t>(recorded_pc - recorded_base), 8, {word});
+                        REQUIRE(candidate);
+                        Dynarmic::A64::UserConfig config{};
+                        config.callbacks = &env;
+                        std::shared_ptr<CountedSvcEntry> entry;
+                        if (native) {
+                            const auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+                            REQUIRE(batch.rejected == 0);
+                            REQUIRE(batch.blocks->blocks.size() == 1);
+                            auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*batch.blocks);
+                            entry = CountSvcEntry(counted->blocks.front());
+                            config.precompiled_blocks = counted;
+                        }
+                        Dynarmic::A64::Jit jit{config};
+                        env.jit = &jit;
+                        jit.SetPC(pc);
+                        jit.SetRegister(0, 0x123456789abcdef0ULL);
+                        jit.SetSP(0x171800);
+                        jit.SetPstate(0xa0000000);
+                        env.ticks_left = 2;
+                        const auto reason = jit.Run();
+                        if (entry) REQUIRE(entry->calls == 1);
+                        REQUIRE(env.events == (halt ? std::vector<std::string>{"svc", "ticks:1"} :
+                                                    std::vector<std::string>{"svc", "ticks:2"}));
+                        REQUIRE(env.immediate == immediate);
+                        REQUIRE(env.callback_pc == pc + 4);
+                        REQUIRE(env.callback_x0 == 0x123456789abcdef0ULL);
+                        REQUIRE(env.callback_sp == 0x171800);
+                        REQUIRE(env.callback_pstate == 0xa0000000);
+                        REQUIRE(env.callback_executing);
+                        REQUIRE(jit.GetPC() == pc + 4);
+                        REQUIRE(env.ticks_left == (halt ? 1 : 0));
+                        REQUIRE(reason == (halt ? Dynarmic::HaltReason::UserDefined1 : Dynarmic::HaltReason{}));
+                        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                                          jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors()};
+                    };
+                    REQUIRE(run(true) == run(false));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("A64 LLVM allowlisted SVC bridge revokes changed code", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedRsbExperiment rsb;
+    ScopedLinkExperiment link;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    ScopedRsbExperiment::Set("1");
+    constexpr std::uint64_t base = 0x80171000;
+    constexpr std::uint64_t pc = 0x8034cab8;
+    SvcBridgeEnv env;
+    env.halt = true;
+    env.code_mem_start_address = pc;
+    env.code_mem = {0xd4000421};
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        pc, pc, base, static_cast<std::uint32_t>(pc - base), 4, {env.code_mem[0]});
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    const auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+    REQUIRE(batch.blocks->blocks.size() == 1);
+    auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*batch.blocks);
+    auto entry = CountSvcEntry(counted->blocks.front());
+    config.precompiled_blocks = counted;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    const auto run = [&](std::uint32_t expected, std::size_t entries) {
+        jit.ClearHalt();
+        jit.SetPC(pc);
+        env.ticks_left = 1;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.immediate == expected);
+        REQUIRE(env.callback_pc == pc + 4);
+        REQUIRE(env.ticks_left == 0);
+        REQUIRE(entry->calls == entries);
+    };
+    run(0x21, 1);
+    env.code_mem[0] = 0xd4000461; // SVC #0x23, no longer the prepared candidate.
+    jit.InvalidateCacheRange(pc, 4);
+    run(0x23, 1);
+    jit.ClearCache();
+    run(0x23, 1);
+    env.code_mem[0] = 0xd4000421;
+    jit.ClearCache();
+    run(0x21, 2);
+
+    for (const auto other_word : {0xd4000461U, 0xd4000501U}) {
+        SvcBridgeEnv other;
+        other.code_mem_start_address = pc;
+        other.code_mem = {other_word};
+        Dynarmic::A64::UserConfig other_config{};
+        other_config.callbacks = &other;
+        const auto unsupported = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            pc, pc, base, static_cast<std::uint32_t>(pc - base), 4, {other_word});
+        REQUIRE(unsupported);
+        const auto rejected = Dynarmic::A64::HotTier::Prepare({*unsupported}, base, other_config);
+        REQUIRE(rejected.rejected == 1);
+        REQUIRE(rejected.blocks->blocks.empty());
+    }
+
+    SvcBridgeEnv relocated;
+    constexpr std::uint64_t other_pc = pc + 0x40;
+    relocated.code_mem_start_address = other_pc;
+    relocated.code_mem = {0xd4000421};
+    Dynarmic::A64::UserConfig relocated_config{};
+    relocated_config.callbacks = &relocated;
+    const auto valid = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        other_pc, other_pc, base, static_cast<std::uint32_t>(other_pc - base), 4, {relocated.code_mem[0]});
+    REQUIRE(valid);
+    const auto accepted = Dynarmic::A64::HotTier::Prepare({*valid}, base, relocated_config);
+    REQUIRE(accepted.rejected == 0);
+    REQUIRE(accepted.blocks->blocks.size() == 1);
+}
+
+TEST_CASE("A64 LLVM allowlisted SVC clears local exclusive state", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x80171000;
+    constexpr std::uint64_t pc = 0x8034cab8;
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        pc, pc, base, static_cast<std::uint32_t>(pc - base), 4, {0xd4000421});
+    REQUIRE(candidate);
+    const auto run = [&](bool native) {
+        SvcBridgeEnv env;
+        Dynarmic::ExclusiveMonitor monitor{1};
+        env.code_mem_start_address = pc - 8;
+        env.code_mem = {0xc85f7c20, 0x14000001, 0xd4000421, 0xc8027c20, 0x14000000};
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.global_monitor = &monitor;
+        std::shared_ptr<CountedSvcEntry> entry;
+        if (native) {
+            const auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+            REQUIRE(batch.rejected == 0);
+            auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*batch.blocks);
+            entry = CountSvcEntry(counted->blocks.front());
+            config.precompiled_blocks = counted;
+        }
+        Dynarmic::A64::Jit jit{config};
+        env.jit = &jit;
+        jit.SetPC(pc - 8);
+        jit.SetRegister(1, 0x2000);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = 2;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason{}); // LDXR; B to the SVC.
+        REQUIRE(jit.GetPC() == pc);
+        jit.SetFpsr(0); // Isolate SVC from host FP status left by the preceding JIT block.
+        env.ticks_left = 1;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason{});
+        REQUIRE(jit.GetPC() == pc + 4);
+        REQUIRE(jit.GetFpsr() == 0);
+        if (entry) REQUIRE(entry->calls == 1);
+        jit.SetRegister(0, 0xdeadbeef12345678ULL);
+        env.ticks_left = 2;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason{}); // STXR; B .
+        REQUIRE(jit.GetRegister(2) == 1);
+        REQUIRE(env.modified_memory.empty());
+        // FPSR was checked at the SVC boundary; the following JIT STXR may alter host MXCSR status.
+        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                          jit.GetFpcr(), jit.GetVectors()};
+    };
+    const auto native = run(true);
+    const auto baseline = run(false);
+    REQUIRE(std::get<0>(native) == std::get<0>(baseline));
+    REQUIRE(std::get<1>(native) == std::get<1>(baseline));
+    REQUIRE(std::get<2>(native) == std::get<2>(baseline));
+    REQUIRE(std::get<3>(native) == std::get<3>(baseline));
+    REQUIRE(std::get<4>(native) == std::get<4>(baseline));
+    REQUIRE(std::get<5>(native) == std::get<5>(baseline));
+}
+
 TEST_CASE("A64 LLVM skip-writes opt-in keeps stores on JIT fallback", "[a64][hot-block][llvm]") {
     ScopedSkipWrites setting;
     ScopedMinWords min_words;

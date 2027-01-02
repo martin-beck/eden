@@ -70,6 +70,7 @@ using namespace Dynarmic;
 namespace {
 
 struct RecordingA64TestEnv : A64TestEnv {
+    A64::Jit* svc_jit{};
     bool contaminate_host_fp = false;
     bool record_memory = true;
     struct Event {
@@ -104,6 +105,12 @@ struct RecordingA64TestEnv : A64TestEnv {
         }
         A64TestEnv::MemoryWrite(vaddr, value, size);
         if (contaminate_host_fp) _mm_setcsr(_mm_getcsr() | 0x20);
+    }
+
+    void CallSVC(std::uint32_t immediate) override {
+        ASSERT(svc_jit);
+        events.push_back({'s', svc_jit->GetPC(), immediate, 0});
+        svc_jit->HaltExecution(HaltReason::UserDefined1);
     }
 };
 
@@ -254,6 +261,49 @@ void ExecutePreparedProbe(A64::Jit& jit, std::int64_t& remaining, void* context)
 }
 
 } // namespace
+
+TEST_CASE("A64: LLVM allowlisted SVC has exact one-instruction terminal", "[a64][llvm-probe][hot-block]") {
+    const auto translate = [](std::uint64_t pc, std::vector<std::uint32_t> words, bool step = false) {
+        A64TestEnv env;
+        env.code_mem_start_address = pc;
+        env.code_mem = std::move(words);
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        const A64::LocationDescriptor location{pc, FP::FPCR{}, step};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        return block;
+    };
+    for (const auto& [pc, word, immediate] : {
+             std::tuple{0x8034cab8ULL, 0xd4000421U, 0x21U},
+             std::tuple{0x8034cac8ULL, 0xd40004e1U, 0x27U}}) {
+        auto block = translate(pc, {word});
+        REQUIRE(SingleInstructionSvcImmediate(block) == immediate);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        LLVMIntegerLoop compiled{block};
+        ProbeState state{};
+        state.pc = pc;
+        state.ticks = 1;
+        state.reg[0] = 0x123456789abcdef0ULL;
+        compiled.Run(&state);
+        REQUIRE(state.pending_svc == immediate);
+        REQUIRE(state.pc == pc + 4);
+        REQUIRE(state.consumed_cycles == 1);
+        REQUIRE(state.ticks == 0);
+        REQUIRE(state.reg[0] == 0x123456789abcdef0ULL);
+
+        auto wrong_imm = translate(pc, {0xd4000461}); // SVC #0x23 is not allowlisted.
+        REQUIRE_FALSE(SupportedTerminal(wrong_imm));
+        auto rebased = translate(pc + 0x100000, {word});
+        REQUIRE(SingleInstructionSvcImmediate(rebased) == immediate);
+        auto prefixed = translate(pc, {0x91000400, word}); // ADD; SVC.
+        REQUIRE_FALSE(SupportedTerminal(prefixed));
+        auto single_step = translate(pc, {word}, true);
+        REQUIRE_FALSE(SupportedTerminal(single_step));
+    }
+}
 
 TEST_CASE("A64: shared LLVM preparation enters the JIT", "[a64][llvm-probe][hot-block]") {
     A64TestEnv native_env;
@@ -11449,6 +11499,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                                                OptimizationFlag::FastDispatch |
                                                OptimizationFlag::ReturnStackBuffer);
             A64::Jit baseline{baseline_config};
+            runtime_env.svc_jit = &native;
+            baseline_env.svc_jit = &baseline;
             std::mt19937_64 random{0xa4b127};
             constexpr std::size_t trials = 12;
             for (std::size_t rank = 0; rank < candidates.size(); ++rank) {

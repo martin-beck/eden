@@ -71,6 +71,7 @@ struct ProbeState {
     std::uint64_t mapped_start{};
     std::uint64_t mapped_size{};
     std::uint64_t memory_aborted{};
+    std::uint64_t pending_svc{};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -90,6 +91,7 @@ static_assert(offsetof(ProbeState, mapped_base) == 108 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, mapped_start) == 109 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, mapped_size) == 110 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, memory_aborted) == 111 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, pending_svc) == 112 * sizeof(std::uint64_t));
 
 
 struct ScopedProbeHostMxcsr {
@@ -654,6 +656,10 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorLogicalVShift32:
     case IR::Opcode::VectorLogicalVShift64:
         break;
+    case IR::Opcode::A64CallSupervisor:
+        return inst.GetArg(0).IsImmediate() &&
+               (inst.GetArg(0).GetImmediateAsU64() == 0x21 ||
+                inst.GetArg(0).GetImmediateAsU64() == 0x27);
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
     case IR::Opcode::A64ReadMemory64:
@@ -688,7 +694,34 @@ bool SupportedOperations(const IR::Block& block) {
     return std::all_of(block.instructions.begin(), block.instructions.end(), SupportedOperation);
 }
 
+std::optional<std::uint32_t> SingleInstructionSvcImmediate(const IR::Block& block) {
+    const A64::LocationDescriptor location{block.Location()};
+    if (location.SingleStepping() || block.HasConditionFailedLocation() ||
+        A64::LocationDescriptor{block.EndLocation()}.PC() != location.PC() + 4 ||
+        block.CycleCount() != 1 || block.instructions.size() != 3 ||
+        !std::holds_alternative<IR::Term::CheckHalt>(block.terminal)) return std::nullopt;
+    const auto& terminal = std::get<IR::Term::CheckHalt>(block.terminal);
+    if (!std::holds_alternative<IR::Term::PopRSBHint>(terminal.else_)) return std::nullopt;
+    auto it = block.instructions.begin();
+    const auto& push = *it++;
+    const auto& set_pc = *it++;
+    const auto& svc = *it;
+    if (push.GetOpcode() != IR::Opcode::PushRSB ||
+        !push.GetArg(0).IsImmediate() ||
+        push.GetArg(0).GetImmediateAsU64() != location.AdvancePC(4).UniqueHash() ||
+        set_pc.GetOpcode() != IR::Opcode::A64SetPC ||
+        !set_pc.GetArg(0).IsImmediate() || set_pc.GetArg(0).GetImmediateAsU64() != location.PC() + 4 ||
+        svc.GetOpcode() != IR::Opcode::A64CallSupervisor ||
+        !svc.GetArg(0).IsImmediate()) return std::nullopt;
+    const auto immediate = svc.GetArg(0).GetImmediateAsU64();
+    if (immediate != 0x21 && immediate != 0x27) return std::nullopt;
+    return static_cast<std::uint32_t>(immediate);
+}
+
 bool SupportedTerminal(const IR::Block& block) {
+    if (std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+            return inst.GetOpcode() == IR::Opcode::A64CallSupervisor;
+        })) return SingleInstructionSvcImmediate(block).has_value();
     const auto* leaf = std::get_if<IR::Term::LeafTerminal>(&block.terminal);
     const auto* check = std::get_if<IR::Term::CheckBit>(&block.terminal);
     const auto* conditional = std::get_if<IR::Term::If>(&block.terminal);
@@ -1021,6 +1054,9 @@ public:
                     break;
                 case IR::Opcode::A64SetPC:
                     LLVMBuildStore(builder, resolve(inst.GetArg(0), i64), pc_slot);
+                    break;
+                case IR::Opcode::A64CallSupervisor:
+                    LLVMBuildStore(builder, resolve(inst.GetArg(0), i64), slot(112));
                     break;
                 case IR::Opcode::PushRSB:
                     break; // Guest-visible call state is in X30; the return stack is a JIT hint.
@@ -3241,7 +3277,9 @@ public:
                                           LLVMBuildSub(builder, remaining, cycles, "spent"),
                                           LLVMConstInt(i64, 0, 0), "after");
             LLVMBuildStore(builder, after, tick_slot);
-            if (leaf) {
+            if (SingleInstructionSvcImmediate(block)) {
+                LLVMBuildRetVoid(builder);
+            } else if (leaf) {
                 if (link || fast_link) {
                     const auto next = link ? link->next : fast_link->next;
                     LLVMBuildStore(builder, LLVMConstInt(i64, A64::LocationDescriptor{next}.PC(), 0), pc_slot);

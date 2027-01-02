@@ -161,6 +161,10 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         for (auto mask = bridge.compiled->vector_writes; mask; mask &= mask - 1) {
             jit.SetVector(std::countr_zero(mask), state.vector[std::countr_zero(mask)]);
         }
+        if (state.pending_svc) {
+            bridge.callbacks->CallSVC(static_cast<std::uint32_t>(state.pending_svc));
+            jit.ClearExclusiveState();
+        }
         if (bridge.enable_cycle_counting) remaining -= static_cast<std::int64_t>(state.consumed_cycles);
     } catch (...) {
         // A native entry must not silently replay a partially executed block.
@@ -219,6 +223,12 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 continue;
             }
             Optimization::Optimize(block, config, {});
+            if (SingleInstructionSvcImmediate(block)) {
+                if (candidate.ByteSize() != 4) {
+                    ++rejected;
+                    continue;
+                }
+            }
             if (skip_writes && HasGuestMemoryWrite(block)) {
                 ++rejected;
                 continue;
