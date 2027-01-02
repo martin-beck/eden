@@ -418,6 +418,38 @@
       }
     },
     {
+      "id": "cpu-dynarmic-cold-miss-lookup-v2-20270102",
+      "domain": "CPU",
+      "kind": "Workstation synthetic microbenchmark",
+      "experiment": "Modeled prepared-cache fallback lookup on workstation",
+      "workload": "Opt-in [lookup] Release test on i5-4690; five bounded invocations, seven alternating rounds each; 176 prepared entries, 16,384 JIT map entries and 4,096 sampled fallback keys with 116 filter false positives; no guest execution or LLVM compilation",
+      "candidate": "Per-invocation median ranges: prepared map miss 15.398-15.4881 ns/fallback; modeled filter 6.92539-6.97303 ns/fallback",
+      "baseline": "Direct JIT-map lookup 4.53343-4.58169 ns/fallback across the same five invocations",
+      "assessment": "Reviewed workstation synthetic observation, not Amberlith or production dispatch performance. Five invocations exited 0 without timeout, each with exactly one expected metric and 199-assertion pass line; raw stdout/stderr and tool/binary hashes match provenance. The model omits live routing, JIT compilation and guest work, so it cannot establish a game speedup or isolated production overhead. No archived lock-owner record or continuous host-load telemetry establishes historical exclusivity; no overlap was found in the available records. Do not select an optimization from this model alone.",
+      "review": "Reviewed independently; valid workstation synthetic diagnostic only, not a production speed claim",
+      "source_sha256": "e85ae42bd47ed07aee1b6787e3678287193a0274762b2ec84e2e27b6a6a48a74",
+      "source": {
+        "path": "../../benchmarks/dynarmic-cold-miss-lookup-v2-20270102/provenance.json",
+        "label": "dynarmic-cold-miss-lookup-v2-20270102/provenance.json and five raw transcripts (local archive)"
+      }
+    },
+    {
+      "id": "cpu-dynarmic-cold-miss-lookup-20270102",
+      "domain": "CPU",
+      "kind": "Failed workstation harness diagnostic",
+      "experiment": "First workstation synthetic prepared-lookup attempt",
+      "workload": "Opt-in [lookup] test, pinned local-built executable staged on workstation; five invocations requested but only the first produced raw output",
+      "candidate": "One raw lookup metric and 199-assertion pass line; wrapper exit_code null and status failed",
+      "baseline": "No valid five-run workstation result or paired production-dispatch comparison",
+      "assessment": "Excluded from numerical comparisons and optimization decisions. PowerShell 5 Start-Process -PassThru without -Wait returned an empty ExitCode after the test produced a complete-looking raw stdout; the runner rejected the invocation. Raw stdout/stderr hashes match the failed provenance, but that archive lacks a saved lock-owner record, so historical exclusivity is not independently established. The v2 runner uses a direct .NET Process and a new bin/result; no numerical claim is derived from this failed attempt.",
+      "review": "Reviewed independently; failed exit-code capture diagnostic, excluded from comparison",
+      "source_sha256": "ca9a9b775449f93ca3127a92a8e5f99c5ac3445f88b400bd08e3b2f819c9352c",
+      "source": {
+        "path": "../../benchmarks/dynarmic-cold-miss-lookup-20270102/provenance.json",
+        "label": "dynarmic-cold-miss-lookup-20270102/provenance.json and raw stdout (local archive)"
+      }
+    },
+    {
       "id": "cpu-lookup-176-local-20270102",
       "domain": "CPU",
       "kind": "Local synthetic microbenchmark",
