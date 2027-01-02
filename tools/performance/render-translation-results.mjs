@@ -573,15 +573,21 @@ if (!virtualCallback ||
     virtualCallback.deterministic_randomized_trials !== virtualCallback.prepared_blocks * 12 ||
     virtualCallback.test_assertions !== 12355678 ||
     virtualCallback.rejected_exclusive_reads !== 4 || virtualCallback.rejected_exclusive_writes !== 2 ||
-    virtualCallback.census_source !== '../../benchmarks/hot-tier-census-virtual-cntpct-20270102.txt' ||
-    virtualCallback.census_sha256 !== '02fff8484ef2b643acfb51da03c474e218b85c484b0484c7a29dd5c9fd34274c' ||
-    virtualCallback.test_binary_sha256 !== '43d662868313b06b7cd6f208c403924a35cacffcf46a8119e8a577dac33f9c90' ||
+    virtualCallback.census_source !== '../../benchmarks/hot-tier-census-virtual-cntpct-guarded-final-20270102.txt' ||
+    virtualCallback.census_sha256 !== '134ff6f49de2575fcfbc7d12c32de85e1fb3fb3e8eec5697181bde09e69bfde2' ||
+    virtualCallback.test_binary_sha256 !== '402b63e5c8f4a9a9087bbaa7ab6af97af9f598990736c6b9ebffb6c1c17842be' ||
+    virtualCallback.prior_census_source !== '../../benchmarks/hot-tier-census-virtual-cntpct-20270102.txt' ||
+    virtualCallback.prior_census_sha256 !== '02fff8484ef2b643acfb51da03c474e218b85c484b0484c7a29dd5c9fd34274c' ||
     !virtualCallback.evidence.includes('not measured native entries or transitions') ||
     !virtualCallback.evidence.includes('no live ROM, performance')) {
     throw new Error('Invalid virtual-cycle callback-only census');
 }
 const virtualTranscript = await readFile(path.resolve(root, 'docs', virtualCallback.census_source));
 const virtualText = virtualTranscript.toString('utf8');
+const priorVirtualTranscript = await readFile(path.resolve(root, 'docs', virtualCallback.prior_census_source));
+if (createHash('sha256').update(priorVirtualTranscript).digest('hex') !== virtualCallback.prior_census_sha256) {
+    throw new Error('Prior virtual-cycle callback-only census evidence differs');
+}
 if (createHash('sha256').update(virtualTranscript).digest('hex') !== virtualCallback.census_sha256 ||
     !virtualText.includes(
         `Amberlith runtime-eligible prepared blocks: ${virtualCallback.prepared_blocks} / ${expanded.candidate_blocks}; ` +
@@ -665,7 +671,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Virtual-cycle callback-only differential</dt><dd>${integer(virtualCallback.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>Separate opt-in offline variant; ${integer(virtualCallback.rejected_exclusive_reads)} exclusive reads and ${integer(virtualCallback.rejected_exclusive_writes)} exclusive writes rejected</small></dd></div>
 <div><dt>Virtual-cycle historical profile weights</dt><dd>${integer(virtualCallback.prepared_entries)} entries<small>${integer(virtualCallback.prepared_guest_work)} nominal work units, ${integer(virtualCallback.prepared_instruction_instances)} static instances, ${integer(virtualCallback.prepared_distinct_encoded_words)} distinct encodings; not measured native entries</small></dd></div>
 </dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Earlier baseline census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. ${escape(orderedCallback.evidence)} <a href="${escape(orderedCallback.census_source)}">Callback-only ordered-store census</a> SHA-256 <code>${escape(orderedCallback.census_sha256)}</code>, local test binary SHA-256 <code>${escape(orderedCallback.test_binary_sha256)}</code>, commit <code>${escape(orderedCallback.test_commit)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or native/JIT transitions for the expanded corpus.</p>
-<p class="meta">${escape(virtualCallback.evidence)} <a href="${escape(virtualCallback.census_source)}">Virtual-cycle callback-only census</a> SHA-256 <code>${escape(virtualCallback.census_sha256)}</code>; local test binary SHA-256 <code>${escape(virtualCallback.test_binary_sha256)}</code>. The transcript reports ${integer(virtualCallback.deterministic_randomized_trials)} deterministic randomized block-state trials and ${integer(virtualCallback.test_assertions)} assertions in one test case. The baseline ${integer(expanded.prepared_blocks)}-block count above is unchanged.</p>
+<p class="meta">${escape(virtualCallback.evidence)} <a href="${escape(virtualCallback.census_source)}">Guarded virtual-cycle callback-only census</a> SHA-256 <code>${escape(virtualCallback.census_sha256)}</code>; local test binary SHA-256 <code>${escape(virtualCallback.test_binary_sha256)}</code>. <a href="${escape(virtualCallback.prior_census_source)}">Prior opt-in census</a> SHA-256 <code>${escape(virtualCallback.prior_census_sha256)}</code>. The guarded transcript reports ${integer(virtualCallback.deterministic_randomized_trials)} deterministic randomized block-state trials and ${integer(virtualCallback.test_assertions)} assertions in one test case. The baseline ${integer(expanded.prepared_blocks)}-block count above is unchanged.</p>
 <p class="meta"><strong>Separate virtual-cycle local test:</strong> ${escape(virtualCntpct.evidence)} The gated <code>${escape(virtualCntpct.opt_in)}</code> path compared pinned ranks ${virtualCntpct.ranks.map(integer).join(' and ')} for ${integer(virtualCntpct.randomized_states_per_block)} states each in <a href="${escape(virtualCntpct.source)}">focused test source</a>. It does not change the published baseline or conditional wall-clock census totals.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>

@@ -74,10 +74,12 @@
       "test_assertions": 12355678,
       "rejected_exclusive_reads": 4,
       "rejected_exclusive_writes": 2,
-      "census_source": "../../benchmarks/hot-tier-census-virtual-cntpct-20270102.txt",
-      "census_sha256": "02fff8484ef2b643acfb51da03c474e218b85c484b0484c7a29dd5c9fd34274c",
-      "test_binary_sha256": "43d662868313b06b7cd6f208c403924a35cacffcf46a8119e8a577dac33f9c90",
-      "evidence": "Separate opt-in offline callback-only preparation and Dynarmic differential. Prepared entries and work are historical profile weights, not measured native entries or transitions. Six exclusive-memory candidates remain rejected; no live ROM, performance, mapped-memory, or cross-core monitor result is claimed."
+      "census_source": "../../benchmarks/hot-tier-census-virtual-cntpct-guarded-final-20270102.txt",
+      "census_sha256": "134ff6f49de2575fcfbc7d12c32de85e1fb3fb3e8eec5697181bde09e69bfde2",
+      "test_binary_sha256": "402b63e5c8f4a9a9087bbaa7ab6af97af9f598990736c6b9ebffb6c1c17842be",
+      "prior_census_source": "../../benchmarks/hot-tier-census-virtual-cntpct-20270102.txt",
+      "prior_census_sha256": "02fff8484ef2b643acfb51da03c474e218b85c484b0484c7a29dd5c9fd34274c",
+      "evidence": "Separate opt-in offline callback-only preparation and Dynarmic differential from the guarded build. The test binary hash is recorded for local provenance, but the transcript does not embed before/after binary checks. Prepared entries and work are historical profile weights, not measured native entries or transitions. Six exclusive-memory candidates remain rejected; no live ROM, performance, mapped-memory, or cross-core monitor result is claimed."
     },
     "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected. A reviewed same-binary game-timed cohort measured 51.07% longer elapsed; a separate CPU-mode B-C-C-B cohort with 176 filtered blocks installed measured 34.93% longer for the hybrid configuration. Neither isolates LLVM execution cost or tests the full prepared corpus"
   },

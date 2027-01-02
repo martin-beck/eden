@@ -4,10 +4,14 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -155,5 +159,42 @@ TEST_CASE("Batch loader rejects invalid configuration without pilot fixtures", "
     rejected(0x80171000, wrong_image);
     rejected(0x80172000, Core::PinnedAmberlithNroSha256);
     rejected(0x80171000, Core::PinnedAmberlithNroSha256);
+}
+
+TEST_CASE("Pinned batch candidates match the original Amberlith NRO", "[core][nro-aot][.amberlith]") {
+    const char* image_path = std::getenv("EDEN_AMBERLITH_NRO");
+    const char* dll_path = std::getenv("EDEN_AMBERLITH_BATCH_DLL");
+    if (!image_path || !*image_path || !dll_path || !*dll_path) {
+        SKIP("Set EDEN_AMBERLITH_NRO and EDEN_AMBERLITH_BATCH_DLL to local pinned inputs");
+    }
+    std::ifstream input{std::filesystem::u8path(image_path), std::ios::binary};
+    const std::vector<std::uint8_t> image{std::istreambuf_iterator<char>{input}, {}};
+    REQUIRE(image.size() >= 2150400);
+    REQUIRE(image.size() < 16 * 1024 * 1024);
+    REQUIRE(Loader::MatchesNroImageSha256(image, Core::PinnedAmberlithNroSha256));
+
+    constexpr std::uint64_t base = 0x80171000;
+    const auto candidates = Dynarmic::A64::HotTier::PinnedAmberlithBatch7Candidates(base, 2150400);
+    REQUIRE(candidates);
+    REQUIRE(candidates->size() == 7);
+    CodeCallbacks callbacks;
+    for (const auto& candidate : *candidates) {
+        for (std::size_t offset = 0; offset < candidate.ByteSize(); offset += sizeof(std::uint32_t)) {
+            const auto image_offset = candidate.ImageOffset() + offset;
+            REQUIRE(image_offset + sizeof(std::uint32_t) <= image.size());
+            std::uint32_t word{};
+            std::memcpy(&word, image.data() + image_offset, sizeof(word));
+            callbacks.code.emplace(base + image_offset, word);
+        }
+        REQUIRE(candidate.Validate(callbacks, base));
+    }
+    BatchOptIn opt_in{"1"};
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &callbacks;
+    const auto prepared = Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(
+        *candidates, base, config, std::filesystem::u8path(dll_path), Core::PinnedAmberlithNroSha256);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks);
+    REQUIRE(prepared.blocks->blocks.size() == candidates->size());
 }
 #endif
