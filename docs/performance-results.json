@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-sparse-b2-contaminated-20270102",
+      "domain": "CPU",
+      "kind": "Excluded workstation control",
+      "experiment": "Amberlith rank-124 AOT generic-transfer B2 control",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; linked/default-fast-dispatch AOT opt-in, sparse transfer disabled",
+      "candidate": "Recorded guest-session timer 534.4395684 s, excluded from comparison; 969 passed, 0 failed, 20 skipped, 0 crashed",
+      "baseline": "No valid matched B-C-C-B bracket: reported concurrent game activity overlapped this control",
+      "assessment": "Run began 17:12:45 CET and ended 17:21:45 CET on January 2, 2027. The user reported at approximately 17:24 CET that another game had been running for about five minutes. This implies overlap near the end of B2, but the archive has no independent host-load trace to date the other game's start exactly. Exit 0, ordered cases and 120 frames establish compatibility only. The manifest's evidence_valid=true refers to captured run evidence, not uncontaminated performance; performance_admitted=false. Retain the raw log and manifest, and exclude this timer from all performance comparisons.",
+      "review": "Reviewed independently; contaminated and excluded",
+      "source_sha256": "068399adde561e727b95ec5849024dec2099a00f54c9e8082189d599e3dfef71",
+      "source": {"path": "../../benchmarks/aot-r124-sparse-b2-20270102/manifest.json", "label": "aot-r124-sparse-b2-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-sparse-c2-20270102",
       "domain": "CPU",
       "kind": "Reviewed workstation compatibility candidate",
