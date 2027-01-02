@@ -62,6 +62,23 @@
       "source": "../src/dynarmic/tests/A64/llvm_hot_tier_probe.cpp",
       "evidence": "Local virtual-cycle instruction-boundary and prepared-stub differential only. The two GetCNTPCT blocks were tested against Dynarmic with callback/tick and full-state checks; no ROM run, expanded-corpus recount, or wall-clock equivalence is claimed."
     },
+    "virtual_cntpct_callback_variant": {
+      "configuration": "callback-only memory; enable_cycle_counting=true; wall_clock_cntpct=false; EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT=1",
+      "prepared_blocks": 9994,
+      "prepared_entries": "56878931553",
+      "prepared_guest_work": "418215208585",
+      "prepared_instruction_instances": 73475,
+      "prepared_distinct_encoded_words": 35016,
+      "production_bridge_randomized_states_per_prepared_block": 12,
+      "deterministic_randomized_trials": 119928,
+      "test_assertions": 12355678,
+      "rejected_exclusive_reads": 4,
+      "rejected_exclusive_writes": 2,
+      "census_source": "../../benchmarks/hot-tier-census-virtual-cntpct-20270102.txt",
+      "census_sha256": "02fff8484ef2b643acfb51da03c474e218b85c484b0484c7a29dd5c9fd34274c",
+      "test_binary_sha256": "43d662868313b06b7cd6f208c403924a35cacffcf46a8119e8a577dac33f9c90",
+      "evidence": "Separate opt-in offline callback-only preparation and Dynarmic differential. Prepared entries and work are historical profile weights, not measured native entries or transitions. Six exclusive-memory candidates remain rejected; no live ROM, performance, mapped-memory, or cross-core monitor result is claimed."
+    },
     "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected. A reviewed same-binary game-timed cohort measured 51.07% longer elapsed; a separate CPU-mode B-C-C-B cohort with 176 filtered blocks installed measured 34.93% longer for the hybrid configuration. Neither isolates LLVM execution cost or tests the full prepared corpus"
   },
   "validation": {
