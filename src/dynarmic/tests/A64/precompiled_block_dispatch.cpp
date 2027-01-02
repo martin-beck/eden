@@ -179,6 +179,8 @@ struct ScriptedClockEnv : A64TestEnv {
     std::vector<std::uint64_t> script;
     std::vector<std::string> events;
     std::size_t reads{};
+    std::size_t tick_queries{};
+    std::size_t tick_charges{};
     bool executing_at_read{};
 
     std::uint64_t GetCNTPCT() override {
@@ -190,8 +192,14 @@ struct ScriptedClockEnv : A64TestEnv {
     }
 
     void AddTicks(std::uint64_t ticks) override {
+        ++tick_charges;
         events.emplace_back("ticks:" + std::to_string(ticks));
         A64TestEnv::AddTicks(ticks);
+    }
+
+    std::uint64_t GetTicksRemaining() override {
+        ++tick_queries;
+        return A64TestEnv::GetTicksRemaining();
     }
 
     void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
@@ -381,6 +389,72 @@ TEST_CASE("A64 LLVM wall-clock CNTPCT calls stay ordered and virtual ticks rejec
                           jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors(), env.events, env.ticks_left};
     };
     REQUIRE(run(true) == run(false));
+}
+
+TEST_CASE("A64 LLVM wall-clock CNTPCT continues across prepared entries without tick callbacks", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x1000;
+    constexpr std::uint64_t first_pc = 0x1040;
+    constexpr std::uint64_t second_pc = first_pc + 8;
+    const std::vector<std::uint32_t> words{
+        0xd53be020, 0x14000001, // MRS X0, CNTPCT; B second_pc
+        0xd53be021, 0x14000000, // MRS X1, CNTPCT; B .
+    };
+    const auto first = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        first_pc, first_pc, base, first_pc - base, 20, {words[0], words[1]});
+    const auto second = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        second_pc, second_pc, base, second_pc - base, 20, {words[2], words[3]});
+    REQUIRE(first);
+    REQUIRE(second);
+
+    const auto run = [&](bool native) {
+        ScriptedClockEnv env;
+        env.code_mem_start_address = first_pc;
+        env.code_mem = words;
+        env.script = {0x1122334455667788ULL, 0x8877665544332211ULL};
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.wall_clock_cntpct = true;
+        config.enable_cycle_counting = false;
+        std::shared_ptr<CountedSvcEntry> first_entry, second_entry;
+        if (native) {
+            const auto prepared = Dynarmic::A64::HotTier::Prepare({*first, *second}, base, config);
+            REQUIRE(prepared.rejected == 0);
+            REQUIRE(prepared.blocks->blocks.size() == 2);
+            auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*prepared.blocks);
+            first_entry = CountSvcEntry(counted->blocks[0]);
+            second_entry = CountSvcEntry(counted->blocks[1]);
+            config.precompiled_blocks = counted;
+        }
+        Dynarmic::A64::Jit jit{config};
+        env.jit = &jit;
+        jit.SetPC(first_pc);
+        jit.SetFpcr(0);
+        // Keep host inexact status from obscuring the timer/dispatch comparison.
+        jit.SetFpsr(0x10);
+        env.ticks_left = 8;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.reads == 2);
+        REQUIRE(env.executing_at_read);
+        REQUIRE(env.events == std::vector<std::string>{"counter:0", "counter:1"});
+        REQUIRE(env.tick_queries == 0);
+        REQUIRE(env.tick_charges == 0);
+        REQUIRE(env.ticks_left == 8);
+        REQUIRE(jit.GetRegister(0) == env.script[0]);
+        REQUIRE(jit.GetRegister(1) == env.script[1]);
+        if (native) {
+            REQUIRE(first_entry->calls == 1);
+            REQUIRE(second_entry->calls == 1);
+        }
+        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                          jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors(), env.events, env.ticks_left};
+    };
+    const auto prepared_state = run(true);
+    const auto jit_state = run(false);
+    REQUIRE(prepared_state == jit_state);
 }
 
 TEST_CASE("A64 LLVM wall-clock CNTPCT pinned candidates match JIT", "[a64][hot-block][llvm]") {
