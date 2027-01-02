@@ -2,6 +2,32 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-nro-b1-baseline-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed workstation timed reference",
+      "experiment": "Amberlith same-binary pinned-seed Dynarmic-only control (b1)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile; no AOT opt-in; loaded RNG seed 369",
+      "candidate": "Guest-session timer 421.210 s; run wall 423.488 s",
+      "baseline": "Executable SHA-256 DAEDFD3D6BA43B64...; a2 AOT attempt timed out without a comparable timer",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Same binary, NRO, Vulkan settings and loaded seed as a2, with no AOT installation marker. The pre-main-thread-Run-to-DONE timer includes game, graphics and runtime JIT work, not isolated CPU execution. One descriptive Dynarmic-only reference; a2 and a3 are incomplete, so no paired speedup or slowdown ratio is admitted.",
+      "review": "Reviewed independently; descriptive reference only",
+      "source_sha256": "4866a0f2c636ecb4efcfb5f4720a3d9ad69a3d30fa32ea929ff221cc1230dfb0",
+      "source": {"path": "../../benchmarks/aot-r124-nro-b1-20270102/manifest.json", "label": "aot-r124-nro-b1-20270102/manifest.json (local)"}
+    },
+    {
+      "id": "cpu-aot-r124-nro-a3-live-timeout-20270102",
+      "domain": "CPU",
+      "kind": "Excluded workstation route diagnostic",
+      "experiment": "Amberlith pinned rank-124 AOT with schema-2 route tracing (a3)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile; instrumented 120-second partial interval",
+      "candidate": "AOT installation logged; through the last periodic snapshot: 0 precompiled entries, 3,698,551,480 JIT entries, 0 tier crossings",
+      "baseline": "No completed comparable AOT/JIT run or valid throughput comparison",
+      "assessment": "Excluded from compatibility and performance comparisons. Timeout at 120 seconds after 710 complete passing cases; no final liveness snapshot, DONE, summary, CPU timer, or frame verdict. All 116 JSONL records parse and counters are nondecreasing, but the last record has final=false. The block was not observed executing through that snapshot; this says nothing about later game execution or the cause of the a2 timeout.",
+      "review": "Reviewed independently; partial trace and excluded",
+      "source_sha256": "061e1541bb6f5062af428451c930b99dbd7e094501ef9297315c72cc3e94a463",
+      "source": {"path": "../../benchmarks/aot-r124-nro-a3-live-20270102/manifest.json", "label": "aot-r124-nro-a3-live-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-nro-a2-timeout-20270102",
       "domain": "CPU",
       "kind": "Excluded workstation compatibility diagnostic",

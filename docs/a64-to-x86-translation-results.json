@@ -74,9 +74,50 @@
       "guest_words": ["0x7100103f", "0x54000508"],
       "dll_sha256": "7b15458174605897f12d8137b7e9fa2672f155f5d088026c88561d605913f687",
       "source": "../src/dynarmic/tests/A64/aot_pilot_pinned.cpp",
-      "source_sha256": "b645551cf9980030cfa3f9e705d3eba12ed8df8167382b5305d96215c00d0b38"
+      "current_source_sha256": "014e76336a826f93465943f46bfc941c24003171d65a074529bb1889029053ed"
     },
     "limitation": "The pilot emits three x64 COFF objects and one DLL locally, then loads three fixed-base integer/control-flow exports through the prepared bridge without runtime ORC. One export uses Amberlith rank-124 words rebased into the fixture; it is not installed from the ROM at its original address. The trusted test loader does not attest untrusted mapped bytes, support general relocation, memory or FP blocks, or replace Eden's ROM-launch HotTier::Prepare path."
+  },
+  "pinned_aot_nro_run": {
+    "status": "timed_out_incomplete",
+    "source": "../../benchmarks/aot-r124-nro-a2-20270102/manifest.json",
+    "manifest_sha256": "4b9d13df77bcdcd79768697aebe5ba94e6d45b960751b5db012b203b62e76900",
+    "log_source": "../../benchmarks/aot-r124-nro-a2-20270102/run-01.log",
+    "log_sha256": "28704bd966b4ee884e75943187b448c50f4038dc4efda27c1c457779f6faf152",
+    "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
+    "dll_sha256": "7b15458174605897f12d8137b7e9fa2672f155f5d088026c88561d605913f687",
+    "pinned_rank": 124,
+    "installed_blocks": 1,
+    "timeout_seconds": 1200,
+    "partial_passing_cases": 715,
+    "completed_compatibility": false,
+    "measured_precompiled_entries": null,
+    "measured_precompiled_to_jit_transitions": null,
+    "performance_comparison": false,
+    "evidence": "The opt-in pinned DLL installed for the real NRO, but the compatibility-only run timed out after 1200 seconds. The 715 passing cases are partial, with no final summary or completed compatibility verdict. No AOT/JIT entries, transitions or speedup were measured."
+  },
+  "pinned_aot_nro_partial_interval": {
+    "status": "partial_instrumented_timeout",
+    "source": "../../benchmarks/aot-r124-nro-a3-live-20270102/manifest.json",
+    "manifest_sha256": "061e1541bb6f5062af428451c930b99dbd7e094501ef9297315c72cc3e94a463",
+    "liveness_source": "../../benchmarks/aot-r124-nro-a3-live-20270102/liveness.jsonl",
+    "liveness_sha256": "8564781f894d76373c277159786dc02e52e020c163d262108038a4e0cfe56e55",
+    "log_source": "../../benchmarks/aot-r124-nro-a3-live-20270102/run-01.log",
+    "log_sha256": "b63d9ed47e103947177b56ee7e52d955ee2e589c94ede0bf079a0c3a83968f05",
+    "timeout_seconds": 120,
+    "partial_passing_cases": 710,
+    "parseable_records": 116,
+    "last_seq": 115,
+    "last_final": false,
+    "interval_precompiled_entries": "0",
+    "interval_jit_entries": "3698551480",
+    "interval_precompiled_to_jit": "0",
+    "interval_jit_to_precompiled": "0",
+    "completed_compatibility": false,
+    "full_game_precompiled_entries": null,
+    "full_game_precompiled_to_jit_transitions": null,
+    "performance_comparison": false,
+    "evidence": "A separate opt-in rank-124 ROM diagnostic timed out after 120 seconds. All 116 parseable schema-2 records are non-final; through the last snapshot, no precompiled block entry or tier transition was observed. The 710 passing cases are partial and no game verdict or full-game AOT count exists."
   },
   "families": [
     {
