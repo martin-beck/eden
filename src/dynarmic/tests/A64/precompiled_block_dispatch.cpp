@@ -431,6 +431,53 @@ TEST_CASE("A64 LLVM virtual CNTPCT synchronizes at prepared entry", "[a64][hot-b
             REQUIRE(native_env.counter_ticks == std::vector<std::uint64_t>{2});
         }
     }
+
+    const auto compare_after_invalidation = [&](bool expect_prepared, bool full_clear) {
+        for (auto* env : {&native_env, &baseline_env}) {
+            env->ticks_left = 20;
+            env->counter_ticks.clear();
+            env->charges.clear();
+            env->counter_calls = 0;
+        }
+        for (auto* jit : {&native, &baseline}) {
+            jit->Reset();
+            jit->SetPC(0x1040);
+            jit->SetRegister(2, 10);
+            jit->SetRegister(3, 0x1234);
+            jit->SetSP(0x1080);
+            jit->SetPstate(0xf0000000);
+            jit->SetFpcr(0);
+            jit->SetFpsr(0);
+            if (full_clear) jit->ClearCache();
+            else jit->InvalidateCacheRange(pc, 4);
+        }
+        const auto hits = entry->calls;
+        const auto native_reason = native.Run();
+        const auto baseline_reason = baseline.Run();
+        INFO("prepared=" << expect_prepared << " full_clear=" << full_clear);
+        REQUIRE(native_reason == baseline_reason);
+        REQUIRE(native.GetPC() == baseline.GetPC());
+        REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+        REQUIRE(native.GetVectors() == baseline.GetVectors());
+        REQUIRE(native.GetSP() == baseline.GetSP());
+        REQUIRE(native.GetPstate() == baseline.GetPstate());
+        REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+        REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+        REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+        REQUIRE(native_env.counter_ticks == baseline_env.counter_ticks);
+        if (expect_prepared) {
+            REQUIRE(native_env.counter_ticks == std::vector<std::uint64_t>{18, 14});
+        } else {
+            REQUIRE(native_env.counter_ticks == std::vector<std::uint64_t>{14});
+        }
+        REQUIRE(native_env.charges == baseline_env.charges);
+        REQUIRE(entry->calls == hits + (expect_prepared ? 1 : 0));
+    };
+
+    compare_after_invalidation(true, true); // Unchanged bytes reinstall the flagged stub.
+    native_env.code_mem[2] = baseline_env.code_mem[2] = 0xd503201f; // Replace MRS with NOP.
+    compare_after_invalidation(false, false); // Range invalidation revokes the prepared entry.
+    compare_after_invalidation(false, true); // A full clear cannot reinstall changed bytes.
 }
 
 TEST_CASE("A64 LLVM wall-clock CNTPCT calls stay ordered and virtual ticks reject", "[a64][hot-block][llvm]") {
