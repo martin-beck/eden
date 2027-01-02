@@ -7,6 +7,10 @@
  */
 
 #include <array>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <tuple>
+#include <xmmintrin.h>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -23,6 +27,112 @@ static A32::UserConfig GetUserConfig(ArmTestEnv* testenv) {
     user_config.callbacks = testenv;
     return user_config;
 }
+
+#if defined(__x86_64__) || defined(_M_X64)
+TEST_CASE("A32 cold lookup discards compilation MXCSR status", "[arm][A32]") {
+    struct RestoreHost {
+        const u32 value{_mm_getcsr()};
+        ~RestoreHost() { _mm_setcsr(value); }
+    } restore;
+    const u32 host = (restore.value & ~0x603fU) | 0x2000U;
+
+    for (const bool fast : {false, true}) {
+        struct Env : ArmTestEnv {
+            A32::Jit* jit{};
+            u32 compile_mxcsr[2]{};
+            std::size_t compilations{};
+            std::size_t calls{};
+            std::optional<u32> MemoryReadCode(u32 pc) override {
+                if (pc == 0 || pc == 8) {
+                    if (compilations < 2) compile_mxcsr[compilations] = _mm_getcsr();
+                    ++compilations;
+                    _mm_setcsr(_mm_getcsr() | 0x20U);
+                }
+                return ArmTestEnv::MemoryReadCode(pc);
+            }
+            void CallSVC(u32 immediate) override {
+                REQUIRE(immediate == 0x21);
+                ++calls;
+                jit->HaltExecution(HaltReason::UserDefined1);
+            }
+        } env;
+        env.code_mem = {fast ? 0xe12fff11U : 0xea000000U, 0xe320f000, 0xef000021};
+        A32::UserConfig config = GetUserConfig(&env);
+        if (fast) config.optimizations |= OptimizationFlag::FastDispatch;
+        A32::Jit jit{config};
+        env.jit = &jit;
+
+        const auto run = [&](u32 fpscr) {
+            jit.Reset();
+            jit.Regs()[1] = 8;
+            jit.SetCpsr(0x000001d0);
+            jit.SetFpscr(fpscr);
+            env.ticks_left = 8;
+            _mm_setcsr(host);
+            REQUIRE(jit.Run() == HaltReason::UserDefined1);
+            REQUIRE(_mm_getcsr() == host);
+            REQUIRE(jit.Fpscr() == fpscr);
+            REQUIRE(jit.Regs()[15] == 12);
+            return std::tuple{jit.Regs(), jit.Cpsr(), jit.Fpscr()};
+        };
+        const auto cold = run(0x00400000);
+        REQUIRE(env.compilations == 2);
+        REQUIRE((env.compile_mxcsr[0] & 0x6000U) == 0x2000U); // Initial host lookup.
+        REQUIRE((env.compile_mxcsr[1] & 0x6000U) == 0x4000U); // Guest dispatch miss.
+        const auto warm = run(0x00400000);
+        run(0x00400001);
+        REQUIRE(env.compilations == 2);
+        REQUIRE(env.calls == 3);
+        REQUIRE(cold == warm);
+    }
+}
+
+TEST_CASE("A32 callback FP state survives cold guest lookup", "[arm][A32]") {
+    struct RestoreHost {
+        const u32 value{_mm_getcsr()};
+        ~RestoreHost() { _mm_setcsr(value); }
+    } restore;
+    const u32 host = (restore.value & ~0x603fU) | 0x2000U;
+    struct Env : ArmTestEnv {
+        A32::Jit* jit{};
+        std::size_t calls{};
+        std::size_t compilations{};
+        u32 second_compile_mxcsr{};
+        std::optional<u32> MemoryReadCode(u32 pc) override {
+            if (pc == 0 || pc == 4) {
+                ++compilations;
+                if (pc == 4) second_compile_mxcsr = _mm_getcsr();
+                _mm_setcsr(_mm_getcsr() | 0x20U);
+            }
+            return ArmTestEnv::MemoryReadCode(pc);
+        }
+        void CallSVC(u32 immediate) override {
+            ++calls;
+            if (calls == 1) {
+                REQUIRE(immediate == 0x21);
+                jit->SetFpscr(0x00400001);
+            } else {
+                REQUIRE(immediate == 0x22);
+                jit->HaltExecution(HaltReason::UserDefined1);
+            }
+        }
+    } env;
+    env.code_mem = {0xef000021, 0xef000022, 0xeafffffe};
+    A32::Jit jit{GetUserConfig(&env)};
+    env.jit = &jit;
+    jit.SetCpsr(0x000001d0);
+    jit.SetFpscr(0);
+    env.ticks_left = 8;
+    _mm_setcsr(host);
+    REQUIRE(jit.Run() == HaltReason::UserDefined1);
+    REQUIRE(_mm_getcsr() == host);
+    REQUIRE(env.calls == 2);
+    REQUIRE(env.compilations == 2);
+    REQUIRE((env.second_compile_mxcsr & 0x6000U) == 0x4000U);
+    REQUIRE(jit.Fpscr() == 0x00400001);
+    REQUIRE(jit.Regs()[15] == 8);
+}
+#endif
 
 TEST_CASE("arm: Opt Failure: Const folding in MostSignificantWord", "[arm][A32]") {
     // This was a randomized test-case that was failing.

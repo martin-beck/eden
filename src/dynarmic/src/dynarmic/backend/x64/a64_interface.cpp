@@ -25,6 +25,7 @@
 #include "dynarmic/backend/x64/a64_emit_x64.h"
 #include "dynarmic/backend/x64/a64_jitstate.h"
 #include "dynarmic/backend/x64/block_of_code.h"
+#include "dynarmic/backend/x64/compile_mxcsr_guard.h"
 #include "dynarmic/backend/x64/devirtualize.h"
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
 #include "dynarmic/backend/x64/hot_tier_liveness.h"
@@ -181,7 +182,10 @@ public:
         }();
         const HaltReason hr = [this, current_code_ptr] {
             ::Common::PerformanceProfile::ScopedTimer code_timer{::Common::PerformanceProfile::Metric::JitCode};
-            return block_of_code.RunCode(&jit_state, current_code_ptr);
+            in_jit_code = true;
+            const auto result = block_of_code.RunCode(&jit_state, current_code_ptr);
+            in_jit_code = false;
+            return result;
         }();
         PerformRequestedCacheInvalidation(hr);
         is_executing = false;
@@ -199,7 +203,10 @@ public:
         const CodePtr step_ptr = GetCurrentSingleStep();
         const HaltReason hr = [this, step_ptr] {
             ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitCode};
-            return block_of_code.StepCode(&jit_state, step_ptr);
+            in_jit_code = true;
+            const auto result = block_of_code.StepCode(&jit_state, step_ptr);
+            in_jit_code = false;
+            return result;
         }();
         PerformRequestedCacheInvalidation(hr);
         is_executing = false;
@@ -390,6 +397,8 @@ private:
             return block->entrypoint;
         }
 
+        ScopedCompileGuestMxcsr compile_fp{jit_state.guest_MXCSR, in_jit_code};
+
         constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
             // Immediately evacuate cache
@@ -483,6 +492,7 @@ private:
     std::shared_ptr<HotTier::Liveness> liveness;
 #endif
     bool is_executing = false;
+    bool in_jit_code = false;
     bool invalidate_entire_cache = false;
     boost::icl::interval_set<u64> invalid_cache_ranges;
     std::mutex invalidation_mutex;

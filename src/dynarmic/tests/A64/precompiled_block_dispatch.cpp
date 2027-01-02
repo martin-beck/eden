@@ -1423,6 +1423,178 @@ TEST_CASE("A64 precompiled entry restores host MXCSR after callback", "[a64][hot
     REQUIRE(calls == 1);
 }
 
+TEST_CASE("A64 cold lookup discards compilation MXCSR status", "[a64][hot-block]") {
+    struct RestoreHost {
+        const std::uint32_t value{_mm_getcsr()};
+        ~RestoreHost() { _mm_setcsr(value); }
+    } restore;
+    const std::uint32_t host = (restore.value & ~0x603fU) | 0x6000U;
+    constexpr std::uint64_t first_pc = 0x1040;
+    constexpr std::uint64_t second_pc = first_pc + 8;
+
+    for (const int route : {0, 1, 2}) {
+        const bool prepared_first = route == 1;
+        const bool fast_dispatch = route == 2;
+        struct Env : A64TestEnv {
+            Dynarmic::A64::Jit* jit{};
+            bool change_guest_state{};
+            std::size_t compilations{};
+            std::size_t reads{};
+            std::size_t prepared_calls{};
+            std::uint32_t compile_mxcsr[2]{};
+            std::uint32_t callback_mxcsr{};
+            std::uint32_t prepared_fpcr_after{};
+
+            void CompileBegin() override {
+                if (compilations < 2) compile_mxcsr[compilations] = _mm_getcsr();
+                ++compilations;
+            }
+            void CompileEnd() override { _mm_setcsr(_mm_getcsr() | 0x20U); }
+            std::uint64_t GetCNTPCT() override {
+                const auto index = reads++;
+                if (index == 0 && change_guest_state) {
+                    jit->SetFpcr(0x00400000);
+                    jit->SetFpsr(1);
+                }
+                if (index == 1) {
+                    callback_mxcsr = _mm_getcsr();
+                    jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+                }
+                return index == 0 ? 0x1122334455667788ULL : 0x8877665544332211ULL;
+            }
+        } env;
+        env.change_guest_state = prepared_first;
+        env.code_mem_start_address = first_pc;
+        env.code_mem = {
+            0xd53be020, fast_dispatch ? 0xd61f0040U : 0x14000001U,
+            0xd53be021, 0x14000000,
+        };
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.wall_clock_cntpct = true;
+        config.enable_cycle_counting = false;
+        if (prepared_first) {
+            const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+                first_pc, first_pc, 0x1000, first_pc - 0x1000, 20, {env.code_mem[0], env.code_mem[1]});
+            REQUIRE(candidate);
+            auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+            prepared->load_base = 0x1000;
+            prepared->blocks.push_back({*candidate,
+                [](Dynarmic::A64::Jit& jit, std::int64_t&, void* context) noexcept {
+                    auto& callbacks = *static_cast<Env*>(context);
+                    ++callbacks.prepared_calls;
+                    jit.SetRegister(0, callbacks.GetCNTPCT());
+                    callbacks.prepared_fpcr_after = jit.GetFpcr();
+                    jit.SetPC(second_pc);
+                }, &env, {}});
+            config.precompiled_blocks = prepared;
+        }
+        Dynarmic::A64::Jit jit{config};
+        env.jit = &jit;
+        const auto run = [&](std::uint32_t fpsr) {
+            jit.Reset();
+            jit.SetPC(first_pc);
+            jit.SetRegister(2, second_pc);
+            jit.SetFpcr(0);
+            jit.SetFpsr(fpsr);
+            env.reads = 0;
+            env.ticks_left = 8;
+            _mm_setcsr(host);
+            REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+            REQUIRE(_mm_getcsr() == host);
+            REQUIRE(env.reads == 2);
+            if (prepared_first) {
+                REQUIRE(env.prepared_fpcr_after == 0x00400000U);
+                REQUIRE((env.compile_mxcsr[0] & 0x6000U) == 0x4000U);
+            }
+            REQUIRE(jit.GetFpcr() == (prepared_first ? 0x00400000U : 0U));
+            REQUIRE((env.callback_mxcsr & 0x20U) == 0);
+            REQUIRE((env.callback_mxcsr & 0x6000U) == (prepared_first ? 0x4000U : 0U));
+            REQUIRE(jit.GetFpcr() == (prepared_first ? 0x00400000U : 0U));
+            REQUIRE(jit.GetFpsr() == (prepared_first ? 1U : fpsr));
+            REQUIRE(jit.GetRegister(0) == 0x1122334455667788ULL);
+            REQUIRE(jit.GetRegister(1) == 0x8877665544332211ULL);
+            REQUIRE(jit.GetPC() == second_pc + 4);
+            return std::tuple{jit.GetRegisters(), jit.GetFpcr(), jit.GetFpsr(), jit.GetPC()};
+        };
+        const auto cold = run(0);
+        const auto compiled = env.compilations;
+        REQUIRE(compiled == (prepared_first ? 1 : 2));
+        REQUIRE((env.compile_mxcsr[0] & 0x6000U) == (prepared_first ? 0x4000U : 0x6000U));
+        if (!prepared_first) REQUIRE((env.compile_mxcsr[1] & 0x6000U) == 0U);
+        const auto warm = run(0);
+        run(1);
+        REQUIRE(env.compilations == compiled);
+        REQUIRE(env.prepared_calls == (prepared_first ? 3 : 0));
+        REQUIRE(cold == warm);
+    }
+}
+
+TEST_CASE("A64 CompileBegin FP state survives cold guest lookup", "[a64][hot-block]") {
+    struct RestoreHost {
+        const std::uint32_t value{_mm_getcsr()};
+        ~RestoreHost() { _mm_setcsr(value); }
+    } restore;
+    const std::uint32_t host = (restore.value & ~0x603fU) | 0x6000U;
+    struct Env : A64TestEnv {
+        Dynarmic::A64::Jit* jit{};
+        std::size_t compilations{};
+        std::size_t reads{};
+        std::uint32_t second_compile_mxcsr{};
+        std::uint32_t callback_mxcsr{};
+        void CompileBegin() override {
+            ++compilations;
+            if (compilations == 2) {
+                second_compile_mxcsr = _mm_getcsr();
+                jit->SetFpcr(0x00800000);
+                jit->SetFpsr(1);
+            }
+        }
+        void CompileEnd() override { _mm_setcsr(_mm_getcsr() | 0x20U); }
+        std::uint64_t GetCNTPCT() override {
+            ++reads;
+            callback_mxcsr = _mm_getcsr();
+            jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+            return 0x1122334455667788ULL;
+        }
+    } env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x14000002, 0xd503201f, 0xd53be020, 0x14000000};
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.wall_clock_cntpct = true;
+    config.enable_cycle_counting = false;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+
+    jit.SetPC(0x1040);
+    jit.SetFpcr(0x00400000);
+    jit.SetFpsr(0);
+    env.ticks_left = 8;
+    _mm_setcsr(host);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(_mm_getcsr() == host);
+    REQUIRE(env.compilations == 2);
+    REQUIRE((env.second_compile_mxcsr & 0x6000U) == 0x4000U);
+    REQUIRE((env.callback_mxcsr & 0x6000U) == 0x2000U);
+    REQUIRE((env.callback_mxcsr & 0x20U) == 0);
+    REQUIRE(jit.GetFpcr() == 0x00800000);
+    REQUIRE(jit.GetFpsr() == 1);
+    REQUIRE(jit.GetRegister(0) == 0x1122334455667788ULL);
+
+    jit.Reset();
+    jit.SetPC(0x1040);
+    jit.SetFpcr(0x00400000);
+    jit.SetFpsr(0);
+    env.ticks_left = 8;
+    _mm_setcsr(host);
+    REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(_mm_getcsr() == host);
+    REQUIRE(env.compilations == 2);
+    REQUIRE(jit.GetFpcr() == 0x00400000);
+    REQUIRE(jit.GetFpsr() == 0);
+}
+
 TEST_CASE("A64 opt-in linked dispatch revokes prepared and JIT targets", "[a64][hot-block]") {
     ScopedLinkExperiment experiment;
     A64TestEnv env;

@@ -21,6 +21,7 @@
 #include "dynarmic/backend/x64/a32_jitstate.h"
 #include "dynarmic/backend/x64/block_of_code.h"
 #include "dynarmic/backend/x64/callback.h"
+#include "dynarmic/backend/x64/compile_mxcsr_guard.h"
 #include "dynarmic/backend/x64/devirtualize.h"
 #include "dynarmic/backend/x64/jitstate_info.h"
 #include "dynarmic/common/atomic.h"
@@ -91,7 +92,10 @@ struct Jit::Impl {
         }();
         const HaltReason hr = [this, current_codeptr] {
             ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitCode};
-            return block_of_code.RunCode(&jit_state, current_codeptr);
+            in_jit_code = true;
+            const auto result = block_of_code.RunCode(&jit_state, current_codeptr);
+            in_jit_code = false;
+            return result;
         }();
         PerformRequestedCacheInvalidation(hr);
         jit_interface->is_executing = false;
@@ -105,7 +109,10 @@ struct Jit::Impl {
         const CodePtr step_ptr = GetCurrentSingleStep();
         const HaltReason hr = [this, step_ptr] {
             ::Common::PerformanceProfile::ScopedTimer timer{::Common::PerformanceProfile::Metric::JitCode};
-            return block_of_code.StepCode(&jit_state, step_ptr);
+            in_jit_code = true;
+            const auto result = block_of_code.StepCode(&jit_state, step_ptr);
+            in_jit_code = false;
+            return result;
         }();
         PerformRequestedCacheInvalidation(hr);
         jit_interface->is_executing = false;
@@ -201,6 +208,8 @@ private:
         if (auto block = emitter.GetBasicBlock(descriptor))
             return *block;
 
+        ScopedCompileGuestMxcsr compile_fp{jit_state.guest_MXCSR, in_jit_code};
+
         constexpr size_t MINIMUM_REMAINING_CODESIZE = 1 * 1024 * 1024;
         if (block_of_code.SpaceRemaining() < MINIMUM_REMAINING_CODESIZE) {
             invalidate_entire_cache = true;
@@ -268,6 +277,7 @@ private:
     // Keep it here in order to not mess with initializer lists
     const A32::UserConfig conf;
     Jit* jit_interface;
+    bool in_jit_code = false;
 
     // Requests made during execution to invalidate the cache are queued up here.
     bool invalidate_entire_cache = false;
