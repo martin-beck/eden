@@ -17,6 +17,7 @@
 #endif
 #include <Windows.h>
 #include <bcrypt.h>
+#include "dynarmic/backend/x64/aot_pilot_fixture.h"
 #endif
 
 #include "dynarmic/backend/x64/llvm_hot_tier.h"
@@ -309,7 +310,7 @@ std::uint64_t RuntimeOrcModuleCount() {
     return runtime_orc_modules.load(std::memory_order_relaxed);
 }
 
-PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std::uint64_t load_base,
+PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256) {
     auto blocks = std::make_shared<PrecompiledBlockSet>();
@@ -320,78 +321,97 @@ PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std:
     blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
     blocks->enable_cycle_counting = config.enable_cycle_counting;
     blocks->wall_clock_cntpct = config.wall_clock_cntpct;
-    constexpr std::uint64_t pilot_base = 0x1000;
-    constexpr std::uint64_t pilot_pc = 0x1040;
-    constexpr std::array<std::uint32_t, 2> pilot_words{0x91000400, 0x17ffffff};
-    if (!config.callbacks || load_base != pilot_base || candidate.ImageOffset() != pilot_pc - pilot_base ||
-        candidate.ByteSize() != pilot_words.size() * sizeof(std::uint32_t) ||
+    if (!config.callbacks || load_base != Pilot::load_base || candidates.size() != Pilot::blocks.size() ||
         !config.enable_cycle_counting || config.wall_clock_cntpct || config.check_halt_on_memory_access) {
-        return {blocks, 1};
+        return {blocks, candidates.size()};
     }
-    const auto location = candidate.Validate(*config.callbacks, load_base);
-    if (!location || location->UniqueHash() != pilot_pc) return {blocks, 1};
-    for (std::size_t i = 0; i < pilot_words.size(); ++i) {
-        if (config.callbacks->MemoryReadCode(pilot_pc + i * 4) != pilot_words[i]) return {blocks, 1};
-    }
+    const auto reject_artifact = [&] { return PreparedBatch{blocks, candidates.size()}; };
     try {
-        if (!dll_path.is_absolute()) return {blocks, 1};
+        if (!dll_path.is_absolute()) return reject_artifact();
         const HANDLE file = CreateFileW(dll_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return {blocks, 1};
+        if (file == INVALID_HANDLE_VALUE) return reject_artifact();
         struct CloseFile {
             HANDLE file;
             ~CloseFile() { CloseHandle(file); }
         } close_file{file};
         FILE_ID_INFO verified_id{};
         if (!GetFileInformationByHandleEx(file, FileIdInfo, &verified_id, sizeof(verified_id))) {
-            return {blocks, 1};
+            return reject_artifact();
         }
         LARGE_INTEGER size{};
         if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 8 * 1024 * 1024) {
-            return {blocks, 1};
+            return reject_artifact();
         }
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size.QuadPart));
         DWORD read{};
         if (!ReadFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr) || read != bytes.size()) {
-            return {blocks, 1};
+            return reject_artifact();
         }
         std::array<std::uint8_t, 32> digest{};
         if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes.data(), static_cast<ULONG>(bytes.size()),
                        digest.data(), static_cast<ULONG>(digest.size())) < 0 || digest != expected_sha256) {
-            return {blocks, 1};
+            return reject_artifact();
         }
         const HMODULE module = LoadLibraryExW(dll_path.c_str(), nullptr,
                                               LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!module) return {blocks, 1};
+        if (!module) return reject_artifact();
         std::shared_ptr<void> owner{module, [](void* handle) { FreeLibrary(static_cast<HMODULE>(handle)); }};
         std::wstring loaded_path(32768, L'\0');
         const DWORD length = GetModuleFileNameW(module, loaded_path.data(), static_cast<DWORD>(loaded_path.size()));
-        if (length == 0 || length == loaded_path.size()) return {blocks, 1};
+        if (length == 0 || length == loaded_path.size()) return reject_artifact();
         loaded_path.resize(length);
         const HANDLE loaded_file = CreateFileW(loaded_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (loaded_file == INVALID_HANDLE_VALUE) return {blocks, 1};
+        if (loaded_file == INVALID_HANDLE_VALUE) return reject_artifact();
         CloseFile close_loaded{loaded_file};
         FILE_ID_INFO loaded_id{};
         if (!GetFileInformationByHandleEx(loaded_file, FileIdInfo, &loaded_id, sizeof(loaded_id)) ||
             loaded_id.VolumeSerialNumber != verified_id.VolumeSerialNumber ||
             std::memcmp(loaded_id.FileId.Identifier, verified_id.FileId.Identifier,
                         sizeof(verified_id.FileId.Identifier)) != 0) {
-            return {blocks, 1};
+            return reject_artifact();
         }
-        const auto export_address = GetProcAddress(module, "a64_integer_loop");
-        if (!export_address) return {blocks, 1};
-        auto bridge = std::make_shared<Bridge>(nullptr, nullptr, config.callbacks, config.tpidrro_el0,
-                                               false, true, false, Liveness::AcquireFromEnv(),
-                                               location->UniqueHash(), config.processor_id);
-        bridge->aot_entry = reinterpret_cast<LLVMIntegerLoop::Entry>(export_address);
-        bridge->aot_cycles = pilot_words.size();
-        bridge->module_owner = std::move(owner);
-        blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
+        std::array<LLVMIntegerLoop::Entry, Pilot::blocks.size()> entries{};
+        for (std::size_t i = 0; i < Pilot::blocks.size(); ++i) {
+            const auto& spec = Pilot::blocks[i];
+            const auto exported = GetProcAddress(module, spec.metadata);
+            const auto entry = GetProcAddress(module, spec.entry);
+            if (!exported || !entry) return reject_artifact();
+            Pilot::Metadata actual{};
+            std::memcpy(actual.data(), exported, sizeof(actual));
+            if (actual != Pilot::ExpectedMetadata(spec, sizeof(ProbeState))) return reject_artifact();
+            entries[i] = reinterpret_cast<LLVMIntegerLoop::Entry>(entry);
+        }
+        const auto liveness = Liveness::AcquireFromEnv();
+        std::size_t rejected = 0;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto& candidate = candidates[i];
+            const auto& spec = Pilot::blocks[i];
+            if (candidate.ImageOffset() != spec.pc - Pilot::load_base ||
+                candidate.ByteSize() != spec.words.size() * sizeof(std::uint32_t)) {
+                ++rejected;
+                continue;
+            }
+            const auto location = candidate.Validate(*config.callbacks, load_base);
+            if (!location || location->UniqueHash() != spec.pc ||
+                config.callbacks->MemoryReadCode(spec.pc) != spec.words[0] ||
+                config.callbacks->MemoryReadCode(spec.pc + 4) != spec.words[1]) {
+                ++rejected;
+                continue;
+            }
+            auto bridge = std::make_shared<Bridge>(nullptr, nullptr, config.callbacks, config.tpidrro_el0,
+                                                   false, true, false, liveness,
+                                                   location->UniqueHash(), config.processor_id);
+            bridge->aot_entry = entries[i];
+            bridge->aot_cycles = spec.words.size();
+            bridge->module_owner = owner;
+            blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
+        }
+        return {std::move(blocks), rejected};
     } catch (...) {
-        return {blocks, 1};
+        return reject_artifact();
     }
-    return {std::move(blocks), 0};
 }
 #endif
 

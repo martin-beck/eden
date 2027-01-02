@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+
+namespace Dynarmic::A64::HotTier::Pilot {
+
+inline constexpr std::uint64_t load_base = 0x1000;
+inline constexpr std::uint64_t magic = 0x41544f5f41363431;
+inline constexpr std::uint64_t version = 1;
+
+struct BlockSpec {
+    std::uint64_t pc;
+    std::array<std::uint32_t, 2> words;
+    const char* entry;
+    const char* metadata;
+};
+
+inline constexpr std::array<BlockSpec, 3> blocks{{
+    {0x1040, {0x91000400, 0x17ffffff}, "aot_integer_0", "aot_metadata_0"}, // ADD X0,#1; B to ADD
+    {0x1080, {0xca020021, 0x14000000}, "aot_integer_1", "aot_metadata_1"}, // EOR X1,X1,X2; B .
+    {0x10c0, {0x7100103f, 0x54000508}, "aot_integer_2", "aot_metadata_2"}, // Amberlith rank 124, rebased CMP W1,#4; B.HI
+}};
+
+using Metadata = std::array<std::uint64_t, 9>;
+
+constexpr Metadata ExpectedMetadata(const BlockSpec& spec, std::uint64_t state_size) {
+    return {magic, version, load_base, spec.pc, spec.words.size(),
+            spec.words[0], spec.words[1], state_size, blocks.size()};
+}
+
+} // namespace Dynarmic::A64::HotTier::Pilot

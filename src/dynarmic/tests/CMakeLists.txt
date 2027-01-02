@@ -109,12 +109,17 @@ if (DYNARMIC_LLVM_AOT_PILOT_TEST)
         target_compile_options(dynarmic_aot_pilot_emitter PRIVATE /volatile:ms)
     endif()
 
-    set(AOT_PILOT_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot.obj")
+    set(AOT_PILOT_OBJECTS
+        "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot_0.obj"
+        "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot_1.obj"
+        "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot_2.obj")
     set(AOT_PILOT_DLL "${CMAKE_CURRENT_BINARY_DIR}/aot_pilot.dll")
-    add_custom_command(OUTPUT "${AOT_PILOT_DLL}"
-        COMMAND $<TARGET_FILE:dynarmic_aot_pilot_emitter> "${AOT_PILOT_OBJECT}"
-        COMMAND "${LLVM_LLD_LINK}" /dll /noentry /Brepro /machine:x64 /export:a64_integer_loop
-                "/out:${AOT_PILOT_DLL}" "${AOT_PILOT_OBJECT}"
+    add_custom_command(OUTPUT "${AOT_PILOT_DLL}" BYPRODUCTS ${AOT_PILOT_OBJECTS}
+        COMMAND $<TARGET_FILE:dynarmic_aot_pilot_emitter> "${CMAKE_CURRENT_BINARY_DIR}"
+        COMMAND "${LLVM_LLD_LINK}" /dll /noentry /Brepro /machine:x64
+                /export:aot_integer_0 /export:aot_integer_1 /export:aot_integer_2
+                /export:aot_metadata_0 /export:aot_metadata_1 /export:aot_metadata_2
+                "/out:${AOT_PILOT_DLL}" ${AOT_PILOT_OBJECTS}
         DEPENDS dynarmic_aot_pilot_emitter
         VERBATIM)
     add_custom_target(dynarmic_aot_pilot_fixture DEPENDS "${AOT_PILOT_DLL}")

@@ -32,7 +32,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
 // Trusted local test fixture only, not a production artifact loader. The digest
 // detects fixture mismatch; it does not attest the mapped image or its ABI.
 // No translation or ORC compilation occurs in this loader.
-PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std::uint64_t load_base,
+PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256);
 std::uint64_t RuntimeOrcModuleCount();
