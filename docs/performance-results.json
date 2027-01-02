@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-bridge-warm-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed workstation synthetic bridge diagnostic",
+      "experiment": "Amberlith rank-124 pinned AOT generic versus sparse state transfer",
+      "workload": "WOHNZIMMER; warmed two-instruction block; 20 paired alternating rounds, 40 samples per arm, 2,097,152 entries per sample; no ROM execution",
+      "candidate": "Sparse median 138.888 ns/entry; 20 paired round differences favor sparse; 21.53% median paired reduction",
+      "baseline": "Generic median 176.979 ns/entry; median paired difference 38.138 ns/entry (round range 37.508-38.906)",
+      "assessment": "Exit 0, no timeout, empty stderr, pinned DLL and binary, six calibration steps reaching at least 250 ms in both arms, equal per-round checksums, 20 round-end full-state markers and zero runtime ORC. Independent audit accepted the 110-line trace. One correlated session with setup and Jit::Run inside the timed loop; full state is checked after each round, not each sample. The manifest retains performance_admitted=false: this is a synthetic bridge observation, not an isolated copy cost, cold-start result, ROM result, or whole-game speedup. Archived owner evidence does not independently prove continuous lock occupancy.",
+      "review": "Reviewed independently; synthetic bridge only, ROM inference excluded",
+      "source_sha256": "f8707d8f5445d0b1e7ece599ef13419cff48634376055648cc5bc1eac3ccbd32",
+      "source": {"path": "../../benchmarks/aot-r124-bridge-warm-20270102/manifest.json", "label": "aot-r124-bridge-warm-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-nro-a5-link-live-20270102",
       "domain": "CPU",
       "kind": "Reviewed instrumented ROM route diagnostic",
