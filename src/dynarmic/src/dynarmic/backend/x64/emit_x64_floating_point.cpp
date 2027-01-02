@@ -1707,6 +1707,24 @@ static void EmitFPToFixed(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
                 if (!unsigned_) {
                     const Xbyak::Xmm scratch = ctx.reg_alloc.ScratchXmm(code);
 
+                    if constexpr (fsize == 32) {
+                        if (truncating && (fbits == 0 || fbits == 3)) {
+                            Xbyak::Label invalid, continue_conversion;
+                            code.movq(result, src);
+                            code.and_(result, code.Const(qword, f64_non_sign_mask));
+                            code.cmp(result, code.Const(qword, 0x7ff0000000000000ULL));
+                            code.ja(invalid);
+                            code.movq(result, src);
+                            code.test(result, result);
+                            code.js(continue_conversion);
+                            code.cmp(result, code.Const(qword, f64_max_s32));
+                            code.jbe(continue_conversion);
+                            code.L(invalid);
+                            code.or_(dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_fpsr_exc], 1);
+                            code.L(continue_conversion);
+                        }
+                    }
+
                     ZeroIfNaN<64>(code, src, scratch);
                     code.minsd(src, code.Const(xword, f64_max_s32));
                     // maxsd not required as cvttsd2si results in 0x8000'0000 when out of range

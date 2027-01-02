@@ -2300,8 +2300,11 @@ public:
                         LLVMBuildICmp(builder, LLVMIntEQ,
                             LLVMBuildAnd(builder, bits, LLVMConstInt(i64, 0x8000000000000000ULL, 0), "sign_bit"),
                             LLVMConstInt(i64, 0, 0), "positive_sign"), "positive_clamp");
+                    auto* invalid = LLVMBuildOr(builder, nan,
+                        LLVMBuildOr(builder, negative_overflow, positive_overflow, "signed_single_overflow"),
+                        "signed_single_invalid");
                     LLVMBuildStore(builder, LLVMBuildOr(builder, LLVMBuildLoad2(builder, i64, fpsr_slot, "fpsr"),
-                        LLVMBuildZExt(builder, negative_overflow, i64, "invalid_bit"), "signed_single_fpsr"), fpsr_slot);
+                        LLVMBuildZExt(builder, invalid, i64, "invalid_bit"), "signed_single_fpsr"), fpsr_slot);
                     auto* sanitized = LLVMBuildSelect(builder, LLVMBuildOr(builder, nan, negative_overflow,
                         "invalid_input"), LLVMConstReal(double_type, 0.0),
                         LLVMBuildSelect(builder, positive_overflow, LLVMConstReal(double_type, 2147483647.0),

@@ -2849,6 +2849,93 @@ TEST_CASE("A64: LLVM double-to-signed-long conversion differential", "[a64][llvm
     }
 }
 
+TEST_CASE("A64: LLVM isolated single-to-signed-word exceptions", "[a64][llvm-probe]") {
+    struct Pattern {
+        std::uint32_t unscaled;
+        std::uint32_t scaled;
+        bool invalid;
+    };
+    constexpr std::array patterns{
+        Pattern{0x4effffff, 0x4d7fffff, false}, // Largest representable below +2^31.
+        Pattern{0x4f000000, 0x4d800000, true},  // +2^31 after scaling.
+        Pattern{0x7f800000, 0x7f800000, true},  // +infinity.
+        Pattern{0xcf000000, 0xcd800000, false}, // -2^31 is valid.
+        Pattern{0xcf000001, 0xcd800001, true},  // Negative overflow.
+        Pattern{0xff800000, 0xff800000, true},  // -infinity.
+        Pattern{0x7fc00001, 0x7fc00001, true},  // Quiet NaN.
+        Pattern{0xffc00001, 0xffc00001, true},  // Negative quiet NaN.
+        Pattern{0x7f800001, 0x7f800001, true},  // Signaling NaN.
+        Pattern{0xff800001, 0xff800001, true},  // Negative signaling NaN.
+        Pattern{0x80000000, 0x80000000, false}, // Negative zero.
+        Pattern{0x3fe00000, 0x3e000000, false}, // Inexact +1.75 / +0.125.
+    };
+    for (const bool scaled : {false, true}) {
+        for (const bool scalar_destination : {false, true}) {
+            A64TestEnv env;
+            A64::UserConfig config{};
+            const auto code = scaled ? (scalar_destination ? 0x5f3dfc20U : 0x1e18f420U) :
+                                       (scalar_destination ? 0x5ea1b820U : 0x1e380020U);
+            auto block = MakeLoop(env, config, {code, 0xb5ffffe9}); // fcvtzs {w0/s0}, s1[, #3]; cbnz x9, start
+            REQUIRE(SupportedOperations(block));
+            REQUIRE(SupportedTerminal(block));
+            REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+                return inst.GetOpcode() == IR::Opcode::FPSingleToFixedS32;
+            }) == 1);
+            LLVMIntegerLoop probe{block};
+            A64::Jit baseline{config};
+            for (std::size_t mode = 0; mode < 16; ++mode) {
+                for (std::size_t index = 0; index < patterns.size(); ++index) {
+                    ProbeState state{};
+                    state.vector[1] = {scaled ? patterns[index].scaled : patterns[index].unscaled,
+                                       0xdeadbeefdeadbeefULL};
+                    state.vector[0] = {0xfeedfacecafebabeULL, 0x123456789abcdef0ULL};
+                    state.reg[0] = 0xfeedfacecafebabeULL;
+                    state.reg[9] = index % 2;
+                    state.ticks = block.CycleCount();
+                    state.nzcv = 0xa0000000;
+                    state.sp = 0x12340000;
+                    state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+                    state.fpsr = 0;
+#if defined(__x86_64__) || defined(_M_X64)
+                    const auto host_mxcsr = _mm_getcsr();
+#endif
+                    probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+                    REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+                    baseline.SetVector(0, {0xfeedfacecafebabeULL, 0x123456789abcdef0ULL});
+                    baseline.SetVector(1, {scaled ? patterns[index].scaled : patterns[index].unscaled,
+                                           0xdeadbeefdeadbeefULL});
+                    baseline.SetRegister(0, 0xfeedfacecafebabeULL);
+                    baseline.SetRegister(9, index % 2);
+                    baseline.SetSP(0x12340000);
+                    baseline.SetPC(0);
+                    baseline.SetPstate(0xa0000000);
+                    baseline.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
+                    baseline.SetFpsr(0);
+                    env.ticks_left = block.CycleCount();
+                    baseline.Run();
+                    INFO("scaled=" << scaled << " scalar=" << scalar_destination << " mode=" << mode
+                         << " source=0x" << std::hex << (scaled ? patterns[index].scaled : patterns[index].unscaled)
+                         << " tier_fpsr=0x" << state.fpsr << " baseline_fpsr=0x" << baseline.GetFpsr());
+                    REQUIRE(state.fpsr == baseline.GetFpsr());
+                    REQUIRE((baseline.GetFpsr() & 1) == static_cast<std::uint32_t>(patterns[index].invalid));
+                    REQUIRE(state.reg == baseline.GetRegisters());
+                    for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                        INFO("vector=" << vec);
+                        REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+                    }
+                    REQUIRE(state.sp == baseline.GetSP());
+                    REQUIRE(state.nzcv == baseline.GetPstate());
+                    REQUIRE(state.fpcr == baseline.GetFpcr());
+                    REQUIRE(state.pc == baseline.GetPC());
+                    REQUIRE(state.ticks == env.ticks_left);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("A64: LLVM single-to-signed-word truncation differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
