@@ -127,16 +127,18 @@ if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_b
     throw new Error('Invalid offline artifact pilot status');
 }
 if (!batch7 ||
-    batch7.status !== 'local original-address fixture and reviewed separate loader phase-2 source; no seven-block ROM execution result' ||
+    batch7.status !== 'local original-address fixture and committed default-off NRO loader route; no seven-block ROM execution result' ||
     JSON.stringify(batch7.ranks) !== JSON.stringify([19, 56, 124, 139, 141, 213, 230]) ||
     batch7.load_base !== data.load_base ||
     batch7.dll_sha256 !== '146e321f2c97e4d4875f0d44880510c883a7aee67ec19fef158f3c9b6a3f927d' ||
     batch7.artifact_commit !== '04fc7557d640d12f5de6c7f0e533b60db80da4e6' ||
     batch7.differential_commit !== '4c552a0ad9902981d40f21080fe6413d10f59cbd' ||
+    batch7.integration_commit !== '78b5a9e95ac967d890832b93bdeeec1e2cd16b6e' ||
     batch7.fixture_source !== 'src/dynarmic/src/dynarmic/backend/x64/aot_batch_fixture.h' ||
     batch7.test_source !== 'src/dynarmic/tests/A64/aot_batch.cpp' ||
     batch7.opt_in !== 'EDEN_A64_AOT_BATCH7=1' ||
-    !batch7.loader_phase2.includes('separate uncommitted producer worktree') ||
+    !batch7.loader_phase2.includes('committed in main Eden at the integration commit') ||
+    !batch7.loader_phase2.includes('No live NRO seven-block installation') ||
     !batch7.local_test_scope.includes('four test cases') ||
     batch7.rom_call_sites_measured !== false ||
     batch7.rom_native_entries_measured !== false ||
@@ -706,7 +708,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <section><h2>Seven-block offline AOT batch</h2><dl>
 <div><dt>Original-address pinned ranks</dt><dd>${batch7.ranks.map(integer).join(', ')}<small>Integer/control-flow local fixture at load base ${escape(batch7.load_base)}; default-off <code>${escape(batch7.opt_in)}</code></small></dd></div>
 <div><dt>Eden ROM call sites and native entries</dt><dd>Not measured<small>No seven-block ROM launch, route trace, or performance result</small></dd></div>
-</dl><p class="meta">${escape(batch7.local_test_scope)} The local DLL SHA-256 is <code>${escape(batch7.dll_sha256)}</code>; artifact commit <code>${escape(batch7.artifact_commit)}</code>, differential-test commit <code>${escape(batch7.differential_commit)}</code>. Source: <code>${escape(batch7.fixture_source)}</code> and <code>${escape(batch7.test_source)}</code> in those commits. ${escape(batch7.loader_phase2)} This batch is not an increase to the top-10,000 offline census or a claim that seven blocks executed in Eden.</p></section>
+</dl><p class="meta">${escape(batch7.local_test_scope)} The local DLL SHA-256 is <code>${escape(batch7.dll_sha256)}</code>; artifact commit <code>${escape(batch7.artifact_commit)}</code>, differential-test commit <code>${escape(batch7.differential_commit)}</code>, NRO loader integration commit <code>${escape(batch7.integration_commit)}</code>. Source: <code>${escape(batch7.fixture_source)}</code> and <code>${escape(batch7.test_source)}</code> in those commits. ${escape(batch7.loader_phase2)} This batch is not an increase to the top-10,000 offline census or a claim that seven blocks executed in Eden.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
