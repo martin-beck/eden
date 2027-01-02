@@ -119,6 +119,26 @@
     "performance_comparison": false,
     "evidence": "A separate opt-in rank-124 ROM diagnostic timed out after 120 seconds. All 116 parseable schema-2 records are non-final; through the last snapshot, no precompiled block entry or tier transition was observed. The 710 passing cases are partial and no game verdict or full-game AOT count exists."
   },
+  "pinned_aot_nro_linked_run": {
+    "status": "compatibility_complete_untraced",
+    "source": "../../benchmarks/aot-r124-nro-a4-link-20270102/manifest.json",
+    "manifest_sha256": "a243ebc41f4b32edee5b8a32614f0c9294e3603303e4c2686177f0aa0742dc0b",
+    "log_source": "../../benchmarks/aot-r124-nro-a4-link-20270102/run-01.log",
+    "log_sha256": "102098f252e34bb1b723cdf7da3cc0b1777427a17cfa25fceef4084f80be0372",
+    "pinned_rank": 124,
+    "installed_blocks": 1,
+    "passed": 969,
+    "failed": 0,
+    "skipped": 20,
+    "crashed": 0,
+    "frames_passed": 120,
+    "judged_frames_passed": 5,
+    "guest_session_ns": "535859471700",
+    "measured_precompiled_entries": null,
+    "measured_precompiled_to_jit_transitions": null,
+    "performance_comparison": false,
+    "evidence": "The opt-in pinned DLL installed and the linked/default-fast-dispatch ROM route completed the same 989-case signature as its Dynarmic-only control, including 120 frames and five judged passes. No native block entry or tier transition was traced. The single session timer includes guest execution and runtime JIT work, but not earlier NRO loading or DLL installation; it is descriptive, not a performance comparison."
+  },
   "families": [
     {
       "name": "Integer",

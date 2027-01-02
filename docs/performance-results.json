@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-nro-a4-link-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed workstation compatibility diagnostic",
+      "experiment": "Amberlith pinned rank-124 AOT with linked and default fast dispatch (a4)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; opt-in linked plus fast dispatch, RSB disabled",
+      "candidate": "Pinned DLL installation logged; 969 passed, 20 skipped, 120 frames and five judged frames passed; guest-session timer 535.859 s",
+      "baseline": "Same executable/NRO and case signature as b1 control (421.210 s), but single unbracketed and differently routed runs",
+      "assessment": "Compatibility-complete under this opt-in route: exit 0, no timeout, 989-case signature matches b1. One installed-block marker does not establish a native block entry; entries and transitions were not measured. The timer includes guest execution, graphics and runtime JIT work but excludes earlier NRO loading and AOT installation. Descriptive only, excluded from performance comparisons; no causal speedup or slowdown claim.",
+      "review": "Reviewed independently; compatibility only, no performance claim",
+      "source_sha256": "a243ebc41f4b32edee5b8a32614f0c9294e3603303e4c2686177f0aa0742dc0b",
+      "source": {"path": "../../benchmarks/aot-r124-nro-a4-link-20270102/manifest.json", "label": "aot-r124-nro-a4-link-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-nro-b1-baseline-20270102",
       "domain": "CPU",
       "kind": "Reviewed workstation timed reference",
@@ -9,7 +22,7 @@
       "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile; no AOT opt-in; loaded RNG seed 369",
       "candidate": "Guest-session timer 421.210 s; run wall 423.488 s",
       "baseline": "Executable SHA-256 DAEDFD3D6BA43B64...; a2 AOT attempt timed out without a comparable timer",
-      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Same binary, NRO, Vulkan settings and loaded seed as a2, with no AOT installation marker. The pre-main-thread-Run-to-DONE timer includes game, graphics and runtime JIT work, not isolated CPU execution. One descriptive Dynarmic-only reference; a2 and a3 are incomplete, so no paired speedup or slowdown ratio is admitted.",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Same binary, NRO, Vulkan settings and loaded seed as a2/a4, with no AOT installation marker. The pre-main-thread-Run-to-DONE timer includes game, graphics and runtime JIT work, not isolated CPU execution. One descriptive Dynarmic-only reference; a2/a3 are incomplete and a4 is unbracketed with no AOT entry measurement, so no paired performance ratio is admitted.",
       "review": "Reviewed independently; descriptive reference only",
       "source_sha256": "4866a0f2c636ecb4efcfb5f4720a3d9ad69a3d30fa32ea929ff221cc1230dfb0",
       "source": {"path": "../../benchmarks/aot-r124-nro-b1-20270102/manifest.json", "label": "aot-r124-nro-b1-20270102/manifest.json (local)"}
