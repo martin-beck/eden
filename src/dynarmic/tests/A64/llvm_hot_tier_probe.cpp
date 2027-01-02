@@ -2849,6 +2849,124 @@ TEST_CASE("A64: LLVM double-to-signed-long conversion differential", "[a64][llvm
     }
 }
 
+TEST_CASE("A64: LLVM directed double-to-signed-long differential", "[a64][llvm-probe]") {
+    struct Form {
+        std::uint32_t instruction;
+        std::size_t source;
+        std::size_t destination;
+        FP::RoundingMode rounding;
+    };
+    constexpr std::array forms{
+        Form{0x9e7003c3, 30, 3, FP::RoundingMode::TowardsMinusInfinity}, // pinned rank 8032
+        Form{0x9e6803a6, 29, 6, FP::RoundingMode::TowardsPlusInfinity},  // pinned rank 8032
+        Form{0x9e7003c5, 30, 5, FP::RoundingMode::TowardsMinusInfinity}, // pinned rank 8448
+        Form{0x9e6803e4, 31, 4, FP::RoundingMode::TowardsPlusInfinity},  // pinned rank 8448
+        Form{0x9e700000, 0, 0, FP::RoundingMode::TowardsMinusInfinity},  // x0, d0
+        Form{0x9e680021, 1, 1, FP::RoundingMode::TowardsPlusInfinity},   // x1, d1
+    };
+    constexpr std::array patterns{
+        std::uint64_t{0}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{1}, std::uint64_t{0x8000000000000001ULL},
+        std::uint64_t{0x000fffffffffffffULL}, std::uint64_t{0x800fffffffffffffULL},
+        std::uint64_t{0x0010000000000000ULL}, std::uint64_t{0x8010000000000000ULL},
+        std::bit_cast<std::uint64_t>(0.5), std::bit_cast<std::uint64_t>(1.5),
+        std::bit_cast<std::uint64_t>(-0.5), std::bit_cast<std::uint64_t>(-1.5),
+        std::uint64_t{0x43dfffffffffffffULL}, std::uint64_t{0x43e0000000000000ULL},
+        std::uint64_t{0x43e0000000000001ULL}, std::uint64_t{0xc3e0000000000000ULL},
+        std::uint64_t{0xc3e0000000000001ULL}, std::uint64_t{0x7fefffffffffffffULL},
+        std::uint64_t{0x7ff0000000000000ULL}, std::uint64_t{0xfff0000000000000ULL},
+        std::uint64_t{0x7ff8000000000001ULL}, std::uint64_t{0xfff8000000000001ULL},
+        std::uint64_t{0x7ff0000000000001ULL}, std::uint64_t{0xfff0000000000001ULL},
+    };
+    std::mt19937_64 random{0x9e7003c3};
+    for (const auto& form : forms) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        auto block = MakeLoop(env, config, {form.instruction, 0xb5ffffe9}); // cbnz x9, start
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 && inst.GetArg(1).IsImmediate() &&
+                   inst.GetArg(1).GetImmediateAsU64() == 0 && inst.GetArg(2).IsImmediate() &&
+                   inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(form.rounding);
+        }) == 1);
+        for (const auto& inst : block.instructions) {
+            if (inst.GetOpcode() != IR::Opcode::FPDoubleToFixedS64) continue;
+            REQUIRE_FALSE(SupportedOperationWithFeatures(inst, Backend::X64::HostFeature{}));
+            REQUIRE_FALSE(SupportedOperationWithFeatures(inst, Backend::X64::HostFeature::SSE41));
+            REQUIRE(SupportedOperationWithFeatures(inst,
+                Backend::X64::HostFeature::SSE41 | Backend::X64::HostFeature::AVX));
+            REQUIRE_FALSE(SupportedOperationWithFeatures(inst,
+                Backend::X64::HostFeature::SSE41 | Backend::X64::HostFeature::AVX |
+                Backend::X64::HostFeature::AVX512_OrthoFloat));
+        }
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < patterns.size() * 16 + 512; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            const auto input = trial < patterns.size() * 16 ? patterns[trial % patterns.size()] : random();
+            state.vector[form.source][0] = input;
+            state.reg[9] = 0;
+            state.ticks = block.CycleCount();
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            const auto mode = (trial / patterns.size()) % 16;
+            state.fpcr = ((mode % 4) << 22) | (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+            constexpr std::array<std::uint64_t, 5> sticky_flags{0, 0x10, 0x80, 0x81, 0x08000000};
+            state.fpsr = sticky_flags[trial % sticky_flags.size()];
+            const auto initial = state;
+            FP::FPSR software_fpsr{static_cast<std::uint32_t>(initial.fpsr)};
+            const auto software_result = FP::FPToFixed<std::uint64_t>(64, input, 0, false,
+                FP::FPCR{static_cast<std::uint32_t>(initial.fpcr)}, form.rounding, software_fpsr);
+#if defined(__x86_64__) || defined(_M_X64)
+            const auto host_mxcsr = _mm_getcsr();
+#endif
+            probe.Run(&state);
+#if defined(__x86_64__) || defined(_M_X64)
+            REQUIRE(_mm_getcsr() == host_mxcsr);
+#endif
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("instruction=0x" << std::hex << form.instruction << " input=0x" << input
+                 << " trial=" << std::dec << trial << " fpcr=" << initial.fpcr);
+            REQUIRE(state.reg[form.destination] == software_result);
+            REQUIRE(state.reg[form.destination] == baseline.GetRegister(form.destination));
+            REQUIRE(state.reg == baseline.GetRegisters());
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+        }
+    }
+    A64TestEnv env;
+    A64::UserConfig config{};
+    for (const auto unsupported : {
+             0x9e58fc20U, // fcvtzs x0, d1, #1
+             0x9e600020U, // fcvtns x0, d1
+         }) {
+        auto rejected = MakeLoop(env, config, {unsupported, 0x14000000});
+        REQUIRE(std::any_of(rejected.instructions.begin(), rejected.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64;
+        }));
+        REQUIRE_FALSE(SupportedOperations(rejected));
+    }
+}
+
 TEST_CASE("A64: LLVM isolated single-to-signed-word exceptions", "[a64][llvm-probe]") {
     struct Pattern {
         std::uint32_t unscaled;

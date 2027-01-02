@@ -212,6 +212,28 @@ std::uint64_t ProbeDoubleToSignedTieAway(std::uint64_t bits, ProbeState* state) 
     return result;
 }
 
+std::uint64_t ProbeDoubleToSignedDirected(std::uint64_t bits, ProbeState* state, std::uint64_t rounding) {
+    ScopedProbeHostMxcsr host_fp;
+    // The x64 rounded conversion saturates positive overflow and quiet NaNs without a new IOC.
+    if (bits >= 0x43e0000000000000ULL && bits <= 0x7ff0000000000000ULL) {
+        return 0x7fffffffffffffffULL;
+    }
+    if ((bits & 0x7ff8000000000000ULL) == 0x7ff8000000000000ULL) {
+        return 0;
+    }
+    FP::FPSR fpsr{static_cast<std::uint32_t>(state->fpsr)};
+    const auto result = FP::FPToFixed<std::uint64_t>(64, bits, 0, false,
+        FP::FPCR{static_cast<std::uint32_t>(state->fpcr)}, static_cast<FP::RoundingMode>(rounding), fpsr);
+    auto flags = fpsr.Value();
+    const auto magnitude = bits & 0x7fffffffffffffffULL;
+    if ((state->fpcr & (1ULL << 24)) && magnitude != 0 && magnitude < 0x0010000000000000ULL) {
+        // The x64 directed conversion flushes subnormals without raising IDC.
+        flags = (flags & ~0x80U) | (static_cast<std::uint32_t>(state->fpsr) & 0x80U);
+    }
+    state->fpsr = flags;
+    return result;
+}
+
 std::uint32_t ProbeDoubleToSignedWordFallback(std::uint64_t bits, ProbeState* state) {
     ScopedProbeHostMxcsr host_fp;
     if (bits >= 0x41e0000000000000ULL && bits <= 0x7ff0000000000000ULL) {
@@ -501,7 +523,12 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                  (features & Backend::X64::HostFeature::SSE41) == Backend::X64::HostFeature::SSE41 &&
                  inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity)) ||
                 (inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 &&
-                 inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieAwayFromZero)));
+                 (inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::ToNearest_TieAwayFromZero) ||
+                  ((features & Backend::X64::HostFeature::SSE41) == Backend::X64::HostFeature::SSE41 &&
+                   (features & Backend::X64::HostFeature::AVX) == Backend::X64::HostFeature::AVX &&
+                   (features & Backend::X64::HostFeature::AVX512_OrthoFloat) != Backend::X64::HostFeature::AVX512_OrthoFloat &&
+                   (inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity) ||
+                    inst.GetArg(2).GetImmediateAsU64() == static_cast<std::uint64_t>(FP::RoundingMode::TowardsPlusInfinity))))));
     case IR::Opcode::FPRoundInt32:
     case IR::Opcode::FPRoundInt64:
         return inst.GetArg(1).IsImmediate() &&
@@ -2379,6 +2406,18 @@ public:
                     const bool word = inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32;
                     auto* result_type = word ? i32 : i64;
                     auto* bits = resolve(inst.GetArg(0), i64);
+                    if (!word && (inst.GetArg(2).GetImmediateAsU64() ==
+                        static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity) ||
+                        inst.GetArg(2).GetImmediateAsU64() ==
+                        static_cast<std::uint64_t>(FP::RoundingMode::TowardsPlusInfinity))) {
+                        LLVMTypeRef params[] = {i64, pointer, i64};
+                        auto* callback_type = LLVMFunctionType(i64, params, 3, 0);
+                        auto* callback = LLVMConstIntToPtr(LLVMConstInt(i64,
+                            reinterpret_cast<std::uintptr_t>(&ProbeDoubleToSignedDirected), 0), pointer);
+                        LLVMValueRef args[] = {bits, state, LLVMConstInt(i64, inst.GetArg(2).GetImmediateAsU64(), 0)};
+                        value = LLVMBuildCall2(builder, callback_type, callback, args, 3, "directed_signed_long");
+                        break;
+                    }
                     if (word && inst.GetArg(2).GetImmediateAsU64() ==
                         static_cast<std::uint64_t>(FP::RoundingMode::TowardsMinusInfinity)) {
                         LLVMTypeRef params[] = {i64, pointer};
