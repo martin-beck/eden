@@ -287,6 +287,15 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 ++rejected;
                 continue;
             }
+            const bool ordered_write = std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+                return inst.GetOpcode() == IR::Opcode::A64WriteMemory32 &&
+                       inst.GetArg(3).GetAccType() == IR::AccType::ORDERED;
+            });
+            // The callback plus fence matches the JIT fallback, not its mapped atomic xchg.
+            if (ordered_write && (config.page_table || config.fastmem_pointer)) {
+                ++rejected;
+                continue;
+            }
             const bool ordered_read = std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
                 return inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
                        inst.GetArg(2).GetAccType() == IR::AccType::ORDERED;
@@ -299,6 +308,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                                                    config.enable_cycle_counting, page_table_reads && !ordered_read,
                                                    liveness, location->UniqueHash(), config.processor_id);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
+            blocks->requires_callback_only_memory |= ordered_write;
         } catch (...) {
             ++rejected;
         }

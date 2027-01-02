@@ -89,6 +89,8 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
     std::vector<ValidatedPrecompiledBlock> blocks;
     if (!conf.precompiled_blocks || conf.precompiled_blocks->blocks.empty() ||
         conf.precompiled_blocks->dczid_el0 != conf.dczid_el0 ||
+        (conf.precompiled_blocks->requires_callback_only_memory &&
+         (conf.page_table || conf.fastmem_pointer)) ||
         (conf.precompiled_blocks->callbacks &&
          (conf.precompiled_blocks->callbacks != conf.callbacks ||
           conf.precompiled_blocks->tpidrro_el0 != conf.tpidrro_el0 ||

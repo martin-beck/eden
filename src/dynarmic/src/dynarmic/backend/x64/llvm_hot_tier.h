@@ -681,10 +681,13 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
                inst.GetArg(2).GetAccType() == IR::AccType::ORDERED;
     case IR::Opcode::A64WriteMemory8:
     case IR::Opcode::A64WriteMemory16:
-    case IR::Opcode::A64WriteMemory32:
     case IR::Opcode::A64WriteMemory64:
         return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(3).GetAccType() == IR::AccType::VEC;
+    case IR::Opcode::A64WriteMemory32:
+        return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
+               inst.GetArg(3).GetAccType() == IR::AccType::VEC ||
+               inst.GetArg(3).GetAccType() == IR::AccType::ORDERED;
     case IR::Opcode::A64WriteMemory128:
         return inst.GetArg(3).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(3).GetAccType() == IR::AccType::VEC ||
@@ -837,6 +840,8 @@ public:
                 if (inst.GetOpcode() == IR::Opcode::A64GetCNTPCT) return true;
                 if (inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
                     inst.GetArg(2).GetAccType() == IR::AccType::ORDERED) return true;
+                if (inst.GetOpcode() == IR::Opcode::A64WriteMemory32 &&
+                    inst.GetArg(3).GetAccType() == IR::AccType::ORDERED) return true;
                 if (mapped_memory) return false;
                 switch (inst.GetOpcode()) {
                 case IR::Opcode::A64ReadMemory8:
@@ -2926,6 +2931,8 @@ public:
                 case IR::Opcode::A64WriteMemory16:
                 case IR::Opcode::A64WriteMemory32:
                 case IR::Opcode::A64WriteMemory64: {
+                    const bool ordered = inst.GetOpcode() == IR::Opcode::A64WriteMemory32 &&
+                                         inst.GetArg(3).GetAccType() == IR::AccType::ORDERED;
                     const auto type = inst.GetOpcode() == IR::Opcode::A64WriteMemory8 ? i8 :
                                       inst.GetOpcode() == IR::Opcode::A64WriteMemory16 ? i16 :
                                       inst.GetOpcode() == IR::Opcode::A64WriteMemory32 ? i32 : i64;
@@ -2944,7 +2951,7 @@ public:
                         };
                         LLVMBuildCall2(builder, write_type, callback, args, 4, "");
                     };
-                    if (mapped_memory) {
+                    if (mapped_memory && !ordered) {
                         auto [eligible, data] = mapped_access(address, width);
                         auto* mapped = LLVMAppendBasicBlockInContext(ctx, function, "mapped_write");
                         auto* fallback = LLVMAppendBasicBlockInContext(ctx, function, "callback_write");
@@ -2961,6 +2968,7 @@ public:
                     } else {
                         call_write();
                     }
+                    if (ordered) LLVMBuildFence(builder, LLVMAtomicOrderingSequentiallyConsistent, 0, "");
                     check_abort(inst);
                     break;
                 }

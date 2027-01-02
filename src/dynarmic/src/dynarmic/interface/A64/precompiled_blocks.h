@@ -33,6 +33,7 @@ struct PrecompiledBlockSet {
     bool check_halt_on_memory_access{};
     bool enable_cycle_counting{true};
     bool wall_clock_cntpct{};
+    bool requires_callback_only_memory{};
 };
 
 }  // namespace Dynarmic::A64

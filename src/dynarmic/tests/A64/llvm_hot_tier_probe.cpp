@@ -10171,7 +10171,7 @@ TEST_CASE("A64: LLVM ordered word read stays callback-only", "[a64][llvm-probe][
     }
     read->SetArg(2, IR::Value{IR::AccType::ORDERED});
     auto store = MakeLoop(env, config, {0x889ffc20, 0x14000000}); // stlr w0, [x1]
-    REQUIRE_FALSE(SupportedOperations(store));
+    REQUIRE(SupportedOperations(store));
     auto exclusive = MakeLoop(env, config, {0x885ffc20, 0x14000000}); // ldaxr w0, [x1]
     REQUIRE_FALSE(SupportedOperations(exclusive));
     LLVMIntegerLoop probe{block, nullptr, true, true};
@@ -10388,6 +10388,356 @@ TEST_CASE("A64: LLVM ordered read release handoff", "[a64][llvm-probe][ordered-r
         baseline.Run();
         REQUIRE(state.reg == baseline.GetRegisters());
         REQUIRE(state.pc == baseline.GetPC());
+    }
+}
+
+TEST_CASE("A64: LLVM STLR W to LDAR W release handoff", "[a64][llvm-probe][ordered-write]") {
+    struct AtomicEnv final : A64TestEnv {
+        std::atomic<std::uint32_t> flag{};
+        std::atomic<std::uint32_t> payload{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            if (size != 4) std::abort();
+            if (address == 0x1000) return flag.load(std::memory_order_relaxed);
+            if (address == 0x2000) return payload.load(std::memory_order_relaxed);
+            std::abort();
+        }
+        void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+            if (address != 0x1000 || size != 4) std::abort();
+            flag.store(static_cast<std::uint32_t>(value), std::memory_order_relaxed);
+        }
+    } env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    const A64::LocationDescriptor location{0, {}};
+    env.code_mem = {0x889ffc61, 0xd65f03c0}; // stlr w1, [x3]; ret
+    IR::Block writer_block{location};
+    A64::Translate(writer_block, location, config);
+    Optimization::Optimize(writer_block, config, {});
+    REQUIRE(writer_block.CycleCount() == 2);
+    REQUIRE(SupportedOperations(writer_block));
+    REQUIRE(SupportedTerminal(writer_block));
+    LLVMIntegerLoop writer{writer_block};
+    env.code_mem = {0x88dffc20, 0xb9400062, 0x34ffffc0}; // ldar w0, [x1]; ldr w2, [x3]; cbz w0, start
+    IR::Block reader_block{location};
+    A64::Translate(reader_block, location, config);
+    Optimization::Optimize(reader_block, config, {});
+    REQUIRE(reader_block.CycleCount() == 3);
+    REQUIRE(SupportedOperations(reader_block));
+    REQUIRE(SupportedTerminal(reader_block));
+    LLVMIntegerLoop reader{reader_block};
+    for (std::uint32_t trial = 1; trial <= 16; ++trial) {
+        const auto value = trial * 0x12345;
+        env.flag.store(0, std::memory_order_relaxed);
+        env.payload.store(0, std::memory_order_relaxed);
+        ProbeState writer_state{};
+        writer_state.reg[1] = value;
+        writer_state.reg[3] = 0x1000;
+        writer_state.reg[30] = 8;
+        writer_state.ticks = 2;
+        writer_state.memory_context = &env;
+        writer_state.write_memory = +[](void* context, std::uint64_t address, std::uint64_t data, std::uint64_t size) {
+            static_cast<AtomicEnv*>(context)->MemoryWrite(address, data, static_cast<std::size_t>(size));
+        };
+        ProbeState reader_state{};
+        reader_state.reg[1] = 0x1000;
+        reader_state.reg[3] = 0x2000;
+        reader_state.memory_context = &env;
+        reader_state.read_memory = +[](void* context, std::uint64_t address, std::uint64_t size) {
+            return static_cast<AtomicEnv*>(context)->MemoryRead(address, static_cast<std::size_t>(size));
+        };
+        std::atomic<bool> ready{false};
+        std::jthread producer{[&] {
+            while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+            env.payload.store(value, std::memory_order_relaxed);
+            writer.Run(&writer_state);
+        }};
+        ready.store(true, std::memory_order_release);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+        do {
+            reader_state.ticks = 8192;
+            reader_state.consumed_cycles = 0;
+            reader.Run(&reader_state);
+        } while (reader_state.pc == 0 && std::chrono::steady_clock::now() < deadline);
+        producer.join();
+        INFO("trial=" << trial);
+        REQUIRE(writer_state.pc == 8);
+        REQUIRE(writer_state.consumed_cycles == 2);
+        REQUIRE(reader_state.pc == 12);
+        REQUIRE(reader_state.reg[0] == value);
+        REQUIRE(reader_state.reg[2] == value);
+    }
+}
+
+TEST_CASE("A64: ordered STLR W has a post-callback fence and no mapped store", "[a64][llvm-probe][ordered-write]") {
+    struct Inspection {
+        std::size_t fences{};
+        std::size_t calls_before{};
+        std::size_t calls_after{};
+    } ordered, normal;
+    const auto inspect = +[](LLVMModuleRef module, void* context) {
+        auto& result = *static_cast<Inspection*>(context);
+        for (auto* function = LLVMGetFirstFunction(module); function; function = LLVMGetNextFunction(function)) {
+            for (auto* block = LLVMGetFirstBasicBlock(function); block; block = LLVMGetNextBasicBlock(block)) {
+                std::size_t preceding_calls = 0;
+                bool saw_fence = false;
+                for (auto* inst = LLVMGetFirstInstruction(block); inst; inst = LLVMGetNextInstruction(inst)) {
+                    if (LLVMGetInstructionOpcode(inst) == LLVMFence) {
+                        REQUIRE(LLVMGetOrdering(inst) == LLVMAtomicOrderingSequentiallyConsistent);
+                        ++result.fences;
+                        result.calls_before += preceding_calls;
+                        saw_fence = true;
+                    } else if (LLVMGetInstructionOpcode(inst) == LLVMCall) {
+                        if (saw_fence) ++result.calls_after;
+                        else ++preceding_calls;
+                    }
+                }
+            }
+        }
+    };
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    const auto ordered_block = MakeLoop(env, config, {0x889ffc61, 0xd65f03c0});
+    const auto normal_block = MakeLoop(env, config, {0xb9000061, 0xd65f03c0});
+    REQUIRE(ordered_block.CycleCount() == 2);
+    REQUIRE(SupportedOperations(ordered_block));
+    REQUIRE(SupportedTerminal(ordered_block));
+    LLVMIntegerLoop ordered_probe{ordered_block, nullptr, true, true, std::nullopt, inspect, &ordered};
+    LLVMIntegerLoop normal_probe{normal_block, nullptr, true, true, std::nullopt, inspect, &normal};
+    REQUIRE(ordered.fences == 1);
+    REQUIRE(ordered.calls_before >= 1);
+    REQUIRE(ordered.calls_after == 0);
+    REQUIRE(normal.fences == 0);
+    std::array<std::uint8_t, 4> mapped{0x11, 0x22, 0x33, 0x44};
+    ProbeState state{};
+    state.reg[1] = 0xabcdef01;
+    state.reg[3] = 0x1000;
+    state.reg[30] = 0x2000;
+    state.ticks = 2;
+    state.memory_context = &env;
+    state.write_memory = ProbeMemoryWrite;
+    state.mapped_base = mapped.data();
+    state.mapped_start = 0x1000;
+    state.mapped_size = mapped.size();
+    ordered_probe.Run(&state);
+    REQUIRE_FALSE(env.writes.empty());
+    REQUIRE(env.writes.front() == RecordingA64TestEnv::Write{0x1000, 0xabcdef01, 4});
+    REQUIRE(mapped == std::array<std::uint8_t, 4>{0x11, 0x22, 0x33, 0x44});
+    REQUIRE(state.pc == 0x2000);
+    REQUIRE(state.consumed_cycles == 2);
+}
+
+TEST_CASE("A64: pinned ordered STLR W matches callback-only Dynarmic", "[a64][llvm-probe][ordered-write]") {
+    constexpr std::uint64_t pc = 0x801bc778;
+    constexpr std::array words{0x889ffc61U, 0xd65f03c0U};
+    RecordingA64TestEnv native_env, baseline_env;
+    native_env.code_mem_start_address = baseline_env.code_mem_start_address = pc;
+    native_env.code_mem.assign(words.begin(), words.end());
+    baseline_env.code_mem = native_env.code_mem;
+    A64::UserConfig config{};
+    config.callbacks = &native_env;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(pc, pc, pc, 0, 8, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, pc, config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    auto counted_blocks = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counted{counted_blocks->blocks[0].execute, counted_blocks->blocks[0].context};
+    counted_blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted_blocks->blocks[0].context = &counted;
+    config.precompiled_blocks = counted_blocks;
+    A64::Jit native{config};
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    A64::Jit baseline{baseline_config};
+    std::mt19937_64 random{0x889ffc61};
+    for (unsigned trial = 0; trial < 48; ++trial) {
+        std::array<std::uint64_t, 31> regs{};
+        std::array<A64::Vector, 32> vectors{};
+        for (auto& reg : regs) reg = random();
+        for (auto& vector : vectors) vector = {random(), random()};
+        regs[1] = trial % 2 ? 0x80000000U : 0xffffffffU;
+        regs[3] = trial % 2 ? 0x1000 : 0x1ffc;
+        regs[30] = 0x9000;
+        native.SetRegisters(regs);
+        baseline.SetRegisters(regs);
+        native.SetVectors(vectors);
+        baseline.SetVectors(vectors);
+        native.SetSP(0x5000 + trial * 16);
+        baseline.SetSP(0x5000 + trial * 16);
+        native.SetPC(pc);
+        baseline.SetPC(pc);
+        native.SetPstate(0xa0000000);
+        baseline.SetPstate(0xa0000000);
+        native.SetFpcr(0);
+        baseline.SetFpcr(0);
+        native.SetFpsr(0x08000010);
+        baseline.SetFpsr(0x08000010);
+        native_env.ticks_left = baseline_env.ticks_left = 2;
+        const auto hits = counted.hits;
+        const auto native_reason = native.Run();
+        const auto baseline_reason = baseline.Run();
+        INFO("trial=" << trial);
+        REQUIRE(counted.hits == hits + 1);
+        REQUIRE(native_reason == baseline_reason);
+        REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+        REQUIRE(native.GetVectors() == baseline.GetVectors());
+        REQUIRE(native.GetSP() == baseline.GetSP());
+        REQUIRE(native.GetPC() == baseline.GetPC());
+        REQUIRE(native.GetPstate() == baseline.GetPstate());
+        REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+        REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+        REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+        REQUIRE(native_env.events == baseline_env.events);
+        REQUIRE(native_env.modified_memory == baseline_env.modified_memory);
+        REQUIRE_FALSE(native_env.writes.empty());
+        REQUIRE(native_env.writes.front() == RecordingA64TestEnv::Write{regs[3], regs[1] & 0xffffffffU, 4});
+        native_env.events.clear();
+        baseline_env.events.clear();
+        native_env.writes.clear();
+        baseline_env.writes.clear();
+    }
+}
+
+TEST_CASE("A64: ordered STLR W rejects mapped JIT configurations", "[a64][llvm-probe][ordered-write]") {
+    RecordingA64TestEnv env;
+    env.code_mem = {0x889ffc61, 0xd65f03c0};
+    const auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, env.code_mem);
+    REQUIRE(candidate);
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    void* page = nullptr;
+    config.page_table = &page;
+    auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 1);
+    REQUIRE(prepared.blocks->blocks.empty());
+    config.page_table = nullptr;
+    config.fastmem_pointer = std::uintptr_t{0x1000};
+    prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 1);
+    REQUIRE(prepared.blocks->blocks.empty());
+    config.fastmem_pointer = std::nullopt;
+    auto callback_batch = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(callback_batch.rejected == 0);
+    REQUIRE(callback_batch.blocks->requires_callback_only_memory);
+    auto counted_blocks = std::make_shared<A64::PrecompiledBlockSet>(*callback_batch.blocks);
+    CountedPreparedBlock counted{counted_blocks->blocks[0].execute, counted_blocks->blocks[0].context};
+    counted_blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted_blocks->blocks[0].context = &counted;
+    config.precompiled_blocks = counted_blocks;
+    config.page_table = &page;
+    A64::Jit mapped_jit{config};
+    mapped_jit.SetRegister(1, 0x12345678);
+    mapped_jit.SetRegister(3, 0);
+    mapped_jit.SetRegister(30, 0x100);
+    mapped_jit.SetPC(0);
+    env.ticks_left = 2;
+    mapped_jit.Run();
+    REQUIRE(counted.hits == 0);
+    REQUIRE(mapped_jit.GetPC() == 0x100);
+    REQUIRE_FALSE(env.writes.empty());
+    REQUIRE(env.writes.front() == RecordingA64TestEnv::Write{0, 0x12345678, 4});
+    config.page_table = nullptr;
+    env.writes.clear();
+    std::array<std::uint32_t, 1024> fastmem{};
+    config.fastmem_pointer = reinterpret_cast<std::uintptr_t>(fastmem.data());
+    A64::Jit fastmem_jit{config};
+    fastmem_jit.SetRegister(1, 0x12345678);
+    fastmem_jit.SetRegister(3, 0);
+    fastmem_jit.SetRegister(30, 0x100);
+    fastmem_jit.SetPC(0);
+    env.ticks_left = 2;
+    fastmem_jit.Run();
+    REQUIRE(counted.hits == 0);
+    REQUIRE(fastmem_jit.GetPC() == 0x100);
+    REQUIRE((fastmem[0] == 0x12345678 ||
+             (!env.writes.empty() && env.writes.front() == RecordingA64TestEnv::Write{0, 0x12345678, 4})));
+    config.fastmem_pointer = std::nullopt;
+    config.precompiled_blocks.reset();
+    auto other = MakeLoop(env, config, {0x889ffc61, 0xd65f03c0});
+    auto write = std::find_if(other.instructions.begin(), other.instructions.end(), [](const IR::Inst& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64WriteMemory32;
+    });
+    REQUIRE(write != other.instructions.end());
+    REQUIRE(write->GetArg(3).GetAccType() == IR::AccType::ORDERED);
+    for (auto access : {IR::AccType::ORDEREDRW, IR::AccType::LIMITEDORDERED,
+                        IR::AccType::ATOMIC, IR::AccType::VECSTREAM}) {
+        write->SetArg(3, IR::Value{access});
+        REQUIRE_FALSE(SupportedOperations(other));
+    }
+}
+
+TEST_CASE("A64: prepared STLR W memory halts match Dynarmic", "[a64][llvm-probe][ordered-write]") {
+    constexpr std::uint64_t pc = 0x801bc778;
+    struct HaltEnv final : RecordingA64TestEnv {
+        A64::Jit* jit{};
+        HaltReason halt_reason{};
+        void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+            events.push_back({'w', address, value, size});
+            writes.push_back({address, value, size});
+            jit->HaltExecution(halt_reason);
+        }
+    } native_env, baseline_env;
+    native_env.code_mem_start_address = baseline_env.code_mem_start_address = pc;
+    native_env.code_mem = baseline_env.code_mem = {0x889ffc61, 0xd65f03c0};
+    A64::UserConfig config{};
+    config.callbacks = &native_env;
+    config.check_halt_on_memory_access = true;
+    const auto candidate = A64::HotBlockCandidate::FromProfile(pc, pc, pc, 0, 8, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, pc, config);
+    REQUIRE(prepared.rejected == 0);
+    auto blocks = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counted{blocks->blocks[0].execute, blocks->blocks[0].context};
+    blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+    blocks->blocks[0].context = &counted;
+    config.precompiled_blocks = blocks;
+    A64::Jit native{config};
+    native_env.jit = &native;
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline_env.jit = &baseline;
+    for (const auto& [address, reason] : {
+             std::pair{0xffff'ffff'ffff'fff0ULL, HaltReason::MemoryAbort},
+             std::pair{0x1000ULL, HaltReason::MemoryAbort}}) {
+        native_env.halt_reason = baseline_env.halt_reason = reason;
+        std::array<std::uint64_t, 31> regs{};
+        regs[1] = 0xabcdefff;
+        regs[3] = address;
+        regs[30] = 0x9000;
+        native.SetRegisters(regs);
+        baseline.SetRegisters(regs);
+        native.SetPC(pc);
+        baseline.SetPC(pc);
+        native.SetPstate(0xa0000000);
+        baseline.SetPstate(0xa0000000);
+        native.SetFpcr(0);
+        baseline.SetFpcr(0);
+        native.SetFpsr(0x08000010);
+        baseline.SetFpsr(0x08000010);
+        native_env.ticks_left = baseline_env.ticks_left = 2;
+        const auto hits = counted.hits;
+        const auto native_reason = native.Run();
+        const auto baseline_reason = baseline.Run();
+        INFO("address=" << address);
+        REQUIRE(counted.hits == hits + 1);
+        REQUIRE(native_reason == reason);
+        REQUIRE(native_reason == baseline_reason);
+        REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+        REQUIRE(native.GetPC() == baseline.GetPC());
+        REQUIRE(native.GetPstate() == baseline.GetPstate());
+        REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+        REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+        REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+        REQUIRE(native_env.events == baseline_env.events);
+        REQUIRE(native_env.writes.size() == 1);
+        REQUIRE(native_env.modified_memory.empty());
+        REQUIRE(baseline_env.modified_memory.empty());
+        native_env.events.clear();
+        baseline_env.events.clear();
+        native_env.writes.clear();
+        baseline_env.writes.clear();
     }
 }
 
