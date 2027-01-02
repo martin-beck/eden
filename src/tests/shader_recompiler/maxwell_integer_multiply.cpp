@@ -34,6 +34,108 @@ public:
 };
 
 enum class ImulForm { Reg, Cbuf, Imm, Imm32 };
+enum class ImadForm { Reg, Rc, Cr, Imm, Imm32 };
+
+u32 RunImad(ImadForm form, u32 a, u32 b, u32 c, u64 negate_mode,
+            std::optional<u64> captured_instruction = std::nullopt) {
+    const u64 prefix = form == ImadForm::Reg    ? 0x5a00000000000000ULL
+                       : form == ImadForm::Rc  ? 0x5200000000000000ULL
+                       : form == ImadForm::Cr  ? 0x4a00000000000000ULL
+                       : form == ImadForm::Imm ? 0x3400000000000000ULL
+                                                : 0x8000000000000000ULL;
+    u64 insn = prefix | (4ULL << 8) | 7;
+    if (form == ImadForm::Imm32) {
+        insn |= static_cast<u64>(b) << 20;
+        insn |= negate_mode << 55;
+    } else {
+        insn |= negate_mode << 51;
+        insn |= 6ULL << 39;
+        if (form == ImadForm::Reg) {
+            insn |= 5ULL << 20;
+        } else if (form == ImadForm::Rc || form == ImadForm::Cr) {
+            insn |= (3ULL << 34) | (1ULL << 20);
+        } else {
+            REQUIRE(b == 0xfffffffd);
+            insn |= (1ULL << 56) | (0x7fffdULL << 20);
+        }
+    }
+    if (captured_instruction) {
+        REQUIRE(form == ImadForm::Reg);
+        insn = *captured_instruction;
+    }
+
+    TestEnvironment env;
+    Shader::ObjectPool<Shader::IR::Inst> pool;
+    Shader::IR::Block block{pool};
+    Shader::Maxwell::TranslatorVisitor visitor{env, block};
+    switch (form) {
+    case ImadForm::Reg:
+        REQUIRE(Shader::Maxwell::Decode(insn) == Shader::Maxwell::Opcode::IMAD_reg);
+        visitor.IMAD_reg(insn);
+        break;
+    case ImadForm::Rc:
+        REQUIRE(Shader::Maxwell::Decode(insn) == Shader::Maxwell::Opcode::IMAD_rc);
+        visitor.IMAD_rc(insn);
+        break;
+    case ImadForm::Cr:
+        REQUIRE(Shader::Maxwell::Decode(insn) == Shader::Maxwell::Opcode::IMAD_cr);
+        visitor.IMAD_cr(insn);
+        break;
+    case ImadForm::Imm:
+        REQUIRE(Shader::Maxwell::Decode(insn) == Shader::Maxwell::Opcode::IMAD_imm);
+        visitor.IMAD_imm(insn);
+        break;
+    case ImadForm::Imm32:
+        REQUIRE(Shader::Maxwell::Decode(insn) == Shader::Maxwell::Opcode::IMAD32I);
+        visitor.IMAD32I(insn);
+        break;
+    }
+
+    std::unordered_map<const Shader::IR::Inst*, u32> values;
+    const auto value = [&](Shader::IR::Value arg) -> u32 {
+        return arg.IsImmediate() ? arg.U32() : values.at(arg.Inst());
+    };
+    u32 result = 0;
+    for (const auto& inst : block.Instructions()) {
+        const auto lhs = [&] { return value(inst.Arg(0)); };
+        const auto rhs = [&] { return value(inst.Arg(1)); };
+        switch (inst.GetOpcode()) {
+        case Shader::IR::Opcode::GetRegister: {
+            const u32 reg = static_cast<u32>(inst.Arg(0).Reg());
+            if (captured_instruction) {
+                REQUIRE((reg == 0 || reg == 1 || reg == 3));
+                values[&inst] = reg == 0 ? a : reg == 3 ? b : c;
+            } else {
+                REQUIRE((reg == 4 || reg == 5 || reg == 6 || reg == 7));
+                values[&inst] = reg == 4 ? a : reg == 7 ? c :
+                                reg == 5 || form == ImadForm::Rc ? b : c;
+            }
+            break;
+        }
+        case Shader::IR::Opcode::GetCbufU32:
+            REQUIRE(lhs() == 3);
+            REQUIRE(rhs() == 4);
+            values[&inst] = form == ImadForm::Cr ? b : c;
+            break;
+        case Shader::IR::Opcode::IAdd32:
+            values[&inst] = lhs() + rhs();
+            break;
+        case Shader::IR::Opcode::ISub32:
+            values[&inst] = lhs() - rhs();
+            break;
+        case Shader::IR::Opcode::IMul32:
+            values[&inst] = lhs() * rhs();
+            break;
+        case Shader::IR::Opcode::SetRegister:
+            REQUIRE(static_cast<u32>(inst.Arg(0).Reg()) == (captured_instruction ? 0u : 7u));
+            result = rhs();
+            break;
+        default:
+            FAIL("Unexpected IMAD IR opcode");
+        }
+    }
+    return result;
+}
 
 u32 RunImul(ImulForm form, u32 a, u32 b, bool high, bool signed_a, bool signed_b) {
     const u64 prefix = form == ImulForm::Reg    ? 0x5c38000000000000ULL
@@ -175,4 +277,53 @@ TEST_CASE("Maxwell IMUL CC remains unsupported", "[shader_recompiler]") {
                       Shader::NotImplementedException);
     REQUIRE_THROWS_AS(visitor.IMUL_imm(0x3838000000000000ULL | (1ULL << 47)),
                       Shader::NotImplementedException);
+}
+
+TEST_CASE("Maxwell IMAD low product and negate modes", "[shader_recompiler]") {
+    for (const auto form : {ImadForm::Reg, ImadForm::Rc, ImadForm::Cr, ImadForm::Imm,
+                            ImadForm::Imm32}) {
+        for (const u32 a : {0u, 3u, 0x80000001u, 0xffffffffu}) {
+            for (const u32 c : {0u, 7u, 0x80000003u, 0xffffffffu}) {
+                const u32 b = 0xfffffffd;
+                CHECK(RunImad(form, a, b, c, 0) == a * b + c);
+                CHECK(RunImad(form, a, b, c, 1) == a * b - c);
+                CHECK(RunImad(form, a, b, c, 2) == c - a * b);
+            }
+        }
+    }
+    for (const u32 b : {0u, 1u, 0x12345678u, 0x80000000u, 0xffffffffu}) {
+        for (const u32 a : {0u, 17u, 0x80000001u}) {
+            const u32 c = 0x76543210u;
+            CHECK(RunImad(ImadForm::Imm32, a, b, c, 0) == a * b + c);
+            CHECK(RunImad(ImadForm::Imm32, a, b, c, 1) == a * b - c);
+            CHECK(RunImad(ImadForm::Imm32, a, b, c, 2) == c - a * b);
+        }
+    }
+}
+
+TEST_CASE("Maxwell IMAD from Amberlith intrem shader", "[shader_recompiler]") {
+    // Amberlith 1.32.0 NRO (SHA-256 223000EC2FA8), intrem.frag DKSH, file offset 0x3743D0.
+    constexpr u64 instruction = 0x5A21008000300000ULL;
+    for (const u32 a : {0u, 5u, 0x80000001u, 0xffffffffu}) {
+        const u32 b = 0xfffffffd;
+        const u32 c = 0x76543210u;
+        CHECK(RunImad(ImadForm::Reg, a, b, c, 0, instruction) == a * b + c);
+    }
+}
+
+TEST_CASE("Maxwell IMAD unsupported modifiers remain explicit", "[shader_recompiler]") {
+    TestEnvironment env;
+    Shader::ObjectPool<Shader::IR::Inst> pool;
+    Shader::IR::Block block{pool};
+    Shader::Maxwell::TranslatorVisitor visitor{env, block};
+    constexpr u64 reg = 0x5a00000000000000ULL;
+    REQUIRE_THROWS_AS(visitor.IMAD_reg(reg | (1ULL << 47)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD_reg(reg | (1ULL << 49)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD_reg(reg | (1ULL << 50)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD_reg(reg | (3ULL << 51)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD_reg(reg | (1ULL << 54)), Shader::NotImplementedException);
+    constexpr u64 imm32 = 0x8000000000000000ULL;
+    REQUIRE_THROWS_AS(visitor.IMAD32I(imm32 | (1ULL << 52)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD32I(imm32 | (1ULL << 53)), Shader::NotImplementedException);
+    REQUIRE_THROWS_AS(visitor.IMAD32I(imm32 | (3ULL << 55)), Shader::NotImplementedException);
 }
