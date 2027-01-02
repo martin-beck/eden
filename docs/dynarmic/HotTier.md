@@ -542,6 +542,17 @@ instances and 34,882 distinct encodings. All passed 12 randomized bridge
 states (12,352,675 assertions); 25 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Scalar FP32 square root admits two more pinned blocks. The focused differential
+covers four FPCR rounding modes, FZ/DN combinations, NaNs, signed zero,
+subnormals, flags, aliases and host MXCSR restoration against Dynarmic
+(504,532 assertions; transcript `../../../benchmarks/hot-tier-fp32-sqrt-20270102.txt`,
+SHA-256 `0125144833c565ff34fe2910b638ebb6bcb03127c0c5cf205b57e7dfc07519cc`).
+The combined census prepares 9,977 / 10,000 blocks, covering 56,878,913,879
+historical entries, 418,215,116,463 nominal guest-work units, 73,300 static
+instances and 34,915 distinct encodings. All passed 12 randomized bridge
+states (12,352,991 assertions); 23 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
