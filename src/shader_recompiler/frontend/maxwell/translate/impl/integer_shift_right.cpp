@@ -35,7 +35,7 @@ void SHR(TranslatorVisitor& v, u64 insn, const IR::U32& shift) {
         base = v.ir.BitReverse(base);
     }
     IR::U32 result;
-    const IR::U32 safe_shift = shr.is_wrapped == 0 ? shift : v.ir.BitwiseAnd(shift, v.ir.Imm32(31));
+    const IR::U32 safe_shift{v.ir.BitwiseAnd(shift, v.ir.Imm32(31))};
     if (shr.is_signed == 1) {
         result = IR::U32{v.ir.ShiftRightArithmetic(base, safe_shift)};
     } else {
@@ -46,9 +46,12 @@ void SHR(TranslatorVisitor& v, u64 insn, const IR::U32& shift) {
         const IR::U32 zero{v.ir.Imm32(0)};
         const IR::U32 safe_bits{v.ir.Imm32(32)};
 
-        const IR::U1 is_negative{v.ir.ILessThan(result, zero, true)};
         const IR::U1 is_safe{v.ir.ILessThan(shift, safe_bits, false)};
-        const IR::U32 clamped_value{v.ir.Select(is_negative, v.ir.Imm32(-1), zero)};
+        IR::U32 clamped_value{zero};
+        if (shr.is_signed == 1) {
+            const IR::U1 is_negative{v.ir.ILessThan(base, zero, true)};
+            clamped_value = IR::U32{v.ir.Select(is_negative, v.ir.Imm32(-1), zero)};
+        }
         result = IR::U32{v.ir.Select(is_safe, result, clamped_value)};
     }
     v.X(shr.dest_reg, result);
