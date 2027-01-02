@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright 2027 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <stdexcept>
 #include <tuple>
 #include <vector>
 
@@ -44,6 +47,19 @@ void FillCode(A64TestEnv& env) {
         env.code_mem[offset + 1] = spec.words[1];
     }
 }
+
+struct ThrowingCodeEnv final : A64TestEnv {
+    std::optional<std::uint64_t> throw_at;
+    std::vector<std::uint64_t> reads;
+
+    std::optional<std::uint32_t> MemoryReadCode(std::uint64_t pc) override {
+        reads.push_back(pc);
+        if (throw_at == pc) {
+            throw std::runtime_error{"later candidate code read"};
+        }
+        return A64TestEnv::MemoryReadCode(pc);
+    }
+};
 
 std::vector<A64::HotBlockCandidate> Candidates() {
     std::vector<A64::HotBlockCandidate> result;
@@ -230,5 +246,53 @@ TEST_CASE("A64 fixed-base AOT batch executes without runtime ORC", "[a64][aot-pi
     REQUIRE(native.Run() == HaltReason{});
     REQUIRE(counts[1]->calls == prior + 1);
     REQUIRE(native.GetRegister(1) == 4);
+    REQUIRE(A64::HotTier::RuntimeOrcModuleCount() == orc_before);
+}
+
+TEST_CASE("A64 AOT batch fails closed on a later callback exception and retains accepted code owner", "[a64][aot-pilot]") {
+    const std::filesystem::path dll_path{DYNARMIC_AOT_PILOT_DLL_PATH};
+    const auto digest = DigestFixture(dll_path);
+    const auto candidates = Candidates();
+    ThrowingCodeEnv env;
+    FillCode(env);
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    const auto orc_before = A64::HotTier::RuntimeOrcModuleCount();
+    REQUIRE(GetModuleHandleW(dll_path.c_str()) == nullptr);
+
+    for (const auto index : {1U, 2U}) {
+        env.reads.clear();
+        env.throw_at = Pilot::blocks[index].pc;
+        const auto failed = A64::HotTier::LoadFixedBaseIntegerBatch(candidates, Pilot::load_base, config,
+                                                                    dll_path, digest);
+        REQUIRE(env.reads.front() == Pilot::blocks[0].pc);
+        REQUIRE(std::find(env.reads.begin(), env.reads.end(), Pilot::blocks[index].pc) != env.reads.end());
+        REQUIRE(failed.rejected == candidates.size());
+        REQUIRE(failed.blocks->blocks.empty());
+        REQUIRE(GetModuleHandleW(dll_path.c_str()) == nullptr);
+    }
+
+    env.throw_at.reset();
+    std::shared_ptr<const A64::PrecompiledBlockSet> retained;
+    {
+        const auto accepted = A64::HotTier::LoadFixedBaseIntegerBatch(candidates, Pilot::load_base, config,
+                                                                       dll_path, digest);
+        REQUIRE(accepted.rejected == 0);
+        REQUIRE(accepted.blocks->blocks.size() == candidates.size());
+        retained = accepted.blocks;
+    }
+    REQUIRE(GetModuleHandleW(dll_path.c_str()) != nullptr);
+    {
+        config.precompiled_blocks = retained;
+        A64::Jit jit{config};
+        retained.reset();
+        config.precompiled_blocks.reset();
+        REQUIRE(GetModuleHandleW(dll_path.c_str()) != nullptr);
+        Seed(jit, Pilot::blocks[0].pc, 7, 0, 0);
+        env.ticks_left = 2;
+        REQUIRE(jit.Run() == HaltReason{});
+        REQUIRE(jit.GetRegister(0) == 8);
+    }
+    REQUIRE(GetModuleHandleW(dll_path.c_str()) == nullptr);
     REQUIRE(A64::HotTier::RuntimeOrcModuleCount() == orc_before);
 }

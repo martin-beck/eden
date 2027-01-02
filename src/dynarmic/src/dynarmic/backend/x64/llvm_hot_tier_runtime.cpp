@@ -325,7 +325,10 @@ PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& ca
         !config.enable_cycle_counting || config.wall_clock_cntpct || config.check_halt_on_memory_access) {
         return {blocks, candidates.size()};
     }
-    const auto reject_artifact = [&] { return PreparedBatch{blocks, candidates.size()}; };
+    const auto reject_artifact = [&] {
+        blocks->blocks.clear();
+        return PreparedBatch{blocks, candidates.size()};
+    };
     try {
         if (!dll_path.is_absolute()) return reject_artifact();
         const HANDLE file = CreateFileW(dll_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
