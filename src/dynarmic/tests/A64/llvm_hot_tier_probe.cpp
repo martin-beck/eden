@@ -11404,6 +11404,12 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         std::uint64_t tpidrro = 0x1234fedcba987650ULL;
         runtime_config.tpidrro_el0 = &tpidrro;
         runtime_config.check_halt_on_memory_access = true;
+        const char* wall_env = std::getenv("EDEN_AMBERLITH_WALL_CLOCK_ACCEPTANCE");
+        const bool wall_clock_census = wall_env && std::string_view{wall_env} == "1";
+        if (wall_clock_census) {
+            runtime_config.wall_clock_cntpct = true;
+            runtime_config.enable_cycle_counting = false;
+        }
         std::vector<A64::HotBlockCandidate> identities;
         identities.reserve(candidates.size());
         for (const auto& candidate : candidates) identities.push_back(candidate.identity);
@@ -11426,7 +11432,8 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
                 accepted_words.insert(word(candidate.identity.ImageOffset() + i * 4));
             }
         }
-        std::cout << "Amberlith runtime-eligible prepared blocks: " << batch.blocks->blocks.size()
+        std::cout << (wall_clock_census ? "Amberlith wall-clock runtime-eligible prepared blocks: " :
+                                         "Amberlith runtime-eligible prepared blocks: ") << batch.blocks->blocks.size()
                   << " / " << candidates.size() << "; entries=" << accepted_entries
                   << "; work=" << accepted_work << "; static-instances=" << accepted_instances
                   << "; distinct-encodings=" << accepted_words.size() << '\n';
@@ -11475,6 +11482,7 @@ TEST_CASE("A64: LLVM Amberlith optimized IR census", "[a64][llvm-probe][.amberli
         }
         if (const char* differential = std::getenv("EDEN_AMBERLITH_RUNTIME_DIFFERENTIAL");
             differential && std::string_view{differential} == "1") {
+            REQUIRE_FALSE(wall_clock_census); // This differential's baseline uses virtual-tick config.
             if (expected_count == 1000) REQUIRE(batch.blocks->blocks.size() == candidates.size());
             auto counted = std::make_shared<A64::PrecompiledBlockSet>(*batch.blocks);
             std::vector<CountedPreparedBlock> counters(counted->blocks.size());

@@ -72,6 +72,7 @@ struct ProbeState {
     std::uint64_t mapped_size{};
     std::uint64_t memory_aborted{};
     std::uint64_t pending_svc{};
+    std::uint64_t (*get_cntpct)(void*){};
 };
 static_assert(offsetof(ProbeState, pc) == 31 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, ticks) == 32 * sizeof(std::uint64_t));
@@ -92,6 +93,7 @@ static_assert(offsetof(ProbeState, mapped_start) == 109 * sizeof(std::uint64_t))
 static_assert(offsetof(ProbeState, mapped_size) == 110 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, memory_aborted) == 111 * sizeof(std::uint64_t));
 static_assert(offsetof(ProbeState, pending_svc) == 112 * sizeof(std::uint64_t));
+static_assert(offsetof(ProbeState, get_cntpct) == 113 * sizeof(std::uint64_t));
 
 
 struct ScopedProbeHostMxcsr {
@@ -690,8 +692,10 @@ bool SupportedOperation(const IR::Inst& inst) {
     return SupportedOperationWithFeatures(inst, Backend::X64::GetHostFeatures());
 }
 
-bool SupportedOperations(const IR::Block& block) {
-    return std::all_of(block.instructions.begin(), block.instructions.end(), SupportedOperation);
+bool SupportedOperations(const IR::Block& block, bool wall_clock_cntpct = false) {
+    return std::all_of(block.instructions.begin(), block.instructions.end(), [wall_clock_cntpct](const IR::Inst& inst) {
+        return (wall_clock_cntpct && inst.GetOpcode() == IR::Opcode::A64GetCNTPCT) || SupportedOperation(inst);
+    });
 }
 
 std::optional<std::uint32_t> SingleInstructionSvcImmediate(const IR::Block& block) {
@@ -769,9 +773,10 @@ public:
     explicit LLVMIntegerLoop(const IR::Block& block, LLVMCompileSession* session = nullptr,
                              bool mapped_memory = false, bool check_memory_abort = false,
                              std::optional<std::uint32_t> dczid_el0 = std::nullopt,
-                             ModuleInspector inspect_optimized_module = nullptr, void* inspection_context = nullptr)
+                             ModuleInspector inspect_optimized_module = nullptr, void* inspection_context = nullptr,
+                             bool wall_clock_cntpct = false)
         : cycle_count{block.CycleCount()}, shared_session{session} {
-        if (!SupportedOperations(block) || block.CycleCount() == 0) {
+        if (!SupportedOperations(block, wall_clock_cntpct) || block.CycleCount() == 0) {
             throw std::runtime_error{"unsupported IR operation"};
         }
         if (!SupportedTerminal(block)) {
@@ -822,6 +827,7 @@ public:
         });
         has_callback_memory = std::any_of(block.instructions.begin(), block.instructions.end(),
             [mapped_memory](const auto& inst) {
+                if (inst.GetOpcode() == IR::Opcode::A64GetCNTPCT) return true;
                 if (inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
                     inst.GetArg(2).GetAccType() == IR::AccType::ORDERED) return true;
                 if (mapped_memory) return false;
@@ -3169,6 +3175,14 @@ public:
                 case IR::Opcode::A64GetDCZID:
                     value = LLVMConstInt(i32, *dczid_el0, 0);
                     break;
+                case IR::Opcode::A64GetCNTPCT: {
+                    LLVMTypeRef params[] = {pointer};
+                    auto* callback_type = LLVMFunctionType(i64, params, 1, 0);
+                    auto* callback = LLVMBuildLoad2(builder, pointer, slot(113), "cntpct_callback");
+                    LLVMValueRef args[] = {LLVMBuildLoad2(builder, pointer, slot(34), "callback_context")};
+                    value = LLVMBuildCall2(builder, callback_type, callback, args, 1, "cntpct");
+                    break;
+                }
                 case IR::Opcode::A64SetW: {
                     auto* address = slot(static_cast<std::size_t>(inst.GetArg(0).GetA64RegRef()));
                     LLVMBuildStore(builder, LLVMBuildZExt(builder, resolve(inst.GetArg(1), i32), i64, "set_w"), address);

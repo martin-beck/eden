@@ -118,6 +118,15 @@ void WriteMemory128(void* context, std::uint64_t address, std::uint64_t low, std
     }
 }
 
+std::uint64_t ReadCNTPCT(void* context) noexcept {
+    const auto& bridge = *static_cast<CallbackContext*>(context);
+    try {
+        return bridge.callbacks->GetCNTPCT();
+    } catch (...) {
+        std::terminate();
+    }
+}
+
 void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
     const auto& bridge = *static_cast<Bridge*>(context);
     Liveness* const liveness = bridge.liveness.get();
@@ -151,6 +160,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.write_memory = WriteMemory;
         state.read_memory128 = ReadMemory128;
         state.write_memory128 = WriteMemory128;
+        state.get_cntpct = ReadCNTPCT;
         bridge.compiled->Run(&state);
         jit.SetRegisters(state.reg);
         jit.SetSP(state.sp);
@@ -223,6 +233,13 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 continue;
             }
             Optimization::Optimize(block, config, {});
+            const bool wall_clock_cntpct = config.wall_clock_cntpct && !config.enable_cycle_counting;
+            if (!wall_clock_cntpct && std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+                    return inst.GetOpcode() == IR::Opcode::A64GetCNTPCT;
+                })) {
+                ++rejected;
+                continue;
+            }
             if (SingleInstructionSvcImmediate(block)) {
                 if (candidate.ByteSize() != 4) {
                     ++rejected;
@@ -239,7 +256,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
             });
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
                                                                config.check_halt_on_memory_access,
-                                                               config.dczid_el0);
+                                                               config.dczid_el0, nullptr, nullptr, wall_clock_cntpct);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
                                                    config.enable_cycle_counting, page_table_reads && !ordered_read,

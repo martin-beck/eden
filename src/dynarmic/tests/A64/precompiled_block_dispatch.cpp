@@ -174,6 +174,32 @@ struct SvcBridgeEnv : A64TestEnv {
     }
 };
 
+struct ScriptedClockEnv : A64TestEnv {
+    Dynarmic::A64::Jit* jit{};
+    std::vector<std::uint64_t> script;
+    std::vector<std::string> events;
+    std::size_t reads{};
+    bool executing_at_read{};
+
+    std::uint64_t GetCNTPCT() override {
+        events.emplace_back("counter:" + std::to_string(reads));
+        executing_at_read = jit->IsExecuting();
+        const auto index = reads++;
+        if (reads >= script.size()) jit->HaltExecution(Dynarmic::HaltReason::UserDefined1);
+        return index < script.size() ? script[index] : 0;
+    }
+
+    void AddTicks(std::uint64_t ticks) override {
+        events.emplace_back("ticks:" + std::to_string(ticks));
+        A64TestEnv::AddTicks(ticks);
+    }
+
+    void MemoryWrite(std::uint64_t address, std::uint64_t value, std::size_t size) override {
+        events.emplace_back("write:" + std::to_string(address) + ":" + std::to_string(size));
+        A64TestEnv::MemoryWrite(address, value, size);
+    }
+};
+
 struct CountedSvcEntry {
     Dynarmic::A64::PrecompiledBlock original;
     std::size_t calls{};
@@ -271,6 +297,190 @@ struct ScopedSkipWrites {
 }  // namespace
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+TEST_CASE("A64 LLVM wall-clock CNTPCT calls stay ordered and virtual ticks reject", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x1000;
+    constexpr std::uint64_t pc = 0x1040;
+    const std::vector<std::uint32_t> words{
+        0xd53be020, // mrs x0, cntpct_el0
+        0x91000400, // add x0, x0, #1
+        0xd53be021, // mrs x1, cntpct_el0
+        0xca010002, // eor x2, x0, x1
+        0x14000000, // b .
+    };
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(pc, pc, base, pc - base, 100, words);
+    REQUIRE(candidate);
+    ScriptedClockEnv gate_env;
+    gate_env.code_mem_start_address = pc;
+    gate_env.code_mem = words;
+    Dynarmic::A64::UserConfig gate{};
+    gate.callbacks = &gate_env;
+    for (const auto& [wall, cycles] : {std::pair{false, true}, std::pair{false, false}, std::pair{true, true}}) {
+        gate.wall_clock_cntpct = wall;
+        gate.enable_cycle_counting = cycles;
+        const auto rejected = Dynarmic::A64::HotTier::Prepare({*candidate}, base, gate);
+        REQUIRE(rejected.rejected == 1);
+        REQUIRE(rejected.blocks->blocks.empty());
+    }
+    gate.wall_clock_cntpct = true;
+    gate.enable_cycle_counting = false;
+    const auto wall_prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, gate);
+    REQUIRE(wall_prepared.rejected == 0);
+    auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*wall_prepared.blocks);
+    auto wall_entry = CountSvcEntry(counted->blocks.front());
+    gate.precompiled_blocks = counted;
+    gate.wall_clock_cntpct = false;
+    gate.enable_cycle_counting = true;
+    gate_env.script = {0x1122334455667788ULL};
+    Dynarmic::A64::Jit virtual_ticks{gate};
+    gate_env.jit = &virtual_ticks;
+    virtual_ticks.SetPC(pc);
+    gate_env.ticks_left = 8;
+    REQUIRE(virtual_ticks.Run() == Dynarmic::HaltReason::UserDefined1);
+    REQUIRE(gate_env.reads == 1);
+    REQUIRE(wall_entry->calls == 0);
+
+    const auto run = [&](bool native) {
+        ScriptedClockEnv env;
+        env.code_mem_start_address = pc;
+        env.code_mem = words;
+        env.script = {0x123456789abcdef0ULL, 0xfedcba9876543210ULL};
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.wall_clock_cntpct = true;
+        config.enable_cycle_counting = false;
+        std::shared_ptr<CountedSvcEntry> entry;
+        if (native) {
+            const auto prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+            REQUIRE(prepared.rejected == 0);
+            REQUIRE(prepared.blocks->blocks.size() == 1);
+            auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*prepared.blocks);
+            entry = CountSvcEntry(counted->blocks.front());
+            config.precompiled_blocks = counted;
+        }
+        Dynarmic::A64::Jit jit{config};
+        env.jit = &jit;
+        jit.SetPC(pc);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.ticks_left = 8;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        if (entry) REQUIRE(entry->calls == 1);
+        REQUIRE(env.reads == 2);
+        REQUIRE(env.executing_at_read);
+        REQUIRE(env.events[0] == "counter:0");
+        REQUIRE(env.events[1] == "counter:1");
+        REQUIRE(jit.GetRegister(0) == env.script[0] + 1);
+        REQUIRE(jit.GetRegister(1) == env.script[1]);
+        REQUIRE(jit.GetRegister(2) == ((env.script[0] + 1) ^ env.script[1]));
+        REQUIRE(env.ticks_left == 8);
+        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                          jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors(), env.events, env.ticks_left};
+    };
+    REQUIRE(run(true) == run(false));
+}
+
+TEST_CASE("A64 LLVM wall-clock CNTPCT pinned candidates match JIT", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x80171000;
+    for (const auto& [pc, words] : {
+             std::pair{0x8021c9a8ULL, std::vector<std::uint32_t>{
+                 0xd53be020, 0xa94babe2, 0xcb020000, 0xd2804e22, 0x8b0a0e81, 0x9b027c00, 0xb201f3e2,
+                 0xf2955562, 0x9bc27c00, 0xd343fc00, 0xf81f8020, 0x310006df, 0x54000260}},
+             std::pair{0x8021c994ULL, std::vector<std::uint32_t>{
+                 0xd53be022, 0xf94067e1, 0xaa1503e0, 0xf9005fe2, 0xd63f0020}}}) {
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            pc, pc, base, static_cast<std::uint32_t>(pc - base), 98, words);
+        REQUIRE(candidate);
+        const auto run = [&](bool native) {
+            ScriptedClockEnv env;
+            env.code_mem_start_address = pc;
+            env.code_mem = words;
+            env.script = {0x123456789abcdef0ULL};
+            Dynarmic::A64::UserConfig config{};
+            config.callbacks = &env;
+            config.wall_clock_cntpct = true;
+            config.enable_cycle_counting = false;
+            std::shared_ptr<CountedSvcEntry> entry;
+            if (native) {
+                const auto prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+                REQUIRE(prepared.rejected == 0);
+                REQUIRE(prepared.blocks->blocks.size() == 1);
+                auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*prepared.blocks);
+                entry = CountSvcEntry(counted->blocks.front());
+                config.precompiled_blocks = counted;
+            }
+            Dynarmic::A64::Jit jit{config};
+            env.jit = &jit;
+            jit.SetPC(pc);
+            jit.SetSP(0x4000);
+            for (std::size_t i = 0; i < 31; ++i) jit.SetRegister(i, 0x1000 + i * 8);
+            jit.SetFpcr(0);
+            jit.SetFpsr(0);
+            env.ticks_left = 32;
+            REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+            REQUIRE(env.reads == 1);
+            if (entry) REQUIRE(entry->calls == 1);
+            return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                              jit.GetFpcr(), jit.GetFpsr(), jit.GetVectors(), env.modified_memory, env.events};
+        };
+        REQUIRE(run(true) == run(false));
+    }
+}
+
+TEST_CASE("A64 LLVM wall-clock CNTPCT revokes changed code", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t base = 0x1000;
+    constexpr std::uint64_t pc = 0x1040;
+    ScriptedClockEnv env;
+    env.code_mem_start_address = pc;
+    env.code_mem = {0xd53be020, 0x14000000}; // MRS X0, CNTPCT; B .
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(pc, pc, base, pc - base, 20, env.code_mem);
+    REQUIRE(candidate);
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.wall_clock_cntpct = true;
+    config.enable_cycle_counting = false;
+    const auto prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*prepared.blocks);
+    auto entry = CountSvcEntry(counted->blocks.front());
+    config.precompiled_blocks = counted;
+    Dynarmic::A64::Jit jit{config};
+    env.jit = &jit;
+    const auto run = [&](std::uint64_t value, std::size_t native_calls, bool changed) {
+        jit.ClearHalt();
+        jit.SetPC(pc);
+        env.reads = 0;
+        env.events.clear();
+        env.script = {value};
+        env.ticks_left = 4;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(env.reads == 1);
+        REQUIRE(entry->calls == native_calls);
+        REQUIRE(jit.GetRegister(changed ? 1 : 0) == value);
+    };
+    run(0x1020304050607080ULL, 1, false);
+    env.code_mem[0] = 0xd53be021; // MRS X1, CNTPCT changes the candidate identity.
+    jit.InvalidateCacheRange(pc, 4);
+    run(0x8877665544332211ULL, 1, true);
+    jit.ClearCache();
+    run(0x1122334455667788ULL, 1, true);
+    env.code_mem[0] = 0xd53be020;
+    jit.ClearCache();
+    run(0xaabbccddeeff0011ULL, 2, false);
+}
+
 TEST_CASE("A64 LLVM allowlisted SVC bridge matches callback and CheckHalt", "[a64][hot-block][llvm]") {
     ScopedMinWords min_words;
     ScopedSkipWrites skip_writes;
