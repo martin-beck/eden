@@ -402,6 +402,38 @@
       }
     },
     {
+      "id": "cpu-lookup-176-local-20270102",
+      "domain": "CPU",
+      "kind": "Local synthetic microbenchmark",
+      "experiment": "Modeled prepared-cache fallback lookup with 176 prepared entries",
+      "workload": "Opt-in Release test on local i7-1360P; five invocations, seven alternating rounds each; 16,384 JIT map entries and 4,096 sampled fallback keys with 116 filter false positives; no guest execution or ROM",
+      "candidate": "Map-miss median minus baseline 4.14-4.54 ns/fallback; modeled filter median minus baseline 1.41-1.55 ns/fallback across five invocations",
+      "baseline": "Direct JIT-map lookup without prepared lookup; per-invocation medians archived in raw transcripts",
+      "assessment": "Reviewed historical local synthetic diagnostic only. The reported deltas are subtractions of per-invocation medians, not isolated production dispatch costs. It models container lookup with 176 prepared keys, not live routing, JIT compilation, a game workload or an optimization speedup. Five raw transcripts each pass 199 assertions and the source/binary hashes match provenance. The local execution did not follow the requested workstation-only performance rule; excluded from optimization decisions pending a workstation rerun.",
+      "review": "Reviewed independently; accepted as local synthetic lookup observation only",
+      "source_sha256": "aecd28d6df06012f3f2a8a37c6f6a47c3bf76ac9741ab335c8a95985c1b22602",
+      "source": {
+        "path": "../../benchmarks/lookup-176-20270102/provenance.json",
+        "label": "lookup-176-20270102/provenance.json and five raw transcripts (local)"
+      }
+    },
+    {
+      "id": "cpu-bridge-entry-local-20270102-v3",
+      "domain": "CPU",
+      "kind": "Local synthetic microbenchmark",
+      "experiment": "Warmed two-instruction JIT and LLVM-prepared entry routes",
+      "workload": "Opt-in Release test on local i7-1360P; five invocations, ten alternating rounds each, 200,000 entries per arm and round; ADD X0,#1, B back; no ROM, no data-memory callbacks; pre-run LLVM preparation excluded",
+      "candidate": "Per-invocation median range: LLVM-prepared 155.693-159.427 ns/entry; direct prepared stub 123.275-127.799; synthetic state roundtrip 145.281-148.352",
+      "baseline": "Pure Dynarmic JIT 74.811-76.576 ns/entry across five invocations",
+      "assessment": "Reviewed local synthetic end-to-end observation only, not a workstation or Amberlith speed result. Exact timed prepared JITs have route counters and final guest-state agreement; all five test invocations passed. Arms differ in work and the prepared wrappers are counted while baseline JIT is not. All include Jit::Run, dispatch and tick handling; the state-roundtrip omits LLVM execution and full bridge setup. Differences cannot be attributed to isolated bridge, state-copy, compiled-code or callback cost. No CPU affinity or scheduling isolation; no uncertainty estimate beyond run/round samples. This local run did not follow the requested workstation-only performance execution rule and is excluded from optimization decisions pending a workstation rerun.",
+      "review": "Reviewed independently; accepted as local synthetic observation only, no ROM or causal performance claim",
+      "source_sha256": "e68b241059e1d6169e8f25df131cfb46aa0d28f317a7801dd7e71b15b634f1bb",
+      "source": {
+        "path": "../../benchmarks/bridge-entry-local-20270102-v3/provenance.json",
+        "label": "bridge-entry-local-20270102-v3/provenance.json and five raw transcripts (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
