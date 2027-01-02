@@ -6,6 +6,66 @@
 import common.bit;
 
 namespace Shader::Maxwell {
+namespace {
+IR::U32 MultiplyHigh(TranslatorVisitor& v, const IR::U32& a, const IR::U32& b, bool signed_a,
+                     bool signed_b) {
+    auto& ir = v.ir;
+    // Form the high product with 16-bit limbs, without requiring host Int64 support.
+    const IR::U32 shift{ir.Imm32(16)};
+    const IR::U32 mask{ir.Imm32(0xffff)};
+    const IR::U32 a_low{ir.BitwiseAnd(a, mask)};
+    const IR::U32 a_high{ir.ShiftRightLogical(a, shift)};
+    const IR::U32 b_low{ir.BitwiseAnd(b, mask)};
+    const IR::U32 b_high{ir.ShiftRightLogical(b, shift)};
+    const IR::U32 low_product{ir.IMul(a_low, b_low)};
+    const IR::U32 cross_a{
+        ir.IAdd(ir.IMul(a_high, b_low), ir.ShiftRightLogical(low_product, shift))};
+    const IR::U32 cross_b{ir.IAdd(ir.IMul(a_low, b_high), ir.BitwiseAnd(cross_a, mask))};
+    IR::U32 result{ir.IAdd(ir.IMul(a_high, b_high), ir.ShiftRightLogical(cross_a, shift))};
+    result = ir.IAdd(result, ir.ShiftRightLogical(cross_b, shift));
+
+    if (signed_a) {
+        const IR::U32 sign{ir.ShiftRightArithmetic(a, ir.Imm32(31))};
+        result = ir.ISub(result, ir.BitwiseAnd(sign, b));
+    }
+    if (signed_b) {
+        const IR::U32 sign{ir.ShiftRightArithmetic(b, ir.Imm32(31))};
+        result = ir.ISub(result, ir.BitwiseAnd(sign, a));
+    }
+    return result;
+}
+
+void IMUL(TranslatorVisitor& v, u64 insn, const IR::U32& b) {
+    union {
+        u64 raw;
+        BitField<0, 8, IR::Reg> dest_reg;
+        BitField<8, 8, IR::Reg> src_reg;
+        BitField<39, 1, u64> high;
+        BitField<40, 1, u64> is_a_signed;
+        BitField<41, 1, u64> is_b_signed;
+        BitField<47, 1, u64> cc;
+    } const imul{insn};
+
+    if (imul.cc) {
+        throw NotImplementedException("IMUL CC");
+    }
+    const IR::U32 a{v.X(imul.src_reg)};
+    v.X(imul.dest_reg, imul.high ? MultiplyHigh(v, a, b, imul.is_a_signed, imul.is_b_signed)
+                                : v.ir.IMul(a, b));
+}
+} // Anonymous namespace
+
+void TranslatorVisitor::IMUL_reg(u64 insn) {
+    IMUL(*this, insn, GetReg20(insn));
+}
+
+void TranslatorVisitor::IMUL_cbuf(u64 insn) {
+    IMUL(*this, insn, GetCbuf(insn));
+}
+
+void TranslatorVisitor::IMUL_imm(u64 insn) {
+    IMUL(*this, insn, GetImm20(insn));
+}
 
 void TranslatorVisitor::IMUL32I(u64 insn) {
     union {
@@ -29,29 +89,7 @@ void TranslatorVisitor::IMUL32I(u64 insn) {
         return;
     }
 
-    // Form the high product with 16-bit limbs, without requiring host Int64 support.
-    const IR::U32 shift{ir.Imm32(16)};
-    const IR::U32 mask{ir.Imm32(0xffff)};
-    const IR::U32 a_low{ir.BitwiseAnd(a, mask)};
-    const IR::U32 a_high{ir.ShiftRightLogical(a, shift)};
-    const IR::U32 b_low{ir.BitwiseAnd(b, mask)};
-    const IR::U32 b_high{ir.ShiftRightLogical(b, shift)};
-    const IR::U32 low_product{ir.IMul(a_low, b_low)};
-    const IR::U32 cross_a{
-        ir.IAdd(ir.IMul(a_high, b_low), ir.ShiftRightLogical(low_product, shift))};
-    const IR::U32 cross_b{ir.IAdd(ir.IMul(a_low, b_high), ir.BitwiseAnd(cross_a, mask))};
-    IR::U32 result{ir.IAdd(ir.IMul(a_high, b_high), ir.ShiftRightLogical(cross_a, shift))};
-    result = ir.IAdd(result, ir.ShiftRightLogical(cross_b, shift));
-
-    if (imul.is_a_signed) {
-        const IR::U32 sign{ir.ShiftRightArithmetic(a, ir.Imm32(31))};
-        result = ir.ISub(result, ir.BitwiseAnd(sign, b));
-    }
-    if (imul.is_b_signed) {
-        const IR::U32 sign{ir.ShiftRightArithmetic(b, ir.Imm32(31))};
-        result = ir.ISub(result, ir.BitwiseAnd(sign, a));
-    }
-    X(imul.dest_reg, result);
+    X(imul.dest_reg, MultiplyHigh(*this, a, b, imul.is_a_signed, imul.is_b_signed));
 }
 
 } // namespace Shader::Maxwell
