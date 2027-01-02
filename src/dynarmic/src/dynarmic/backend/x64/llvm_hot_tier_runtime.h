@@ -35,6 +35,10 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
 PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256);
+// Exact original guest PC/base and words only; still a trusted local test fixture.
+PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
+                                         const UserConfig& config, const std::filesystem::path& dll_path,
+                                         const std::array<std::uint8_t, 32>& expected_sha256);
 std::uint64_t RuntimeOrcModuleCount();
 #endif
 

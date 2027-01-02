@@ -25,11 +25,17 @@ inline constexpr std::array<BlockSpec, 3> blocks{{
     {0x10c0, {0x7100103f, 0x54000508}, "aot_integer_2", "aot_metadata_2"}, // Amberlith rank 124, rebased CMP W1,#4; B.HI
 }};
 
+inline constexpr std::uint64_t amberlith_base = 0x80171000;
+inline constexpr std::array<BlockSpec, 1> amberlith_rank124{{
+    {0x801f93c0, {0x7100103f, 0x54000508}, "aot_amberlith_124", "aot_metadata_amberlith_124"},
+}};
+
 using Metadata = std::array<std::uint64_t, 9>;
 
-constexpr Metadata ExpectedMetadata(const BlockSpec& spec, std::uint64_t state_size) {
-    return {magic, version, load_base, spec.pc, spec.words.size(),
-            spec.words[0], spec.words[1], state_size, blocks.size()};
+constexpr Metadata ExpectedMetadata(const BlockSpec& spec, std::uint64_t state_size,
+                                    std::uint64_t base, std::uint64_t block_count) {
+    return {magic, version, base, spec.pc, spec.words.size(),
+            spec.words[0], spec.words[1], state_size, block_count};
 }
 
 } // namespace Dynarmic::A64::HotTier::Pilot

@@ -126,6 +126,35 @@ if (DYNARMIC_LLVM_AOT_PILOT_TEST)
     add_dependencies(dynarmic_tests dynarmic_aot_pilot_fixture)
     target_sources(dynarmic_tests PRIVATE A64/aot_pilot.cpp)
     target_compile_definitions(dynarmic_tests PRIVATE DYNARMIC_LLVM_AOT_PILOT_TEST=1 DYNARMIC_AOT_PILOT_DLL_PATH="${AOT_PILOT_DLL}")
+
+    set(DYNARMIC_AOT_PINNED_MANIFEST "" CACHE FILEPATH "Local pinned Amberlith IR candidates manifest for opt-in AOT fixture")
+    if (DYNARMIC_AOT_PINNED_MANIFEST)
+        get_filename_component(DYNARMIC_AOT_PINNED_MANIFEST "${DYNARMIC_AOT_PINNED_MANIFEST}" ABSOLUTE)
+        if (NOT EXISTS "${DYNARMIC_AOT_PINNED_MANIFEST}")
+            message(FATAL_ERROR "Pinned Amberlith manifest does not exist")
+        endif()
+        set(AOT_PINNED_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/amberlith_rank124.obj")
+        set(AOT_PINNED_DLL "${CMAKE_CURRENT_BINARY_DIR}/amberlith_rank124.dll")
+        set(AOT_PINNED_HASH "${CMAKE_CURRENT_BINARY_DIR}/amberlith_rank124.sha256")
+        add_custom_command(OUTPUT "${AOT_PINNED_DLL}" BYPRODUCTS "${AOT_PINNED_OBJECT}" "${AOT_PINNED_HASH}"
+            COMMAND ${CMAKE_COMMAND}
+                "-DEMITTER=$<TARGET_FILE:dynarmic_aot_pilot_emitter>"
+                "-DLINKER=${LLVM_LLD_LINK}"
+                "-DMANIFEST=${DYNARMIC_AOT_PINNED_MANIFEST}"
+                "-DOBJECT=${AOT_PINNED_OBJECT}"
+                "-DDLL=${AOT_PINNED_DLL}"
+                "-DHASH_FILE=${AOT_PINNED_HASH}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/A64/aot_pilot_produce.cmake"
+            DEPENDS dynarmic_aot_pilot_emitter "${DYNARMIC_AOT_PINNED_MANIFEST}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/A64/aot_pilot_produce.cmake"
+            VERBATIM)
+        add_custom_target(dynarmic_aot_pinned_fixture DEPENDS "${AOT_PINNED_DLL}")
+        add_dependencies(dynarmic_tests dynarmic_aot_pinned_fixture)
+        target_sources(dynarmic_tests PRIVATE A64/aot_pilot_pinned.cpp)
+        target_compile_definitions(dynarmic_tests PRIVATE
+            DYNARMIC_AOT_PINNED_DLL_PATH="${AOT_PINNED_DLL}"
+            DYNARMIC_AOT_PINNED_HASH_PATH="${AOT_PINNED_HASH}")
+    endif()
 endif()
 
 include(CreateDirectoryGroups)
