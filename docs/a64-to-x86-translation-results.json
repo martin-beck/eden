@@ -41,7 +41,7 @@
       "census_sha256": "f4b57ff43dc373bf81cbd3d7f6ffe250c7c44d4e64197e8198a8a81615c7a52a",
       "evidence": "Offline opt-in preparation-only census. The two additional timer-read blocks have isolated native-versus-Dynarmic checks and a separate warmed multi-entry synthetic test; the whole 9,993-block wall-clock corpus was not differentially run. No wall-clock game run or throughput comparison was made."
     },
-    "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; a reviewed same-binary four-run workstation cohort measured 51.07% longer elapsed for a filtered hybrid, without isolating CPU translation cost"
+    "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected. A reviewed same-binary game-timed cohort measured 51.07% longer elapsed; a separate CPU-mode B-C-C-B cohort with 176 filtered blocks installed measured 34.93% longer for the hybrid configuration. Neither isolates LLVM execution cost or tests the full prepared corpus"
   },
   "validation": {
     "nro_sha256": "223000ec2fa807eb84a94fe48c18d95dea7db0c295d8ecf76b2ac4d94d2ffdba",
