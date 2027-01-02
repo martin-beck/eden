@@ -332,6 +332,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::Not32:
     case IR::Opcode::Not64:
     case IR::Opcode::SignExtendByteToWord:
+    case IR::Opcode::SignExtendByteToLong:
     case IR::Opcode::SignExtendHalfToWord:
     case IR::Opcode::SignExtendHalfToLong:
     case IR::Opcode::SignExtendWordToLong:
@@ -2922,7 +2923,9 @@ public:
                     value = LLVMBuildNot(builder, resolve(inst.GetArg(0), i64), "not64");
                     break;
                 case IR::Opcode::SignExtendByteToWord:
-                    value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i8), i32, "sign_extend_byte");
+                case IR::Opcode::SignExtendByteToLong:
+                    value = LLVMBuildSExt(builder, resolve(inst.GetArg(0), i8),
+                        inst.GetOpcode() == IR::Opcode::SignExtendByteToWord ? i32 : i64, "sign_extend_byte");
                     break;
                 case IR::Opcode::SignExtendHalfToWord:
                 case IR::Opcode::SignExtendHalfToLong:

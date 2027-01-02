@@ -7172,6 +7172,146 @@ TEST_CASE("A64: LLVM paired unsigned lanes and byte equality differential", "[a6
     }
 }
 
+TEST_CASE("A64: LLVM sign-extend byte to long differential", "[a64][llvm-probe][signext-byte-long]") {
+    struct Registers { unsigned destination; unsigned source; };
+    constexpr std::array aliases{
+        Registers{0, 1}, Registers{1, 1}, Registers{2, 1}, Registers{0, 0}, Registers{30, 30},
+    };
+    constexpr std::array bytes{0x00U, 0x01U, 0x7fU, 0x80U, 0x81U, 0xffU};
+    std::mt19937_64 random{0x517eb8};
+    for (const auto& alias : aliases) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        const auto instruction = 0x93401c00U | alias.source << 5 | alias.destination;
+        auto block = MakeLoop(env, config, {instruction, 0x14000001}); // SXTB Xd, Wn; B +4
+        INFO("destination=" << alias.destination << " source=" << alias.source);
+        REQUIRE(block.CycleCount() == 2);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::SignExtendByteToLong;
+        }));
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < 256; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+            const auto low = trial < bytes.size() * 8 ? bytes[trial % bytes.size()] :
+                static_cast<unsigned>(random() & 0xff);
+            state.reg[alias.source] = (random() & ~0xffULL) | low;
+            state.pc = 0;
+            state.ticks = block.CycleCount();
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = random() & 0x07c00000;
+            state.fpsr = random() & 0x0800009f;
+            const auto initial = state;
+            probe.entry(&state);
+            baseline.SetRegisters(initial.reg);
+            baseline.SetVectors(initial.vector);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial << " low=" << low);
+            const auto expected = static_cast<std::uint64_t>(static_cast<std::int64_t>(
+                static_cast<std::int8_t>(low)));
+            REQUIRE(state.reg[alias.destination] == expected);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            REQUIRE(state.vector == baseline.GetVectors());
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+            REQUIRE(state.consumed_cycles == block.CycleCount());
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM pinned sign-extend byte block differential", "[a64][llvm-probe][signext-byte-long]") {
+    struct ByteReadEnv final : RecordingA64TestEnv {
+        std::uint8_t input{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            const auto original = RecordingA64TestEnv::MemoryRead(address, size);
+            return size == 1 ? input : original;
+        }
+    } probe_env, baseline_env;
+    constexpr std::uint64_t pc = 0x801d85c4;
+    const std::vector<std::uint32_t> pinned{
+        0xb0001341, 0x911ae021, 0x38604821, 0x10000060, 0x8b218801, 0xd61f0020,
+    };
+    probe_env.code_mem_start_address = pc;
+    probe_env.code_mem = pinned;
+    baseline_env.code_mem_start_address = pc;
+    baseline_env.code_mem = pinned;
+    A64::UserConfig config{};
+    config.callbacks = &probe_env;
+    const A64::LocationDescriptor location{pc, {}};
+    IR::Block block{location};
+    A64::Translate(block, location, config);
+    Optimization::Optimize(block, config, {});
+    REQUIRE(block.CycleCount() == pinned.size());
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::SignExtendByteToLong;
+    }));
+    LLVMIntegerLoop probe{block};
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    A64::Jit baseline{baseline_config};
+    constexpr std::array bytes{0x00U, 0x01U, 0x7fU, 0x80U, 0x81U, 0xffU};
+    std::mt19937_64 random{0x801d85c4};
+    for (std::size_t trial = 0; trial < 128; ++trial) {
+        probe_env.input = baseline_env.input = static_cast<std::uint8_t>(
+            trial < bytes.size() * 8 ? bytes[trial % bytes.size()] : random());
+        probe_env.events.clear();
+        baseline_env.events.clear();
+        probe_env.reads.clear();
+        baseline_env.reads.clear();
+        ProbeState state{};
+        for (auto& reg : state.reg) reg = random();
+        for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+        state.pc = pc;
+        state.ticks = block.CycleCount();
+        state.sp = random();
+        state.nzcv = random() & 0xf0000000;
+        state.fpcr = random() & 0x07c00000;
+        state.fpsr = random() & 0x0800009f;
+        state.memory_context = &probe_env;
+        state.read_memory = ProbeMemoryRead;
+        const auto initial = state;
+        probe.Run(&state);
+        baseline.SetRegisters(initial.reg);
+        baseline.SetVectors(initial.vector);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(initial.pc);
+        baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+        baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+        baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+        baseline_env.ticks_left = initial.ticks;
+        baseline.Run();
+        INFO("trial=" << trial << " byte=" << static_cast<unsigned>(probe_env.input));
+        REQUIRE(probe_env.reads.size() == 1);
+        REQUIRE(probe_env.events == baseline_env.events);
+        REQUIRE(state.reg == baseline.GetRegisters());
+        REQUIRE(state.vector == baseline.GetVectors());
+        REQUIRE(state.sp == baseline.GetSP());
+        REQUIRE(state.nzcv == baseline.GetPstate());
+        REQUIRE(state.fpcr == baseline.GetFpcr());
+        REQUIRE(state.fpsr == baseline.GetFpsr());
+        REQUIRE(state.pc == baseline.GetPC());
+        REQUIRE(state.ticks == baseline_env.ticks_left);
+        REQUIRE(state.consumed_cycles == block.CycleCount());
+    }
+}
+
 TEST_CASE("A64: LLVM FP64 vector greater-than differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
