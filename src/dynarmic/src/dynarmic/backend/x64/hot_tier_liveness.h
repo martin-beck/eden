@@ -13,9 +13,25 @@
 #include <memory>
 #include <mutex>
 #include <stop_token>
+#include <string_view>
 #include <thread>
 
 namespace Dynarmic::A64::HotTier {
+
+// Worker-side output guard. A failed or truncated sidecar is never resumed.
+class BoundedRouteWriter final {
+public:
+    using Sink = bool (*)(std::string_view, void*) noexcept;
+    bool WriteLine(std::string_view line, void* context, Sink sink,
+                   std::size_t limit = 16 * 1024 * 1024) noexcept;
+    void Fail() noexcept { failed = true; }
+    bool Stopped() const noexcept { return failed || truncated; }
+
+private:
+    std::size_t bytes{};
+    bool failed{};
+    bool truncated{};
+};
 
 // Diagnostic only. The worker owns all I/O; guest paths touch relaxed atomics only.
 class Liveness final {
@@ -80,8 +96,7 @@ private:
     std::atomic<std::uint64_t> route_segment_overflow{};
     std::mutex route_registration_mutex;
     std::uint64_t route_sequence{};
-    std::size_t route_bytes{};
-    bool route_truncated{};
+    BoundedRouteWriter route_output;
     std::uint64_t session_start_unix_ms{};
     std::uint64_t sequence{};
     std::atomic<std::uint64_t> selected_dispatches{};

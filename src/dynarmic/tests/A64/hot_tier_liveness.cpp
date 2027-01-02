@@ -17,6 +17,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "dynarmic/backend/x64/hot_tier_liveness.h"
 #include "dynarmic/backend/x64/llvm_hot_tier_runtime.h"
 #include "dynarmic/interface/A64/a64.h"
@@ -171,6 +175,19 @@ struct TemporaryJsonl {
     ~TemporaryJsonl() {
         std::error_code error;
         std::filesystem::remove(path, error);
+    }
+};
+
+struct RouteSinkFixture {
+    std::string output;
+    std::size_t calls{};
+    bool partial{};
+
+    static bool Write(std::string_view text, void* context) noexcept {
+        auto& self = *static_cast<RouteSinkFixture*>(context);
+        ++self.calls;
+        self.output.append(text.substr(0, self.partial ? 3 : text.size()));
+        return !self.partial;
     }
 };
 
@@ -388,6 +405,54 @@ TEST_CASE("A64 hot-tier liveness requires an absolute opt-in path", "[a64][hot-b
     REQUIRE(reporter);
     reporter.reset();
     REQUIRE(ParseSnapshot(LastLine(output.path)));
+}
+
+TEST_CASE("A64 route sidecar rejects an opened hard-link alias of schema-2 output", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
+    TemporaryJsonl output, alias;
+    {
+        std::ofstream initial{output.path};
+        REQUIRE(initial.good());
+        initial << "seed\n";
+    }
+#ifdef _WIN32
+    REQUIRE(CreateHardLinkW(alias.path.c_str(), output.path.c_str(), nullptr));
+#else
+    std::filesystem::create_hard_link(output.path, alias.path);
+#endif
+    const auto path = output.path.string();
+    const auto alias_path = alias.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    ScopedRoutePath::Set(alias_path.c_str());
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+    REQUIRE(LastLine(output.path) == "seed");
+    REQUIRE(LastLine(alias.path) == "seed");
+}
+
+TEST_CASE("A64 bounded route writer never resumes after partial write or truncation", "[a64][hot-block][liveness]") {
+    using Dynarmic::A64::HotTier::BoundedRouteWriter;
+    RouteSinkFixture sink;
+    BoundedRouteWriter writer;
+    REQUIRE(writer.WriteLine("first\n", &sink, RouteSinkFixture::Write, 128));
+    sink.partial = true;
+    REQUIRE_FALSE(writer.WriteLine("second\n", &sink, RouteSinkFixture::Write, 128));
+    REQUIRE(writer.Stopped());
+    REQUIRE(sink.output == "first\nsec");
+    sink.partial = false;
+    REQUIRE_FALSE(writer.WriteLine("{\"final\":true}\n", &sink, RouteSinkFixture::Write, 128));
+    REQUIRE(sink.calls == 2);
+    REQUIRE(sink.output == "first\nsec");
+
+    RouteSinkFixture capped;
+    BoundedRouteWriter bounded;
+    constexpr std::string_view marker = "{\"schema\":1,\"truncated\":true,\"reason\":\"byte_limit\"}\n";
+    REQUIRE(bounded.WriteLine("first\n", &capped, RouteSinkFixture::Write, marker.size() + 8));
+    REQUIRE_FALSE(bounded.WriteLine("second-record\n", &capped, RouteSinkFixture::Write, marker.size() + 8));
+    REQUIRE(bounded.Stopped());
+    REQUIRE(capped.output == std::string{"first\n"} + std::string{marker});
+    REQUIRE_FALSE(bounded.WriteLine("{\"final\":true}\n", &capped, RouteSinkFixture::Write, marker.size() + 8));
+    REQUIRE(capped.calls == 2);
 }
 
 TEST_CASE("A64 hot-tier liveness finalizes an immediately released reporter", "[a64][hot-block][liveness]") {

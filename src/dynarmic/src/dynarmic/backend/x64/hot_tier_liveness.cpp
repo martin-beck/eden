@@ -3,8 +3,8 @@
 
 #include "dynarmic/backend/x64/hot_tier_liveness.h"
 
-#include <chrono>
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -18,6 +18,7 @@
 #include <share.h>
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -77,7 +78,52 @@ bool IsLocalFixedPath(const std::filesystem::path& path) {
 }
 #endif
 
+bool DistinctOpenFiles(std::FILE* first, std::FILE* second) noexcept {
+#ifdef _WIN32
+    const auto first_handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(first)));
+    const auto second_handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(second)));
+    BY_HANDLE_FILE_INFORMATION a{}, b{};
+    if (first_handle == INVALID_HANDLE_VALUE || second_handle == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandle(first_handle, &a) || !GetFileInformationByHandle(second_handle, &b)) return false;
+    return a.dwVolumeSerialNumber != b.dwVolumeSerialNumber || a.nFileIndexHigh != b.nFileIndexHigh ||
+           a.nFileIndexLow != b.nFileIndexLow;
+#else
+    struct stat a{}, b{};
+    if (fstat(fileno(first), &a) != 0 || fstat(fileno(second), &b) != 0) return false;
+    return a.st_dev != b.st_dev || a.st_ino != b.st_ino;
+#endif
+}
+
+bool WriteRouteFile(std::string_view data, void* context) noexcept {
+    auto* file = static_cast<std::FILE*>(context);
+    if (std::fwrite(data.data(), 1, data.size(), file) != data.size() || std::fflush(file) != 0) return false;
+#ifdef _WIN32
+    return _commit(_fileno(file)) == 0;
+#else
+    return fsync(fileno(file)) == 0;
+#endif
+}
+
 } // namespace
+
+bool BoundedRouteWriter::WriteLine(std::string_view line, void* context, Sink sink, std::size_t limit) noexcept {
+    if (Stopped()) return false;
+    constexpr std::string_view marker = "{\"schema\":1,\"truncated\":true,\"reason\":\"byte_limit\"}\n";
+    if (bytes > limit || marker.size() > limit - bytes) {
+        failed = true;
+        return false;
+    }
+    if (line.size() > limit - bytes - marker.size()) {
+        truncated = true;
+        line = marker;
+    }
+    if (!sink(line, context)) {
+        failed = true;
+        return false;
+    }
+    bytes += line.size();
+    return !truncated;
+}
 
 std::shared_ptr<Liveness> Liveness::AcquireFromEnv() noexcept {
     const char* text = std::getenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL");
@@ -105,7 +151,8 @@ std::shared_ptr<Liveness> Liveness::AcquireFromEnv() noexcept {
             return {};
         }
         auto reporter = std::shared_ptr<Liveness>(new Liveness(path, route_path));
-        if (!reporter->file || (!route_path.empty() && !reporter->route_file)) return {};
+        if (!reporter->file || (!route_path.empty() &&
+            (!reporter->route_file || !DistinctOpenFiles(reporter->file, reporter->route_file)))) return {};
         registry.path = path;
         registry.route_path = route_path;
         reporter->worker = std::jthread([ptr = reporter.get()](std::stop_token stop) { ptr->Run(stop); });
@@ -217,7 +264,7 @@ void Liveness::PageTableFallback() noexcept { page_table_fallbacks.fetch_add(1, 
 
 void Liveness::Run(std::stop_token stop) noexcept {
     if (!Snapshot(false)) return;
-    if (route_file) SnapshotRoutes(false);
+    bool route_active = route_file && SnapshotRoutes(false);
     std::unique_lock lock{wait_mutex};
     // A stop arriving during a snapshot must still produce a final record.
     while (true) {
@@ -225,14 +272,14 @@ void Liveness::Run(std::stop_token stop) noexcept {
         lock.unlock();
         const bool final = stop.stop_requested();
         const bool ok = Snapshot(final);
-        if (route_file && (final || sequence % 10 == 0)) SnapshotRoutes(final);
+        if (route_active && (final || sequence % 10 == 0)) route_active = SnapshotRoutes(final);
         if (!ok || final) return;
         lock.lock();
     }
 }
 
 bool Liveness::SnapshotRoutes(bool final) noexcept {
-    if (route_truncated) return false;
+    if (route_output.Stopped()) return false;
     try {
         std::ostringstream line;
         line << "{\"schema\":1,\"session_start_unix_ms\":" << session_start_unix_ms
@@ -270,21 +317,9 @@ bool Liveness::SnapshotRoutes(bool final) noexcept {
                  << ",\"overflow_jit_incoming\":" << Load(segment.overflow_jit.incoming_other_tier) << '}';
         }
         line << "]}\n";
-        constexpr std::size_t byte_limit = 16 * 1024 * 1024;
-        std::string data = line.str();
-        if (data.size() > byte_limit - route_bytes) {
-            route_truncated = true;
-            data = "{\"schema\":1,\"truncated\":true,\"reason\":\"byte_limit\"}\n";
-        }
-        if (std::fwrite(data.data(), 1, data.size(), route_file) != data.size() ||
-            std::fflush(route_file) != 0) return false;
-        route_bytes += data.size();
-#ifdef _WIN32
-        return _commit(_fileno(route_file)) == 0;
-#else
-        return fsync(fileno(route_file)) == 0;
-#endif
+        return route_output.WriteLine(line.str(), route_file, WriteRouteFile);
     } catch (...) {
+        route_output.Fail();
         return false;
     }
 }
