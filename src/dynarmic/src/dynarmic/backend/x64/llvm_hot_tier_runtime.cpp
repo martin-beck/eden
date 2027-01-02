@@ -299,11 +299,18 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
             }
             Optimization::Optimize(block, config, {});
             const bool wall_clock_cntpct = config.wall_clock_cntpct && !config.enable_cycle_counting;
-            const bool has_cntpct = std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+            const auto cntpct_count = std::count_if(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
                 return inst.GetOpcode() == IR::Opcode::A64GetCNTPCT;
             });
+            const bool has_cntpct = cntpct_count != 0;
+            bool first_cntpct = false;
+            if (cntpct_count == 1 && virtual_cntpct_opt_in) {
+                const auto first_word = config.callbacks->MemoryReadCode(location->PC());
+                first_cntpct = first_word && (*first_word & 0xffffffe0U) == 0xd53be020U;
+            }
+            // Entry-only tick synchronization cannot preserve later or repeated counter callbacks.
             const bool virtual_cntpct = virtual_cntpct_opt_in && config.enable_cycle_counting &&
-                                        !config.wall_clock_cntpct && has_cntpct;
+                                        !config.wall_clock_cntpct && first_cntpct;
             if (has_cntpct && !wall_clock_cntpct && !virtual_cntpct) {
                 ++rejected;
                 continue;

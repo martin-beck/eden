@@ -480,6 +480,33 @@ TEST_CASE("A64 LLVM virtual CNTPCT synchronizes at prepared entry", "[a64][hot-b
     compare_after_invalidation(false, true); // A full clear cannot reinstall changed bytes.
 }
 
+TEST_CASE("A64 LLVM virtual CNTPCT rejects a read behind an elided NOP and repeated reads", "[a64][hot-block][llvm]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedVirtualCntpct virtual_cntpct;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    ScopedVirtualCntpct::Set("1");
+    constexpr std::uint64_t base = 0x1000;
+    constexpr std::uint64_t pc = 0x1040;
+    for (const auto& words : {
+             std::vector<std::uint32_t>{0xd503201f, 0xd53be021, 0x14000000},
+             std::vector<std::uint32_t>{0xd53be020, 0x91000400, 0xd53be021, 0x14000000},
+         }) {
+        A64TestEnv env;
+        env.code_mem_start_address = pc;
+        env.code_mem = words;
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            pc, pc, base, pc - base, static_cast<std::uint32_t>(words.size() * 4), words);
+        REQUIRE(candidate);
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        const auto prepared = Dynarmic::A64::HotTier::Prepare({*candidate}, base, config);
+        REQUIRE(prepared.rejected == 1);
+        REQUIRE(prepared.blocks->blocks.empty());
+    }
+}
+
 TEST_CASE("A64 LLVM wall-clock CNTPCT calls stay ordered and virtual ticks reject", "[a64][hot-block][llvm]") {
     ScopedMinWords min_words;
     ScopedSkipWrites skip_writes;
