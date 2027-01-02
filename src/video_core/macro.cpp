@@ -905,13 +905,22 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
 
 void MacroJITx64Impl::Execute(VideoCore::Host& system, Engines::Maxwell3D& maxwell3d, std::span<const u32> parameters, u32 method) {
     ASSERT_OR_EXECUTE(program != nullptr, { return; });
+    const bool profiling = Common::PerformanceProfile::Enabled();
     // JIT register reads access reg_array directly.
-    maxwell3d.ResolveIndirectState();
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::MacroJitResolveIndirect, profiling};
+        maxwell3d.ResolveIndirectState();
+    }
     JITState state{};
     state.maxwell3d = &maxwell3d;
     state.system = &system;
     state.registers = {};
-    program(&state, parameters.data(), parameters.data() + parameters.size());
+    {
+        Common::PerformanceProfile::ScopedTimer timer{
+            Common::PerformanceProfile::Metric::MacroJitProgram, profiling};
+        program(&state, parameters.data(), parameters.data() + parameters.size());
+    }
 }
 
 void MacroJITx64Impl::Compile_ALU(VideoCore::Host& system, Macro::Opcode opcode) {
@@ -1502,6 +1511,8 @@ void MacroEngine::Execute(VideoCore::Host& system, Engines::Maxwell3D& maxwell3d
         if (std::holds_alternative<MacroInterpreterImpl>(cached) ||
             std::holds_alternative<std::unique_ptr<DynamicCachedMacro>>(cached) ||
             Settings::values.disable_macro_hle) {
+            Common::PerformanceProfile::ScopedTimer refresh_timer{Metric::MacroRefreshParameters,
+                                                                   profiling};
             maxwell3d.RefreshParameters();
         }
 

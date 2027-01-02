@@ -46,6 +46,7 @@ constexpr std::array names{
     "macro_set_raster_bounding_box", "macro_clear_const_buffer", "macro_clear_memory",
     "macro_transform_feedback_setup", "macro_draw_indirect_byte_count", "macro_interpreter",
     "macro_multi_draw_arrays_indirect_count", "macro_dynamic_cached",
+    "macro_refresh_parameters", "macro_jit_resolve_indirect", "macro_jit_program",
     "maxwell_draw_deferred", "maxwell_process_method_call",
     "maxwell_cb_multi_data", "maxwell_upload_data", "host1x_wait_host",
     "syncpoint_host_increment_latency", "nv_event_signal_latency",

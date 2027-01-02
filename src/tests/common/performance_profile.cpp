@@ -78,6 +78,9 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::MaxwellMacroExecute, std::chrono::nanoseconds{1508});
     profile::Record(profile::Metric::MacroDrawArraysIndirect, std::chrono::nanoseconds{1600});
     profile::Record(profile::Metric::MacroDynamicCached, std::chrono::nanoseconds{1700});
+    profile::Record(profile::Metric::MacroRefreshParameters, std::chrono::nanoseconds{1800});
+    profile::Record(profile::Metric::MacroJitResolveIndirect, std::chrono::nanoseconds{1900});
+    profile::Record(profile::Metric::MacroJitProgram, std::chrono::nanoseconds{2000});
     profile::Record(profile::Metric::MaxwellDrawDeferred, std::chrono::nanoseconds{1509});
     profile::Record(profile::Metric::MaxwellProcessMethodCall, std::chrono::nanoseconds{1510});
     profile::Record(profile::Metric::MaxwellCBMultiData, std::chrono::nanoseconds{1511});
@@ -163,6 +166,9 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"maxwell_macro_execute\":{\"count\":1,\"total_ns\":1508,\"max_ns\":1508}") != std::string::npos);
     REQUIRE(report.find("\"macro_draw_arrays_indirect\":{\"count\":1,\"total_ns\":1600,\"max_ns\":1600}") != std::string::npos);
     REQUIRE(report.find("\"macro_dynamic_cached\":{\"count\":1,\"total_ns\":1700,\"max_ns\":1700}") != std::string::npos);
+    REQUIRE(report.find("\"macro_refresh_parameters\":{\"count\":1,\"total_ns\":1800,\"max_ns\":1800}") != std::string::npos);
+    REQUIRE(report.find("\"macro_jit_resolve_indirect\":{\"count\":1,\"total_ns\":1900,\"max_ns\":1900}") != std::string::npos);
+    REQUIRE(report.find("\"macro_jit_program\":{\"count\":1,\"total_ns\":2000,\"max_ns\":2000}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_draw_deferred\":{\"count\":1,\"total_ns\":1509,\"max_ns\":1509}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_process_method_call\":{\"count\":1,\"total_ns\":1510,\"max_ns\":1510}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_cb_multi_data\":{\"count\":1,\"total_ns\":1511,\"max_ns\":1511}") != std::string::npos);
