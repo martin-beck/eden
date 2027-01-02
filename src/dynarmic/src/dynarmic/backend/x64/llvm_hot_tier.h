@@ -656,11 +656,14 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
         break;
     case IR::Opcode::A64ReadMemory8:
     case IR::Opcode::A64ReadMemory16:
-    case IR::Opcode::A64ReadMemory32:
     case IR::Opcode::A64ReadMemory64:
     case IR::Opcode::A64ReadMemory128:
         return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL ||
                inst.GetArg(2).GetAccType() == IR::AccType::VEC;
+    case IR::Opcode::A64ReadMemory32:
+        return inst.GetArg(2).GetAccType() == IR::AccType::NORMAL ||
+               inst.GetArg(2).GetAccType() == IR::AccType::VEC ||
+               inst.GetArg(2).GetAccType() == IR::AccType::ORDERED;
     case IR::Opcode::A64WriteMemory8:
     case IR::Opcode::A64WriteMemory16:
     case IR::Opcode::A64WriteMemory32:
@@ -782,8 +785,11 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 ||
                    inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS32;
         });
-        has_callback_memory = !mapped_memory && std::any_of(block.instructions.begin(), block.instructions.end(),
-            [](const auto& inst) {
+        has_callback_memory = std::any_of(block.instructions.begin(), block.instructions.end(),
+            [mapped_memory](const auto& inst) {
+                if (inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
+                    inst.GetArg(2).GetAccType() == IR::AccType::ORDERED) return true;
+                if (mapped_memory) return false;
                 switch (inst.GetOpcode()) {
                 case IR::Opcode::A64ReadMemory8:
                 case IR::Opcode::A64ReadMemory16:
@@ -1020,6 +1026,8 @@ public:
                 case IR::Opcode::A64ReadMemory16:
                 case IR::Opcode::A64ReadMemory32:
                 case IR::Opcode::A64ReadMemory64: {
+                    const bool ordered = inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
+                                         inst.GetArg(2).GetAccType() == IR::AccType::ORDERED;
                     const auto width = inst.GetOpcode() == IR::Opcode::A64ReadMemory8 ? 1ULL :
                                        inst.GetOpcode() == IR::Opcode::A64ReadMemory16 ? 2ULL :
                                        inst.GetOpcode() == IR::Opcode::A64ReadMemory32 ? 4ULL : 8ULL;
@@ -1035,7 +1043,8 @@ public:
                         return LLVMBuildCall2(builder, read_type, callback, args, 3, "read_memory");
                     };
                     LLVMValueRef result;
-                    if (mapped_memory) {
+                    if (ordered) LLVMBuildFence(builder, LLVMAtomicOrderingSequentiallyConsistent, 0, "");
+                    if (mapped_memory && !ordered) {
                         auto [eligible, data] = mapped_access(address, width);
                         auto* mapped = LLVMAppendBasicBlockInContext(ctx, function, "mapped_read");
                         auto* fallback = LLVMAppendBasicBlockInContext(ctx, function, "callback_read");

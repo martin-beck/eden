@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -21,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -9964,6 +9966,328 @@ TEST_CASE("A64: LLVM halfword memory and lane differential", "[a64][llvm-probe]"
         env.events.clear();
         env.reads.clear();
         env.writes.clear();
+    }
+}
+
+TEST_CASE("A64: LLVM pinned ordered word reads match Dynarmic", "[a64][llvm-probe][ordered-read]") {
+    struct ReadEnv final : RecordingA64TestEnv {
+        std::uint32_t result{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            events.push_back({'r', address, 0, size});
+            reads.emplace_back(address, size);
+            return result;
+        }
+    } probe_env, baseline_env;
+    struct Pinned {
+        std::uint64_t pc;
+        std::vector<std::uint32_t> code;
+    };
+    const std::array pinned{
+        Pinned{0x80348aa0, {0xb00137a0, 0x91045000, 0x88dffc00, 0x12007800, 0xd65f03c0}},
+        Pinned{0x801bc74c, {0x11000423, 0x8b030803, 0x88dffc64, 0x35ffff84}},
+    };
+    std::mt19937_64 random{0x88dffc00};
+    for (const auto& candidate : pinned) {
+        probe_env.code_mem_start_address = baseline_env.code_mem_start_address = candidate.pc;
+        probe_env.code_mem = baseline_env.code_mem = candidate.code;
+        A64::UserConfig config{};
+        config.callbacks = &probe_env;
+        const A64::LocationDescriptor location{candidate.pc, {}};
+        IR::Block block{location};
+        A64::Translate(block, location, config);
+        Optimization::Optimize(block, config, {});
+        REQUIRE(block.CycleCount() == candidate.code.size());
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
+                   inst.GetArg(2).GetAccType() == IR::AccType::ORDERED && SupportedOperation(inst);
+        }) == 1);
+        LLVMIntegerLoop probe{block};
+        A64::UserConfig baseline_config{};
+        baseline_config.callbacks = &baseline_env;
+        A64::Jit baseline{baseline_config};
+        for (std::size_t trial = 0; trial < 64; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) vec = {random(), random()};
+            state.pc = candidate.pc;
+            state.ticks = block.CycleCount();
+            state.sp = random();
+            state.nzcv = random() & 0xf0000000;
+            state.fpcr = (trial % 4) << 22;
+            state.fpsr = trial % 2 ? 0x08000010 : 0;
+            state.memory_context = &probe_env;
+            state.read_memory = ProbeMemoryRead;
+            probe_env.result = baseline_env.result = candidate.code.size() == 4 ? 0 :
+                static_cast<std::uint32_t>(random());
+            const auto initial = state;
+            probe.Run(&state);
+            baseline.SetRegisters(initial.reg);
+            baseline.SetVectors(initial.vector);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(initial.pc);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            baseline_env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("pc=" << candidate.pc << " trial=" << trial);
+            REQUIRE(probe_env.reads.size() == 1);
+            REQUIRE(probe_env.reads == baseline_env.reads);
+            REQUIRE(probe_env.events == baseline_env.events);
+            REQUIRE(state.reg == baseline.GetRegisters());
+            REQUIRE(state.vector == baseline.GetVectors());
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == baseline_env.ticks_left);
+            REQUIRE(state.consumed_cycles == block.CycleCount());
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            probe_env.events.clear();
+            baseline_env.events.clear();
+            probe_env.reads.clear();
+            baseline_env.reads.clear();
+        }
+    }
+}
+
+TEST_CASE("A64: LLVM ordered word read stays callback-only", "[a64][llvm-probe][ordered-read]") {
+    RecordingA64TestEnv env;
+    A64::UserConfig config{};
+    auto block = MakeLoop(env, config, {0x88dffc20, 0x14000000}); // ldar w0, [x1]
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    auto read = std::find_if(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::A64ReadMemory32;
+    });
+    REQUIRE(read != block.instructions.end());
+    REQUIRE(read->GetArg(2).GetAccType() == IR::AccType::ORDERED);
+    for (const auto access : {IR::AccType::ORDEREDRW, IR::AccType::LIMITEDORDERED,
+                              IR::AccType::ATOMIC, IR::AccType::VECSTREAM}) {
+        read->SetArg(2, IR::Value{access});
+        REQUIRE_FALSE(SupportedOperations(block));
+    }
+    read->SetArg(2, IR::Value{IR::AccType::ORDERED});
+    auto store = MakeLoop(env, config, {0x889ffc20, 0x14000000}); // stlr w0, [x1]
+    REQUIRE_FALSE(SupportedOperations(store));
+    auto exclusive = MakeLoop(env, config, {0x885ffc20, 0x14000000}); // ldaxr w0, [x1]
+    REQUIRE_FALSE(SupportedOperations(exclusive));
+    LLVMIntegerLoop probe{block, nullptr, true, true};
+    std::array<std::uint8_t, 4> mapped{0x11, 0x22, 0x33, 0x44};
+    ProbeState state{};
+    state.reg[1] = 0x1000;
+    state.ticks = block.CycleCount();
+    state.memory_context = &env;
+    state.read_memory = ProbeMemoryRead;
+    state.mapped_base = mapped.data();
+    state.mapped_start = 0x1000;
+    state.mapped_size = mapped.size();
+    env.modified_memory[0x1000] = 0xa5;
+    probe.Run(&state);
+    REQUIRE_FALSE(env.reads.empty());
+    REQUIRE(env.reads.front() == std::pair<std::uint64_t, std::size_t>{0x1000, 4});
+    REQUIRE(state.reg[0] == env.MemoryRead(0x1000, 4));
+    REQUIRE(mapped == std::array<std::uint8_t, 4>{0x11, 0x22, 0x33, 0x44});
+}
+
+TEST_CASE("A64: prepared ordered read bypasses page-table shortcut", "[a64][llvm-probe][ordered-read]") {
+    constexpr const char* name = "EDEN_A64_HOT_TIER_PAGE_TABLE_READS";
+    struct RestoreEnv {
+        std::optional<std::string> prior;
+        ~RestoreEnv() {
+#if defined(_WIN32)
+            _putenv_s("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", prior ? prior->c_str() : "");
+#else
+            if (prior) setenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS", prior->c_str(), 1);
+            else unsetenv("EDEN_A64_HOT_TIER_PAGE_TABLE_READS");
+#endif
+        }
+    } restore{std::getenv(name) ? std::optional<std::string>{std::getenv(name)} : std::nullopt};
+#if defined(_WIN32)
+    REQUIRE(_putenv_s(name, "1") == 0);
+#else
+    REQUIRE(setenv(name, "1", 1) == 0);
+#endif
+    struct PageEnv final : RecordingA64TestEnv {
+        std::size_t direct_reads{};
+        std::size_t callback_reads{};
+        bool TryReadHotTierScalar(std::uint64_t, std::size_t, std::uint64_t& value) override {
+            ++direct_reads;
+            value = 0xdeadbeef;
+            return true;
+        }
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            ++callback_reads;
+            events.push_back({'r', address, 0, size});
+            return 0x12345678;
+        }
+    } native_env, baseline_env;
+    native_env.code_mem = baseline_env.code_mem = {0x88dffc20, 0x17ffffff};
+    A64::UserConfig config{};
+    config.callbacks = &native_env;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 8, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 0);
+    REQUIRE(prepared.blocks->blocks.size() == 1);
+    auto counted_blocks = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counted{counted_blocks->blocks[0].execute, counted_blocks->blocks[0].context};
+    counted_blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted_blocks->blocks[0].context = &counted;
+    config.precompiled_blocks = counted_blocks;
+    A64::Jit native{config};
+    native.SetPC(0);
+    native.SetRegister(1, 0x1000);
+    native_env.ticks_left = 2;
+    const auto native_reason = native.Run();
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    A64::Jit baseline{baseline_config};
+    baseline.SetPC(0);
+    baseline.SetRegister(1, 0x1000);
+    baseline_env.ticks_left = 2;
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(counted.hits == 1);
+    REQUIRE(native_env.direct_reads == 0);
+    REQUIRE(native_env.callback_reads == 1);
+    REQUIRE(native.GetRegister(0) == 0x12345678);
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: prepared ordered read memory abort matches Dynarmic", "[a64][llvm-probe][ordered-read]") {
+    struct AbortEnv final : RecordingA64TestEnv {
+        A64::Jit* jit{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            events.push_back({'r', address, 0, size});
+            jit->HaltExecution(HaltReason::MemoryAbort);
+            return 0xabcdef01;
+        }
+    } native_env, baseline_env;
+    native_env.code_mem = baseline_env.code_mem = {
+        0x88dffc20, // ldar w0, [x1]
+        0x91000442, // add x2, x2, #1
+        0x17fffffe, // b to start
+    };
+    A64::UserConfig config{};
+    config.callbacks = &native_env;
+    config.check_halt_on_memory_access = true;
+    auto candidate = A64::HotBlockCandidate::FromProfile(0, 0, 0, 0, 12, native_env.code_mem);
+    REQUIRE(candidate);
+    const auto prepared = A64::HotTier::Prepare({*candidate}, 0, config);
+    REQUIRE(prepared.rejected == 0);
+    auto counted_blocks = std::make_shared<A64::PrecompiledBlockSet>(*prepared.blocks);
+    CountedPreparedBlock counted{counted_blocks->blocks[0].execute, counted_blocks->blocks[0].context};
+    counted_blocks->blocks[0].execute = ExecuteCountedPreparedBlock;
+    counted_blocks->blocks[0].context = &counted;
+    config.precompiled_blocks = counted_blocks;
+    A64::Jit native{config};
+    native_env.jit = &native;
+    A64::UserConfig baseline_config{};
+    baseline_config.callbacks = &baseline_env;
+    baseline_config.check_halt_on_memory_access = true;
+    A64::Jit baseline{baseline_config};
+    baseline_env.jit = &baseline;
+    for (std::size_t reg = 0; reg < 31; ++reg) {
+        native.SetRegister(reg, 0x1000 + reg * 7);
+        baseline.SetRegister(reg, 0x1000 + reg * 7);
+    }
+    native.SetSP(0x5000);
+    baseline.SetSP(0x5000);
+    native.SetPstate(0xa0000000);
+    baseline.SetPstate(0xa0000000);
+    native.SetFpcr(0);
+    baseline.SetFpcr(0);
+    native.SetFpsr(0x08000010);
+    baseline.SetFpsr(0x08000010);
+    native.SetPC(0);
+    baseline.SetPC(0);
+    native_env.ticks_left = baseline_env.ticks_left = 9;
+    const auto native_reason = native.Run();
+    const auto baseline_reason = baseline.Run();
+    REQUIRE(counted.hits == 1);
+    REQUIRE(native_reason == HaltReason::MemoryAbort);
+    REQUIRE(native_reason == baseline_reason);
+    REQUIRE(native.GetRegisters() == baseline.GetRegisters());
+    REQUIRE(native.GetSP() == baseline.GetSP());
+    REQUIRE(native.GetPstate() == baseline.GetPstate());
+    REQUIRE(native.GetFpcr() == baseline.GetFpcr());
+    REQUIRE(native.GetFpsr() == baseline.GetFpsr());
+    REQUIRE(native.GetPC() == baseline.GetPC());
+    REQUIRE(native_env.ticks_left == baseline_env.ticks_left);
+    REQUIRE(native_env.events == baseline_env.events);
+}
+
+TEST_CASE("A64: LLVM ordered read release handoff", "[a64][llvm-probe][ordered-read]") {
+    struct AtomicEnv final : A64TestEnv {
+        std::atomic<std::uint32_t> flag{};
+        std::atomic<std::uint32_t> payload{};
+        std::uint64_t MemoryRead(std::uint64_t address, std::size_t size) override {
+            if (size != 4) std::abort();
+            if (address == 0x1000) return flag.load(std::memory_order_relaxed);
+            if (address == 0x2000) return payload.load(std::memory_order_relaxed);
+            std::abort();
+        }
+    } env;
+    A64::UserConfig config{};
+    env.code_mem = {
+        0x88dffc20, // ldar w0, [x1]
+        0xb9400062, // ldr w2, [x3]
+        0x34ffffc0, // cbz w0, start
+    };
+    config.callbacks = &env;
+    const A64::LocationDescriptor location{0, {}};
+    IR::Block block{location};
+    A64::Translate(block, location, config);
+    Optimization::Optimize(block, config, {});
+    REQUIRE(block.CycleCount() == 3);
+    REQUIRE(SupportedOperations(block));
+    REQUIRE(SupportedTerminal(block));
+    LLVMIntegerLoop probe{block};
+    A64::Jit baseline{config};
+    for (std::uint32_t trial = 1; trial <= 16; ++trial) {
+        const auto value = trial * 0x12345;
+        env.flag.store(0, std::memory_order_relaxed);
+        env.payload.store(0, std::memory_order_relaxed);
+        ProbeState state{};
+        state.reg[1] = 0x1000;
+        state.reg[3] = 0x2000;
+        state.sp = 0x5000;
+        state.memory_context = &env;
+        state.read_memory = +[](void* context, std::uint64_t address, std::uint64_t size) {
+            return static_cast<AtomicEnv*>(context)->MemoryRead(address, static_cast<std::size_t>(size));
+        };
+        const auto initial = state;
+        std::atomic<bool> ready{false};
+        std::jthread producer{[&] {
+            while (!ready.load(std::memory_order_acquire)) std::this_thread::yield();
+            env.payload.store(value, std::memory_order_relaxed);
+            env.flag.store(value, std::memory_order_release);
+        }};
+        ready.store(true, std::memory_order_release);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+        do {
+            state.ticks = 8192;
+            state.consumed_cycles = 0;
+            probe.Run(&state);
+        } while (state.pc == 0 && std::chrono::steady_clock::now() < deadline);
+        producer.join();
+        INFO("trial=" << trial);
+        REQUIRE(state.pc == 12);
+        REQUIRE(state.reg[0] == value);
+        REQUIRE(state.reg[2] == value);
+        baseline.SetRegisters(initial.reg);
+        baseline.SetSP(initial.sp);
+        baseline.SetPC(0);
+        env.ticks_left = 3;
+        baseline.Run();
+        REQUIRE(state.reg == baseline.GetRegisters());
+        REQUIRE(state.pc == baseline.GetPC());
     }
 }
 

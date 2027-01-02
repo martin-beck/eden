@@ -223,12 +223,16 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
                 ++rejected;
                 continue;
             }
+            const bool ordered_read = std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
+                return inst.GetOpcode() == IR::Opcode::A64ReadMemory32 &&
+                       inst.GetArg(2).GetAccType() == IR::AccType::ORDERED;
+            });
             auto compiled = std::make_shared<LLVMIntegerLoop>(block, session.get(), false,
                                                                config.check_halt_on_memory_access,
                                                                config.dczid_el0);
             auto bridge = std::make_shared<Bridge>(session, std::move(compiled), config.callbacks,
                                                    config.tpidrro_el0, config.check_halt_on_memory_access,
-                                                   config.enable_cycle_counting, page_table_reads,
+                                                   config.enable_cycle_counting, page_table_reads && !ordered_read,
                                                    liveness, location->UniqueHash(), config.processor_id);
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         } catch (...) {
