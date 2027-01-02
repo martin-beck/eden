@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
 #include <atomic>
+#endif
 #include <bit>
 #include <chrono>
 #include <cstddef>
@@ -329,7 +331,9 @@ public:
     std::uint64_t next_symbol{};
 };
 
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
 inline std::atomic_uint64_t runtime_orc_modules{};
+#endif
 
 bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeature features) {
     switch (inst.GetOpcode()) {
@@ -3346,7 +3350,9 @@ public:
 
             auto* thread_safe_module = LLVMOrcCreateNewThreadSafeModule(module, context);
             module = nullptr;
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
             runtime_orc_modules.fetch_add(1, std::memory_order_relaxed);
+#endif
             CheckLLVM(LLVMOrcLLJITAddLLVMIRModule(jit, LLVMOrcLLJITGetMainJITDylib(jit), thread_safe_module));
             LLVMOrcExecutorAddress address{};
             CheckLLVM(LLVMOrcLLJITLookup(jit, &address, symbol.c_str()));

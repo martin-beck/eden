@@ -10,7 +10,8 @@
 #include <memory>
 #include <vector>
 
-#ifdef _WIN32
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#include <string>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -56,9 +57,11 @@ struct Bridge {
     std::shared_ptr<Liveness> liveness;
     std::uint64_t descriptor;
     std::uint8_t core;
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
     LLVMIntegerLoop::Entry aot_entry{};
     std::uint64_t aot_cycles{};
     std::shared_ptr<void> module_owner{};
+#endif
 };
 
 struct CallbackContext {
@@ -156,14 +159,23 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.nzcv = jit.GetPstate();
         // Return to Dynarmic after each block so halt and cache invalidation
         // requests are observed at the same dispatch boundary as JIT blocks.
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
         const auto cycles = bridge.compiled ? bridge.compiled->cycle_count : bridge.aot_cycles;
+#else
+        const auto cycles = bridge.compiled->cycle_count;
+#endif
         state.ticks = bridge.enable_cycle_counting
                           ? (remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), cycles) : 0)
                           : cycles;
         state.fpcr = jit.GetFpcr();
         state.fpsr = jit.GetFpsr();
         state.tpidrro = bridge.tpidrro ? *bridge.tpidrro : 0;
-        for (auto mask = bridge.compiled ? bridge.compiled->vector_reads : 0U; mask; mask &= mask - 1) {
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+        const auto vector_reads = bridge.compiled ? bridge.compiled->vector_reads : 0U;
+#else
+        const auto vector_reads = bridge.compiled->vector_reads;
+#endif
+        for (auto mask = vector_reads; mask; mask &= mask - 1) {
             state.vector[std::countr_zero(mask)] = jit.GetVector(std::countr_zero(mask));
         }
         CallbackContext memory{bridge.callbacks, &jit, &state, bridge.check_memory_abort,
@@ -174,15 +186,24 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.read_memory128 = ReadMemory128;
         state.write_memory128 = WriteMemory128;
         state.get_cntpct = ReadCNTPCT;
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
         if (bridge.compiled) bridge.compiled->Run(&state);
         else bridge.aot_entry(&state);
+#else
+        bridge.compiled->Run(&state);
+#endif
         jit.SetRegisters(state.reg);
         jit.SetSP(state.sp);
         jit.SetPC(state.pc);
         jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
         jit.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
         jit.SetFpsr(static_cast<std::uint32_t>(state.fpsr));
-        for (auto mask = bridge.compiled ? bridge.compiled->vector_writes : 0U; mask; mask &= mask - 1) {
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+        const auto vector_writes = bridge.compiled ? bridge.compiled->vector_writes : 0U;
+#else
+        const auto vector_writes = bridge.compiled->vector_writes;
+#endif
+        for (auto mask = vector_writes; mask; mask &= mask - 1) {
             jit.SetVector(std::countr_zero(mask), state.vector[std::countr_zero(mask)]);
         }
         if (state.pending_svc) {
@@ -283,7 +304,7 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
     return {std::move(blocks), rejected};
 }
 
-#ifdef _WIN32
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
 std::uint64_t RuntimeOrcModuleCount() {
     return runtime_orc_modules.load(std::memory_order_relaxed);
 }
@@ -321,6 +342,10 @@ PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std:
             HANDLE file;
             ~CloseFile() { CloseHandle(file); }
         } close_file{file};
+        FILE_ID_INFO verified_id{};
+        if (!GetFileInformationByHandleEx(file, FileIdInfo, &verified_id, sizeof(verified_id))) {
+            return {blocks, 1};
+        }
         LARGE_INTEGER size{};
         if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 || size.QuadPart > 8 * 1024 * 1024) {
             return {blocks, 1};
@@ -339,6 +364,21 @@ PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std:
                                               LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
         if (!module) return {blocks, 1};
         std::shared_ptr<void> owner{module, [](void* handle) { FreeLibrary(static_cast<HMODULE>(handle)); }};
+        std::wstring loaded_path(32768, L'\0');
+        const DWORD length = GetModuleFileNameW(module, loaded_path.data(), static_cast<DWORD>(loaded_path.size()));
+        if (length == 0 || length == loaded_path.size()) return {blocks, 1};
+        loaded_path.resize(length);
+        const HANDLE loaded_file = CreateFileW(loaded_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (loaded_file == INVALID_HANDLE_VALUE) return {blocks, 1};
+        CloseFile close_loaded{loaded_file};
+        FILE_ID_INFO loaded_id{};
+        if (!GetFileInformationByHandleEx(loaded_file, FileIdInfo, &loaded_id, sizeof(loaded_id)) ||
+            loaded_id.VolumeSerialNumber != verified_id.VolumeSerialNumber ||
+            std::memcmp(loaded_id.FileId.Identifier, verified_id.FileId.Identifier,
+                        sizeof(verified_id.FileId.Identifier)) != 0) {
+            return {blocks, 1};
+        }
         const auto export_address = GetProcAddress(module, "a64_integer_loop");
         if (!export_address) return {blocks, 1};
         auto bridge = std::make_shared<Bridge>(nullptr, nullptr, config.callbacks, config.tpidrro_el0,

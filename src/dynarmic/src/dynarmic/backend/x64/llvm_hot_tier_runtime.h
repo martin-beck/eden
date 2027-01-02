@@ -5,10 +5,13 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <array>
-#include <filesystem>
 #include <memory>
 #include <vector>
+
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#include <array>
+#include <filesystem>
+#endif
 
 #include "dynarmic/interface/A64/config.h"
 #include "dynarmic/interface/A64/precompiled_blocks.h"
@@ -25,9 +28,10 @@ struct PreparedBatch {
 PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                       const UserConfig& config);
 
-#ifdef _WIN32
-// Fixed-base, single-block AOT pilot. No translation or ORC compilation occurs here.
-// The caller must pin the digest of a locally built artifact independently of the DLL.
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+// Trusted local test fixture only, not a production artifact loader. The digest
+// detects fixture mismatch; it does not attest the mapped image or its ABI.
+// No translation or ORC compilation occurs in this loader.
 PreparedBatch LoadFixedBaseIntegerPilot(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256);
