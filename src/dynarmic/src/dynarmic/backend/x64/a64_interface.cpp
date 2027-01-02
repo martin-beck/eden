@@ -113,7 +113,11 @@ static PreparedConfig PreparePrecompiledConfig(UserConfig conf) {
     } else {
         const char* experiment = std::getenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT");
         if (!experiment || std::strcmp(experiment, "1") != 0) {
-            conf.optimizations &= ~(OptimizationFlag::BlockLinking | OptimizationFlag::FastDispatch);
+            conf.optimizations &= ~OptimizationFlag::BlockLinking;
+            const char* fast_dispatch = std::getenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT");
+            if (!fast_dispatch || std::strcmp(fast_dispatch, "1") != 0) {
+                conf.optimizations &= ~OptimizationFlag::FastDispatch;
+            }
         }
         // Diagnostic opt-in: RSB holds JIT targets or dispatcher returns, not prepared stubs.
         // Range/full invalidation resets slots before code or candidates are revoked.

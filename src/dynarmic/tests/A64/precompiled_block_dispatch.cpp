@@ -1,11 +1,18 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <xmmintrin.h>
@@ -63,6 +70,80 @@ struct ScopedLinkExperiment {
 #endif
     }
 };
+
+struct ScopedFastDispatchExperiment {
+    std::optional<std::string> previous_fast;
+    std::optional<std::string> previous_link;
+
+    ScopedFastDispatchExperiment() {
+        if (const char* value = std::getenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT")) previous_fast = value;
+        if (const char* value = std::getenv("EDEN_A64_PRECOMPILED_LINK_EXPERIMENT")) previous_link = value;
+        ScopedLinkExperiment::Set("0");
+        Set("1");
+    }
+    ~ScopedFastDispatchExperiment() {
+        Set(previous_fast ? previous_fast->c_str() : "");
+        ScopedLinkExperiment::Set(previous_link ? previous_link->c_str() : "");
+    }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT", value);
+#else
+        if (*value) setenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT", value, 1);
+        else unsetenv("EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT");
+#endif
+    }
+};
+
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+struct ScopedDispatchCounts {
+    std::optional<std::string> previous;
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("eden-fast-dispatch-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".jsonl");
+
+    ScopedDispatchCounts() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL")) previous = value;
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_LIVENESS_JSONL", path.string().c_str());
+#else
+        setenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL", path.string().c_str(), 1);
+#endif
+    }
+    ~ScopedDispatchCounts() {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_LIVENESS_JSONL", previous ? previous->c_str() : "");
+#else
+        if (previous) setenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL", previous->c_str(), 1);
+        else unsetenv("EDEN_A64_HOT_TIER_LIVENESS_JSONL");
+#endif
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }
+
+    std::pair<std::uint64_t, std::uint64_t> FinalCounts() const {
+        std::ifstream input{path};
+        std::string line, last;
+        while (std::getline(input, line)) last = std::move(line);
+        if (last.find("\"final\":true") == std::string::npos ||
+            last.find("\"dispatch_scope\":\"lookup\"") == std::string::npos) {
+            throw std::runtime_error("Missing final dispatch snapshot");
+        }
+        const auto count = [&](std::string_view field) {
+            const auto offset = last.find(field);
+            if (offset == std::string::npos) throw std::runtime_error("Missing dispatch count");
+            const auto* begin = last.data() + offset + field.size();
+            std::uint64_t value{};
+            const auto result = std::from_chars(begin, last.data() + last.size(), value);
+            if (result.ec != std::errc{} || result.ptr == begin) {
+                throw std::runtime_error("Invalid dispatch count");
+            }
+            return value;
+        };
+        return {count("\"selected_dispatches\":"), count("\"jit_dispatches\":")};
+    }
+};
+#endif
 
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
 struct ScopedMinWords {
@@ -661,4 +742,208 @@ TEST_CASE("A64 opt-in linked dispatch revokes prepared and JIT targets", "[a64][
     REQUIRE(calls == 8);
     REQUIRE(jit.GetRegister(0) == 16);
     REQUIRE(jit.GetRegister(1) == 24);
+}
+
+TEST_CASE("A64 fast-only opt-in caches indirect JIT and prepared targets", "[a64][hot-block]") {
+    ScopedFastDispatchExperiment experiment;
+    for (const char* flag : {"", "0", "invalid", "1"}) {
+        ScopedFastDispatchExperiment::Set(flag);
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        ScopedDispatchCounts counts;
+#endif
+        struct CountingEnv : A64TestEnv {
+            int compilations{};
+            void CompileBegin() override { ++compilations; }
+        } env;
+        env.code_mem_start_address = 0x1040;
+        env.code_mem = {
+            0x91000400, 0x14000001, // Prepared: ADD X0, X0, #1; B 0x1048
+            0x91000421, 0xd61f0040, // JIT: ADD X1, X1, #1; BR X2 (0x1050)
+            0x91000463, 0xd61f0080, // JIT: ADD X3, X3, #1; BR X4 (0x1040)
+        };
+        const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            0x1040, 0x1040, 0x1000, 0x40, 0x20, {env.code_mem[0], env.code_mem[1]});
+        REQUIRE(candidate);
+        int calls = 0;
+        auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+        prepared->load_base = 0x1000;
+        prepared->blocks.push_back({*candidate, ExecuteToJit, &calls, {}});
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.precompiled_blocks = prepared;
+        {
+            Dynarmic::A64::Jit jit{config};
+            jit.SetRegister(2, 0x1050);
+            jit.SetRegister(4, 0x1040);
+            for (int repeat = 1; repeat <= 2; ++repeat) {
+                jit.SetPC(0x1040);
+                env.ticks_left = 12;
+                REQUIRE_FALSE(jit.Run());
+                INFO(flag);
+                REQUIRE(env.ticks_left == 0);
+                REQUIRE(jit.GetPC() == 0x1040);
+                REQUIRE(calls == repeat * 2);
+                REQUIRE(jit.GetRegister(0) == static_cast<std::uint64_t>(repeat * 2));
+                REQUIRE(jit.GetRegister(1) == static_cast<std::uint64_t>(repeat * 2));
+                REQUIRE(jit.GetRegister(3) == static_cast<std::uint64_t>(repeat * 2));
+                REQUIRE(env.compilations == 2);
+            }
+        }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+        const auto [selected, jit_lookups] = counts.FinalCounts();
+        INFO(flag);
+        REQUIRE(selected == (std::string{flag} == "1" ? 3 : 4));
+        REQUIRE(jit_lookups == (std::string{flag} == "1" ? 5 : 8));
+#endif
+    }
+}
+
+TEST_CASE("A64 fast-only opt-in leaves direct JIT block linking disabled", "[a64][hot-block]") {
+    ScopedFastDispatchExperiment experiment;
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    ScopedDispatchCounts counts;
+#endif
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x91000400, 0x14000001, // Prepared: ADD X0, X0, #1; B 0x1048
+        0x91000421, 0x14000001, // JIT: ADD X1, X1, #1; B 0x1050 (linkable)
+        0xd61f0040,             // JIT: BR X2 (0x1040)
+    };
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x20, {env.code_mem[0], env.code_mem[1]});
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecuteToJit, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    {
+        Dynarmic::A64::Jit jit{config};
+        jit.SetRegister(2, 0x1040);
+        for (int repeat = 1; repeat <= 2; ++repeat) {
+            jit.SetPC(0x1040);
+            env.ticks_left = 10;
+            REQUIRE_FALSE(jit.Run());
+            REQUIRE(env.ticks_left == 0);
+            REQUIRE(jit.GetPC() == 0x1040);
+            REQUIRE(calls == repeat * 2);
+            REQUIRE(jit.GetRegister(1) == static_cast<std::uint64_t>(repeat * 2));
+        }
+    }
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+    const auto [selected, jit_lookups] = counts.FinalCounts();
+    REQUIRE(selected == 3); // Repeated indirect edge hits the prepared-stub cache.
+    REQUIRE(jit_lookups == 8); // Each direct B still returns to the JIT lookup dispatcher.
+#endif
+}
+
+TEST_CASE("A64 fast-only dispatch separates FPCR and revokes both target kinds", "[a64][hot-block]") {
+    ScopedFastDispatchExperiment experiment;
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {
+        0x91000400, 0x14000001, // ADD X0, X0, #1; B 0x1048
+        0x91000421, 0xd61f0040, // ADD X1, X1, #1; BR X2 (0x1050)
+        0x91000463, 0xd61f0080, // ADD X3, X3, #1; BR X4 (0x1040)
+    };
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x20, {env.code_mem[0], env.code_mem[1]});
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecuteToJit, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetRegister(2, 0x1050);
+    jit.SetRegister(4, 0x1040);
+    auto run = [&] {
+        jit.SetPC(0x1040);
+        env.ticks_left = 12;
+        REQUIRE_FALSE(jit.Run());
+        REQUIRE(env.ticks_left == 0);
+        REQUIRE(jit.GetPC() == 0x1040);
+    };
+    run();
+    run(); // Warm both JIT-to-JIT and JIT-to-prepared indirect edges.
+    REQUIRE(calls == 4);
+    REQUIRE(jit.GetRegister(0) == 4);
+    REQUIRE(jit.GetRegister(1) == 4);
+    REQUIRE(jit.GetRegister(3) == 4);
+
+    jit.SetFpcr(1U << 25); // DN changes the location descriptor; no FPCR=0 prepared entry.
+    jit.SetPC(0x1040);
+    env.ticks_left = 2;
+    REQUIRE_FALSE(jit.Run());
+    REQUIRE(env.ticks_left == 0);
+    REQUIRE(jit.GetPC() == 0x1048);
+    REQUIRE(jit.GetRegister(0) == 5);
+    REQUIRE(calls == 4);
+    jit.SetFpcr(0);
+    run();
+    REQUIRE(calls == 6);
+
+    env.code_mem[2] = 0x91000c21; // JIT target adds three after range invalidation.
+    jit.InvalidateCacheRange(0x1048, 4);
+    run();
+    REQUIRE(calls == 8);
+    REQUIRE(jit.GetRegister(1) == 12);
+
+    env.code_mem[0] = 0x91000800; // Revoked prepared target adds two in the JIT.
+    jit.InvalidateCacheRange(0x1040, 4);
+    run();
+    REQUIRE(calls == 8);
+    REQUIRE(jit.GetRegister(0) == 13);
+    REQUIRE(jit.GetRegister(1) == 18);
+
+    jit.ClearCache();
+    run();
+    REQUIRE(calls == 8); // Changed code is not reinstalled.
+    REQUIRE(jit.GetRegister(0) == 17);
+    env.code_mem[0] = 0x91000400;
+    env.code_mem[2] = 0x91000421;
+    jit.ClearCache();
+    run();
+    REQUIRE(calls == 10);
+    REQUIRE(jit.GetRegister(0) == 19);
+}
+
+TEST_CASE("A64 fast-only indirect prepared entry observes halt and ticks", "[a64][hot-block]") {
+    ScopedFastDispatchExperiment experiment;
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000000, 0xd61f0040}; // Prepared 0x1040; BR X2 at 0x1048.
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1040, 0x1040, 0x1000, 0x40, 0x20, {env.code_mem[0], env.code_mem[1]});
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ExecuteAndHalt, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    Dynarmic::A64::Jit jit{config};
+    jit.SetRegister(2, 0x1040);
+    for (int repeat = 1; repeat <= 2; ++repeat) {
+        jit.SetPC(0x1048);
+        env.ticks_left = 10;
+        REQUIRE(jit.Run() == Dynarmic::HaltReason::UserDefined1);
+        REQUIRE(calls == repeat);
+        REQUIRE(jit.GetPC() == 0x1044);
+        REQUIRE(jit.GetRegister(0) == static_cast<std::uint64_t>(repeat));
+        REQUIRE(env.ticks_left == 7); // BR and prepared callback each consume their own cycles.
+        jit.ClearHalt(Dynarmic::HaltReason::UserDefined1);
+    }
+    jit.SetPC(0x1048);
+    env.ticks_left = 1;
+    REQUIRE_FALSE(jit.Run()); // No cached indirect jump may run after the BR exhausts ticks.
+    REQUIRE(calls == 2);
+    REQUIRE(env.ticks_left == 0);
+    REQUIRE(jit.GetPC() == 0x1040);
 }
