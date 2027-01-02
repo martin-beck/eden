@@ -314,7 +314,8 @@ std::uint64_t RuntimeOrcModuleCount() {
 static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                            std::span<const Pilot::BlockSpec> specs, std::uint64_t expected_base,
                                            const UserConfig& config, const std::filesystem::path& dll_path,
-                                           const std::array<std::uint8_t, 32>& expected_sha256) {
+                                           const std::array<std::uint8_t, 32>& expected_sha256,
+                                           bool allow_wall_clock) {
     auto blocks = std::make_shared<PrecompiledBlockSet>();
     blocks->load_base = load_base;
     blocks->callbacks = config.callbacks;
@@ -323,8 +324,10 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
     blocks->check_halt_on_memory_access = config.check_halt_on_memory_access;
     blocks->enable_cycle_counting = config.enable_cycle_counting;
     blocks->wall_clock_cntpct = config.wall_clock_cntpct;
+    const bool cycle_mode = config.enable_cycle_counting && !config.wall_clock_cntpct;
+    const bool wall_mode = allow_wall_clock && !config.enable_cycle_counting && config.wall_clock_cntpct;
     if (!config.callbacks || load_base != expected_base || candidates.size() != specs.size() ||
-        !config.enable_cycle_counting || config.wall_clock_cntpct || config.check_halt_on_memory_access) {
+        (!cycle_mode && !wall_mode) || config.check_halt_on_memory_access) {
         return {blocks, candidates.size()};
     }
     const auto reject_artifact = [&] {
@@ -408,7 +411,7 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
                 continue;
             }
             auto bridge = std::make_shared<Bridge>(nullptr, nullptr, config.callbacks, config.tpidrro_el0,
-                                                   false, true, false, liveness,
+                                                   false, config.enable_cycle_counting, false, liveness,
                                                    location->UniqueHash(), config.processor_id);
             bridge->aot_entry = entries[i];
             bridge->aot_cycles = spec.words.size();
@@ -425,14 +428,14 @@ PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& ca
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256) {
     return LoadTrustedPilotBatch(candidates, load_base, Pilot::blocks, Pilot::load_base,
-                                 config, dll_path, expected_sha256);
+                                 config, dll_path, expected_sha256, false);
 }
 
 PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                          const UserConfig& config, const std::filesystem::path& dll_path,
                                          const std::array<std::uint8_t, 32>& expected_sha256) {
     return LoadTrustedPilotBatch({candidate}, load_base, Pilot::amberlith_rank124, Pilot::amberlith_base,
-                                 config, dll_path, expected_sha256);
+                                 config, dll_path, expected_sha256, true);
 }
 #endif
 
