@@ -169,6 +169,42 @@ if (DYNARMIC_LLVM_AOT_PILOT_TEST)
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LLVM_C_DLL}
                     $<TARGET_FILE_DIR:dynarmic_aot_pinned_benchmark>)
         add_test(NAME dynarmic_aot_pinned_smoke COMMAND dynarmic_aot_pinned_benchmark --smoke)
+
+        add_executable(dynarmic_aot_batch_emitter A64/aot_batch_emitter.cpp)
+        target_compile_definitions(dynarmic_aot_batch_emitter PRIVATE DYNARMIC_LLVM_AOT_PILOT_TEST=1)
+        target_include_directories(dynarmic_aot_batch_emitter PRIVATE . ../src ${LLVM_C_INCLUDE_DIR})
+        target_link_libraries(dynarmic_aot_batch_emitter PRIVATE dynarmic ${LLVM_C_LIBRARY} bcrypt)
+        target_compile_options(dynarmic_aot_batch_emitter PRIVATE ${DYNARMIC_CXX_FLAGS})
+        add_custom_command(TARGET dynarmic_aot_batch_emitter POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LLVM_C_DLL}
+                    $<TARGET_FILE_DIR:dynarmic_aot_batch_emitter>)
+        if (MSVC AND CXX_CLANG AND ARCHITECTURE_x86_64)
+            target_compile_options(dynarmic_aot_batch_emitter PRIVATE /volatile:ms)
+        endif()
+        set(AOT_BATCH_DLL "${CMAKE_CURRENT_BINARY_DIR}/amberlith_batch_v1.dll")
+        set(AOT_BATCH_HASH "${CMAKE_CURRENT_BINARY_DIR}/amberlith_batch_v1.sha256")
+        set(AOT_BATCH_OBJECTS)
+        foreach(rank IN ITEMS 19 56 124 139 141 213 230)
+            list(APPEND AOT_BATCH_OBJECTS "${CMAKE_CURRENT_BINARY_DIR}/amberlith_batch_${rank}.obj")
+        endforeach()
+        add_custom_command(OUTPUT "${AOT_BATCH_DLL}" BYPRODUCTS ${AOT_BATCH_OBJECTS} "${AOT_BATCH_HASH}"
+            COMMAND ${CMAKE_COMMAND}
+                "-DEMITTER=$<TARGET_FILE:dynarmic_aot_batch_emitter>"
+                "-DLINKER=${LLVM_LLD_LINK}"
+                "-DMANIFEST=${DYNARMIC_AOT_PINNED_MANIFEST}"
+                "-DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+                "-DDLL=${AOT_BATCH_DLL}"
+                "-DHASH_FILE=${AOT_BATCH_HASH}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/A64/aot_batch_produce.cmake"
+            DEPENDS dynarmic_aot_batch_emitter "${DYNARMIC_AOT_PINNED_MANIFEST}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/A64/aot_batch_produce.cmake"
+            VERBATIM)
+        add_custom_target(dynarmic_aot_batch_fixture DEPENDS "${AOT_BATCH_DLL}")
+        add_dependencies(dynarmic_tests dynarmic_aot_batch_fixture)
+        target_sources(dynarmic_tests PRIVATE A64/aot_batch.cpp)
+        target_compile_definitions(dynarmic_tests PRIVATE
+            DYNARMIC_AOT_BATCH_DLL_PATH="${AOT_BATCH_DLL}"
+            DYNARMIC_AOT_BATCH_HASH_PATH="${AOT_BATCH_HASH}")
     endif()
 endif()
 
