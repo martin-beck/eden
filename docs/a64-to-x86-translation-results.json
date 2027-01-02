@@ -60,7 +60,7 @@
       "ranks": [7382, 8864],
       "randomized_states_per_block": 12,
       "source": "../src/dynarmic/tests/A64/llvm_hot_tier_probe.cpp",
-      "evidence": "Local virtual-cycle instruction-boundary and prepared-stub differential only. The two GetCNTPCT blocks were tested against Dynarmic with callback/tick and full-state checks; no ROM run, expanded-corpus recount, or wall-clock equivalence is claimed."
+      "evidence": "Local virtual-cycle instruction-boundary and prepared-stub differential only. The two GetCNTPCT blocks were tested against Dynarmic with callback/tick and full-state checks. This focused test alone is not an expanded-corpus recount or a ROM run, and does not establish wall-clock equivalence; the separate 9,994-block offline variant is reported independently."
     },
     "virtual_cntpct_callback_variant": {
       "configuration": "callback-only memory; enable_cycle_counting=true; wall_clock_cntpct=false; EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT=1",

@@ -552,7 +552,8 @@ if (!virtualCntpct || virtualCntpct.opt_in !== 'EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT
     JSON.stringify(virtualCntpct.ranks) !== JSON.stringify([7382, 8864]) ||
     virtualCntpct.randomized_states_per_block !== 12 ||
     virtualCntpct.source !== '../src/dynarmic/tests/A64/llvm_hot_tier_probe.cpp' ||
-    !virtualCntpct.evidence.includes('no ROM run, expanded-corpus recount')) {
+    !virtualCntpct.evidence.includes('This focused test alone is not an expanded-corpus recount or a ROM run') ||
+    !virtualCntpct.evidence.includes('separate 9,994-block offline variant')) {
     throw new Error('Invalid virtual-cycle CNTPCT local test status');
 }
 const virtualCntpctSource = await readFile(path.resolve(root, 'docs', virtualCntpct.source), 'utf8');
