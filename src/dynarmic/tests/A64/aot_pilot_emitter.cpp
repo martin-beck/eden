@@ -10,6 +10,10 @@
 #include "dynarmic/backend/x64/llvm_hot_tier.h"
 #include "dynarmic/tests/A64/testenv.h"
 
+#ifndef DYNARMIC_LLVM_AOT_PILOT_TEST
+#error "AOT pilot emitter must use the same LLVMIntegerLoop definition as Dynarmic"
+#endif
+
 namespace {
 
 struct Output {
