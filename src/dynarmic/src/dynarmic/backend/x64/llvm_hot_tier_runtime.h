@@ -46,6 +46,13 @@ PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std
                                          const UserConfig& config, const std::filesystem::path& dll_path,
                                          const std::array<std::uint8_t, 32>& expected_sha256,
                                          Rank124Transfer transfer = Rank124Transfer::Generic);
+
+// Testable, explicit opt-in only. The caller must hash the original NRO bytes
+// before passing image_sha256; Dynarmic cannot attest an NRO from callbacks.
+PreparedBatch LoadPinnedAmberlithBatch7(const std::vector<HotBlockCandidate>& candidates,
+                                        std::uint64_t load_base, const UserConfig& config,
+                                        const std::filesystem::path& dll_path,
+                                        const std::array<std::uint8_t, 32>& image_sha256);
 #endif
 
 } // namespace Dynarmic::A64::HotTier

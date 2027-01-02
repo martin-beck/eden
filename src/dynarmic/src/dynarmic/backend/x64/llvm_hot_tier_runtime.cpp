@@ -9,6 +9,7 @@
 #include <exception>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
@@ -18,6 +19,7 @@
 #endif
 #include <Windows.h>
 #include <bcrypt.h>
+#include "dynarmic/backend/x64/aot_batch_fixture.h"
 #include "dynarmic/backend/x64/aot_pilot_fixture.h"
 #endif
 
@@ -347,11 +349,13 @@ std::uint64_t RuntimeOrcModuleCount() {
 #endif
 
 #if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
-static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
-                                           std::span<const Pilot::BlockSpec> specs, std::uint64_t expected_base,
-                                           const UserConfig& config, const std::filesystem::path& dll_path,
-                                           const std::array<std::uint8_t, 32>& expected_sha256,
-                                           bool allow_wall_clock, bool sparse_rank124 = false) {
+template <typename Spec, typename WordCount, typename ExpectedMetadata>
+static PreparedBatch LoadTrustedArtifact(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
+                                         std::span<const Spec> specs, std::uint64_t expected_base,
+                                         const UserConfig& config, const std::filesystem::path& dll_path,
+                                         const std::array<std::uint8_t, 32>& expected_sha256,
+                                         bool allow_wall_clock, bool sparse_rank124,
+                                         WordCount word_count, ExpectedMetadata expected_metadata) {
     auto blocks = std::make_shared<PrecompiledBlockSet>();
     blocks->load_base = load_base;
     blocks->callbacks = config.callbacks;
@@ -422,9 +426,9 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
             const auto exported = GetProcAddress(module, spec.metadata);
             const auto entry = GetProcAddress(module, spec.entry);
             if (!exported || !entry) return reject_artifact();
-            Pilot::Metadata actual{};
+            decltype(expected_metadata(spec)) actual{};
             std::memcpy(actual.data(), exported, sizeof(actual));
-            if (actual != Pilot::ExpectedMetadata(spec, sizeof(ProbeState), expected_base, specs.size())) {
+            if (actual != expected_metadata(spec)) {
                 return reject_artifact();
             }
             entries[i] = reinterpret_cast<LLVMIntegerLoop::Entry>(entry);
@@ -434,15 +438,25 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
         for (std::size_t i = 0; i < candidates.size(); ++i) {
             const auto& candidate = candidates[i];
             const auto& spec = specs[i];
+            const auto count = word_count(spec);
             if (candidate.ImageOffset() != spec.pc - expected_base ||
-                candidate.ByteSize() != spec.words.size() * sizeof(std::uint32_t)) {
+                candidate.ByteSize() != count * sizeof(std::uint32_t)) {
                 ++rejected;
                 continue;
             }
             const auto location = candidate.Validate(*config.callbacks, load_base);
-            if (!location || location->UniqueHash() != spec.pc ||
-                config.callbacks->MemoryReadCode(spec.pc) != spec.words[0] ||
-                config.callbacks->MemoryReadCode(spec.pc + 4) != spec.words[1]) {
+            if (!location || location->UniqueHash() != spec.pc) {
+                ++rejected;
+                continue;
+            }
+            bool exact_words = true;
+            for (std::size_t word = 0; word < count; ++word) {
+                if (config.callbacks->MemoryReadCode(spec.pc + word * 4) != spec.words[word]) {
+                    exact_words = false;
+                    break;
+                }
+            }
+            if (!exact_words) {
                 ++rejected;
                 continue;
             }
@@ -450,7 +464,7 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
                                                    false, config.enable_cycle_counting, false, liveness,
                                                    location->UniqueHash(), config.processor_id);
             bridge->aot_entry = entries[i];
-            bridge->aot_cycles = spec.words.size();
+            bridge->aot_cycles = count;
             bridge->module_owner = owner;
             bridge->sparse_rank124 = sparse_rank124;
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
@@ -461,12 +475,43 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
     }
 }
 
+static auto PilotWords = [](const Pilot::BlockSpec& spec) { return spec.words.size(); };
+static auto PilotMetadata = [](const Pilot::BlockSpec& spec) {
+    return Pilot::ExpectedMetadata(spec, sizeof(ProbeState), Pilot::amberlith_base, Pilot::amberlith_rank124.size());
+};
+
+static bool IsFixedLocalArtifact(const std::filesystem::path& path) {
+    try {
+        const auto root = path.root_name().wstring();
+        if (!path.is_absolute() || path != path.lexically_normal() ||
+            root.size() != 2 || root[1] != L':' ||
+            GetDriveTypeW((root + L"\\").c_str()) != DRIVE_FIXED) {
+            return false;
+        }
+        auto current = path.root_path();
+        for (const auto& part : path.relative_path()) {
+            current /= part;
+            const auto attributes = GetFileAttributesW(current.c_str());
+            if (attributes == INVALID_FILE_ATTRIBUTES ||
+                (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                return false;
+            }
+        }
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 #ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
 PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256) {
-    return LoadTrustedPilotBatch(candidates, load_base, Pilot::blocks, Pilot::load_base,
-                                 config, dll_path, expected_sha256, false);
+    return LoadTrustedArtifact(candidates, load_base, std::span<const Pilot::BlockSpec>{Pilot::blocks},
+        Pilot::load_base, config, dll_path, expected_sha256, false, false, PilotWords,
+        [](const Pilot::BlockSpec& spec) {
+            return Pilot::ExpectedMetadata(spec, sizeof(ProbeState), Pilot::load_base, Pilot::blocks.size());
+        });
 }
 #endif
 
@@ -487,8 +532,55 @@ PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std
     if (sparse && expected_sha256 != Pilot::amberlith_rank124_sha256) {
         return {std::make_shared<PrecompiledBlockSet>(), 1};
     }
-    return LoadTrustedPilotBatch({candidate}, load_base, Pilot::amberlith_rank124, Pilot::amberlith_base,
-                                 config, dll_path, expected_sha256, true, sparse);
+    return LoadTrustedArtifact(std::vector<HotBlockCandidate>{candidate}, load_base,
+        std::span<const Pilot::BlockSpec>{Pilot::amberlith_rank124}, Pilot::amberlith_base,
+        config, dll_path, expected_sha256, true, sparse, PilotWords, PilotMetadata);
+}
+
+PreparedBatch LoadPinnedAmberlithBatch7(const std::vector<HotBlockCandidate>& candidates,
+                                        std::uint64_t load_base, const UserConfig& config,
+                                        const std::filesystem::path& dll_path,
+                                        const std::array<std::uint8_t, 32>& image_sha256) {
+    const auto rejected = [&] {
+        return PreparedBatch{std::make_shared<PrecompiledBlockSet>(), candidates.size()};
+    };
+    const char* opt_in = std::getenv("EDEN_A64_AOT_BATCH7");
+    if (!opt_in || std::strcmp(opt_in, "1") != 0 ||
+        image_sha256 != BatchPilot::image_sha256 || load_base != BatchPilot::base ||
+        candidates.size() != BatchPilot::blocks.size() || sizeof(void*) != 8 ||
+        !IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) ||
+        (static_cast<std::uint64_t>(Backend::X64::GetHostFeatures()) &
+         BatchPilot::required_host_features) != BatchPilot::required_host_features) {
+        return rejected();
+    }
+    if (!IsFixedLocalArtifact(dll_path)) {
+        return rejected();
+    }
+    const auto metadata = [](const BatchPilot::Spec& spec) {
+        BatchPilot::Metadata expected{BatchPilot::magic, BatchPilot::version, BatchPilot::base,
+            spec.pc, spec.rank, spec.count, spec.executions, sizeof(ProbeState),
+            BatchPilot::blocks.size(), BatchPilot::manifest_fnv,
+            BatchPilot::StateAbi<ProbeState>(), BatchPilot::required_host_features};
+        std::array<std::uint8_t, 16> bytes{};
+        for (std::size_t i = 0; i < spec.count; ++i) {
+            for (std::size_t j = 0; j < 4; ++j) {
+                bytes[i * 4 + j] = static_cast<std::uint8_t>(spec.words[i] >> (j * 8));
+            }
+        }
+        std::array<std::uint8_t, 32> hash{};
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, bytes.data(), spec.count * 4,
+                       hash.data(), static_cast<ULONG>(hash.size())) < 0) {
+            throw std::runtime_error{"Cannot hash pinned instruction bytes"};
+        }
+        for (std::size_t i = 0; i < hash.size(); ++i) {
+            expected[12 + i / 8] |= std::uint64_t{hash[i]} << ((i % 8) * 8);
+        }
+        return expected;
+    };
+    return LoadTrustedArtifact(candidates, load_base,
+        std::span<const BatchPilot::Spec>{BatchPilot::blocks}, BatchPilot::base,
+        config, dll_path, BatchPilot::artifact_sha256, true, false,
+        [](const BatchPilot::Spec& spec) { return spec.count; }, metadata);
 }
 #endif
 

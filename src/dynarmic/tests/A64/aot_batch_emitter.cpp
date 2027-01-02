@@ -148,11 +148,12 @@ void EmitObject(LLVMModuleRef module, void* opaque) {
     LLVMSetValueName2(entry, output.spec->entry, std::string_view{output.spec->entry}.size());
     Batch::Metadata values{Batch::magic, Batch::version, Batch::base, output.spec->pc,
                            output.spec->rank, output.spec->count, output.spec->executions,
-                           sizeof(ProbeState), Batch::blocks.size(), Batch::manifest_fnv};
+                           sizeof(ProbeState), Batch::blocks.size(), Batch::manifest_fnv,
+                           Batch::StateAbi<ProbeState>(), Batch::required_host_features};
     const auto hash = CodeHash(*output.spec);
     for (std::size_t i = 0; i < 4; ++i) {
         for (std::size_t j = 0; j < 8; ++j) {
-            values[10 + i] |= std::uint64_t{hash[i * 8 + j]} << (j * 8);
+            values[12 + i] |= std::uint64_t{hash[i * 8 + j]} << (j * 8);
         }
     }
     auto* i64 = LLVMInt64TypeInContext(LLVMGetModuleContext(copy));

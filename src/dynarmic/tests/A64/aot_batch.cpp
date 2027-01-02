@@ -4,11 +4,15 @@
 #include <array>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Windows.h>
@@ -44,13 +48,14 @@ std::array<std::uint8_t, 32> CodeHash(const Batch::Spec& spec) {
 
 bool Matches(const Batch::Metadata& metadata, const Batch::Spec& spec) {
     const Batch::Metadata expected_prefix{Batch::magic, Batch::version, Batch::base,
-        spec.pc, spec.rank, spec.count, spec.executions, sizeof(ProbeState), Batch::blocks.size(), Batch::manifest_fnv};
-    for (std::size_t i = 0; i < 10; ++i) {
+        spec.pc, spec.rank, spec.count, spec.executions, sizeof(ProbeState), Batch::blocks.size(),
+        Batch::manifest_fnv, Batch::StateAbi<ProbeState>(), Batch::required_host_features};
+    for (std::size_t i = 0; i < 12; ++i) {
         if (metadata[i] != expected_prefix[i]) return false;
     }
     const auto hash = CodeHash(spec);
     for (std::size_t i = 0; i < hash.size(); ++i) {
-        if (static_cast<std::uint8_t>(metadata[10 + i / 8] >> ((i % 8) * 8)) != hash[i]) return false;
+        if (static_cast<std::uint8_t>(metadata[12 + i / 8] >> ((i % 8) * 8)) != hash[i]) return false;
     }
     return true;
 }
@@ -107,6 +112,88 @@ void Seed(ProbeState& state, Dynarmic::A64::Jit& jit, const Batch::Spec& spec,
         jit.SetVector(i, state.vector[i]);
     }
 }
+
+struct BatchOptIn {
+    std::optional<std::string> previous;
+    explicit BatchOptIn(const char* value) {
+        if (const char* prior = std::getenv("EDEN_A64_AOT_BATCH7")) previous = prior;
+        REQUIRE(_putenv_s("EDEN_A64_AOT_BATCH7", value) == 0);
+    }
+    ~BatchOptIn() { _putenv_s("EDEN_A64_AOT_BATCH7", previous ? previous->c_str() : ""); }
+};
+
+std::vector<Dynarmic::A64::HotBlockCandidate> Candidates() {
+    std::vector<Dynarmic::A64::HotBlockCandidate> candidates;
+    for (const auto& spec : Batch::blocks) {
+        auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+            spec.pc, spec.pc, Batch::base, 0, 2150400,
+            {spec.words.begin(), spec.words.begin() + spec.count});
+        REQUIRE(candidate);
+        candidates.push_back(std::move(*candidate));
+    }
+    return candidates;
+}
+
+void MapBlocks(A64TestEnv& env) {
+    constexpr std::uint64_t start = 0x801f0f88;
+    constexpr std::uint64_t end = 0x801f93c8;
+    env.code_mem_start_address = start;
+    env.code_mem.assign((end - start) / 4, 0x14000000);
+    for (const auto& spec : Batch::blocks) {
+        const auto offset = (spec.pc - start) / 4;
+        for (std::size_t word = 0; word < spec.count; ++word) {
+            env.code_mem[offset + word] = spec.words[word];
+        }
+    }
+}
+
+void CheckJits(Dynarmic::A64::Jit& aot, Dynarmic::A64::Jit& jit,
+               const A64TestEnv& aot_env, const A64TestEnv& jit_env) {
+    REQUIRE(aot.GetRegisters() == jit.GetRegisters());
+    REQUIRE(aot.GetPC() == jit.GetPC());
+    REQUIRE(aot.GetSP() == jit.GetSP());
+    REQUIRE(aot.GetPstate() == jit.GetPstate());
+    REQUIRE(aot.GetFpcr() == jit.GetFpcr());
+    REQUIRE(aot.GetFpsr() == jit.GetFpsr());
+    REQUIRE(aot.GetVectors() == jit.GetVectors());
+    REQUIRE(aot_env.ticks_left == jit_env.ticks_left);
+    REQUIRE(aot_env.modified_memory == jit_env.modified_memory);
+}
+
+struct Counted {
+    Dynarmic::A64::PrecompiledBlock original;
+    std::size_t calls{};
+};
+
+void CountExecute(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context) noexcept {
+    auto& count = *static_cast<Counted*>(context);
+    ++count.calls;
+    count.original.execute(jit, remaining, count.original.context);
+}
+
+struct Routed {
+    std::shared_ptr<Dynarmic::A64::PrecompiledBlockSet> blocks;
+    std::vector<std::shared_ptr<Counted>> counts;
+};
+
+Routed CountedRoute(const Dynarmic::A64::HotTier::PreparedBatch& batch) {
+    Routed route{std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*batch.blocks), {}};
+    for (auto& block : route.blocks->blocks) {
+        auto counted = std::make_shared<Counted>(Counted{block});
+        block.execute = CountExecute;
+        block.context = counted.get();
+        block.owner = counted;
+        route.counts.push_back(std::move(counted));
+    }
+    return route;
+}
+
+std::size_t Calls(const Routed& route, std::uint64_t pc) {
+    for (const auto& count : route.counts) {
+        if (count->original.candidate.ImageOffset() == pc - Batch::base) return count->calls;
+    }
+    return 0;
+}
 } // namespace
 
 TEST_CASE("A64 pinned integer batch exports match Dynarmic JIT", "[a64][aot-batch]") {
@@ -120,7 +207,7 @@ TEST_CASE("A64 pinned integer batch exports match Dynarmic JIT", "[a64][aot-batc
     std::ifstream sidecar{hash_file};
     std::string hex, filename, extra;
     REQUIRE(static_cast<bool>(sidecar >> hex >> filename));
-    REQUIRE(filename == "amberlith_batch_v1.dll");
+    REQUIRE(filename == "amberlith_batch_v2.dll");
     REQUIRE(hex.size() == 64);
     REQUIRE_FALSE(static_cast<bool>(sidecar >> extra));
     for (std::size_t i = 0; i < digest.size(); ++i) {
@@ -130,6 +217,7 @@ TEST_CASE("A64 pinned integer batch exports match Dynarmic JIT", "[a64][aot-batc
         REQUIRE(end == hex.data() + i * 2 + 2);
         REQUIRE(value == digest[i]);
     }
+    REQUIRE(digest == Batch::artifact_sha256);
     const auto module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
     REQUIRE(module != nullptr);
     struct Unload { HMODULE module; ~Unload() { FreeLibrary(module); } } unload{module};
@@ -146,7 +234,16 @@ TEST_CASE("A64 pinned integer batch exports match Dynarmic JIT", "[a64][aot-batc
         wrong[2] ^= 0x1000; // wrong base
         REQUIRE_FALSE(Matches(wrong, spec));
         wrong = *metadata;
-        wrong[10] ^= 1; // changed code bytes
+        wrong[1] ^= 1; // incompatible metadata version
+        REQUIRE_FALSE(Matches(wrong, spec));
+        wrong = *metadata;
+        wrong[10] ^= 1; // incompatible state ABI
+        REQUIRE_FALSE(Matches(wrong, spec));
+        wrong = *metadata;
+        wrong[11] ^= 1; // unsupported host feature contract
+        REQUIRE_FALSE(Matches(wrong, spec));
+        wrong = *metadata;
+        wrong[12] ^= 1; // changed code bytes
         REQUIRE_FALSE(Matches(wrong, spec));
         A64TestEnv env;
         env.code_mem_start_address = spec.pc;
@@ -178,5 +275,154 @@ TEST_CASE("A64 pinned integer batch exports match Dynarmic JIT", "[a64][aot-batc
         }
         REQUIRE(exits.size() == (spec.rank == 213 ? 1 : 2));
     }
+    REQUIRE(Dynarmic::A64::HotTier::RuntimeOrcModuleCount() == orc_before);
+}
+
+TEST_CASE("A64 pinned batch prepared stubs match independent JIT", "[a64][aot-batch][aot-batch-bridge]") {
+    BatchOptIn enabled{"1"};
+    A64TestEnv native_env, jit_env;
+    MapBlocks(native_env);
+    MapBlocks(jit_env);
+    Dynarmic::A64::UserConfig native_config{}, jit_config{};
+    native_config.callbacks = &native_env;
+    jit_config.callbacks = &jit_env;
+    const auto orc_before = Dynarmic::A64::HotTier::RuntimeOrcModuleCount();
+    const auto batch = Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(
+        Candidates(), Batch::base, native_config, DYNARMIC_AOT_BATCH_DLL_PATH, Batch::image_sha256);
+    REQUIRE(batch.rejected == 0);
+    REQUIRE(batch.blocks->blocks.size() == 7);
+    auto route = CountedRoute(batch);
+    native_config.precompiled_blocks = route.blocks;
+    Dynarmic::A64::Jit native{native_config}, baseline{jit_config};
+    for (const auto& spec : Batch::blocks) {
+        INFO("rank=" << spec.rank);
+        std::set<std::uint64_t> exits;
+        std::uint64_t random = 0x9b7e8133f528473dULL ^ spec.pc;
+        for (std::size_t trial = 0; trial < 48; ++trial) {
+            for (const auto budget : {1U, spec.count}) {
+                const auto seed = Next(random);
+                ProbeState initial{};
+                Seed(initial, native, spec, seed, trial);
+                Seed(initial, baseline, spec, seed, trial);
+                native_env.ticks_left = jit_env.ticks_left = budget;
+                const auto prior = Calls(route, spec.pc);
+                INFO("trial=" << trial << " budget=" << budget);
+                REQUIRE(native.Run() == baseline.Run());
+                REQUIRE(Calls(route, spec.pc) == prior + 1);
+                CheckJits(native, baseline, native_env, jit_env);
+                REQUIRE(native_env.ticks_left == 0);
+                exits.insert(native.GetPC());
+            }
+        }
+        REQUIRE(exits.size() == (spec.rank == 213 ? 1 : 2));
+    }
+    REQUIRE(Dynarmic::A64::HotTier::RuntimeOrcModuleCount() == orc_before);
+}
+
+TEST_CASE("A64 pinned batch admission fails closed and rejects only changed code", "[a64][aot-batch][aot-batch-bridge]") {
+    A64TestEnv native_env, jit_env;
+    MapBlocks(native_env);
+    MapBlocks(jit_env);
+    Dynarmic::A64::UserConfig config{}, jit_config{};
+    config.callbacks = &native_env;
+    jit_config.callbacks = &jit_env;
+    const auto candidates = Candidates();
+    const std::filesystem::path dll{DYNARMIC_AOT_BATCH_DLL_PATH};
+    const auto load = [&](const std::filesystem::path& path = DYNARMIC_AOT_BATCH_DLL_PATH,
+                          std::uint64_t base = Batch::base,
+                          const std::array<std::uint8_t, 32>& image = Batch::image_sha256) {
+        return Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(candidates, base, config, path, image);
+    };
+    {
+        BatchOptIn disabled{"0"};
+        const auto batch = load();
+        REQUIRE(batch.rejected == 7);
+        REQUIRE(batch.blocks->blocks.empty());
+    }
+    {
+        BatchOptIn invalid{"01"};
+        REQUIRE(load().rejected == 7);
+    }
+    {
+        BatchOptIn invalid{""};
+        REQUIRE(load().rejected == 7);
+    }
+    BatchOptIn enabled{"1"};
+    auto wrong_image = Batch::image_sha256;
+    wrong_image[0] ^= 1;
+    REQUIRE(load(dll, Batch::base, wrong_image).rejected == 7);
+    REQUIRE(load(dll, Batch::base + 0x1000).rejected == 7);
+    REQUIRE(load(dll.parent_path() / "missing-batch.dll").rejected == 7);
+    REQUIRE(load(std::filesystem::path{LR"(\\server\share\amberlith_batch_v2.dll)"}).rejected == 7);
+    REQUIRE(load(DYNARMIC_AOT_PINNED_DLL_PATH).rejected == 7);
+    auto malformed = candidates;
+    malformed.pop_back();
+    REQUIRE(Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(
+        malformed, Batch::base, config, dll, Batch::image_sha256).rejected == 6);
+
+    const auto& rank19 = Batch::blocks[0];
+    const auto word4 = (rank19.pc + 12 - native_env.code_mem_start_address) / 4;
+    native_env.code_mem[word4] = jit_env.code_mem[word4] = 0x54fffb20;
+    const auto partial = load();
+    REQUIRE(partial.rejected == 1);
+    REQUIRE(partial.blocks->blocks.size() == 6);
+    auto route = CountedRoute(partial);
+    config.precompiled_blocks = route.blocks;
+    Dynarmic::A64::Jit native{config}, baseline{jit_config};
+    for (const auto& spec : {Batch::blocks[0], Batch::blocks[1]}) {
+        ProbeState initial{};
+        Seed(initial, native, spec, 0x3e740578abcdU, 0);
+        Seed(initial, baseline, spec, 0x3e740578abcdU, 0);
+        native_env.ticks_left = jit_env.ticks_left = spec.count;
+        const auto prior = Calls(route, spec.pc);
+        REQUIRE(native.Run() == baseline.Run());
+        REQUIRE(Calls(route, spec.pc) == prior + (spec.rank == 19 ? 0 : 1));
+        CheckJits(native, baseline, native_env, jit_env);
+    }
+}
+
+TEST_CASE("A64 pinned batch range and full invalidation revoke stale stubs", "[a64][aot-batch][aot-batch-bridge]") {
+    BatchOptIn enabled{"1"};
+    A64TestEnv native_env, jit_env;
+    MapBlocks(native_env);
+    MapBlocks(jit_env);
+    Dynarmic::A64::UserConfig config{}, jit_config{};
+    config.callbacks = &native_env;
+    jit_config.callbacks = &jit_env;
+    const auto orc_before = Dynarmic::A64::HotTier::RuntimeOrcModuleCount();
+    const auto batch = Dynarmic::A64::HotTier::LoadPinnedAmberlithBatch7(
+        Candidates(), Batch::base, config, DYNARMIC_AOT_BATCH_DLL_PATH, Batch::image_sha256);
+    REQUIRE(batch.rejected == 0);
+    auto route = CountedRoute(batch);
+    config.precompiled_blocks = route.blocks;
+    Dynarmic::A64::Jit native{config}, baseline{jit_config};
+    const auto run = [&](const Batch::Spec& spec, bool prepared) {
+        ProbeState initial{};
+        Seed(initial, native, spec, 0x46fe90375184ULL, 2);
+        Seed(initial, baseline, spec, 0x46fe90375184ULL, 2);
+        native_env.ticks_left = jit_env.ticks_left = spec.count;
+        const auto prior = Calls(route, spec.pc);
+        REQUIRE(native.Run() == baseline.Run());
+        REQUIRE(Calls(route, spec.pc) == prior + (prepared ? 1 : 0));
+        CheckJits(native, baseline, native_env, jit_env);
+    };
+    run(Batch::blocks[0], true);
+    run(Batch::blocks[2], true);
+    run(Batch::blocks[4], true);
+    run(Batch::blocks[5], true);
+    const auto word4 = (Batch::blocks[0].pc + 12 - native_env.code_mem_start_address) / 4;
+    native_env.code_mem[word4] = jit_env.code_mem[word4] = 0x54fffb20;
+    native.InvalidateCacheRange(Batch::blocks[0].pc + 12, 4);
+    baseline.InvalidateCacheRange(Batch::blocks[0].pc + 12, 4);
+    run(Batch::blocks[0], false);
+    run(Batch::blocks[2], true);
+    run(Batch::blocks[5], true);
+    native.ClearCache();
+    baseline.ClearCache();
+    run(Batch::blocks[0], false);
+    native_env.code_mem[word4] = jit_env.code_mem[word4] = Batch::blocks[0].words[3];
+    native.ClearCache();
+    baseline.ClearCache();
+    run(Batch::blocks[0], true);
     REQUIRE(Dynarmic::A64::HotTier::RuntimeOrcModuleCount() == orc_before);
 }
