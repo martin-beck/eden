@@ -2883,7 +2883,6 @@ TEST_CASE("A64: LLVM directed double-to-signed-long differential", "[a64][llvm-p
         A64TestEnv env;
         A64::UserConfig config{};
         auto block = MakeLoop(env, config, {form.instruction, 0xb5ffffe9}); // cbnz x9, start
-        REQUIRE(SupportedOperations(block));
         REQUIRE(SupportedTerminal(block));
         REQUIRE(std::count_if(block.instructions.begin(), block.instructions.end(), [&](const auto& inst) {
             return inst.GetOpcode() == IR::Opcode::FPDoubleToFixedS64 && inst.GetArg(1).IsImmediate() &&
@@ -2900,6 +2899,13 @@ TEST_CASE("A64: LLVM directed double-to-signed-long differential", "[a64][llvm-p
                 Backend::X64::HostFeature::SSE41 | Backend::X64::HostFeature::AVX |
                 Backend::X64::HostFeature::AVX512_OrthoFloat));
         }
+        const auto host_features = Backend::X64::GetHostFeatures();
+        const bool compatible_host =
+            (host_features & Backend::X64::HostFeature::SSE41) == Backend::X64::HostFeature::SSE41 &&
+            (host_features & Backend::X64::HostFeature::AVX) == Backend::X64::HostFeature::AVX &&
+            (host_features & Backend::X64::HostFeature::AVX512_OrthoFloat) != Backend::X64::HostFeature::AVX512_OrthoFloat;
+        REQUIRE(SupportedOperations(block) == compatible_host);
+        if (!compatible_host) continue;
         LLVMIntegerLoop probe{block};
         A64::Jit baseline{config};
         for (std::size_t trial = 0; trial < patterns.size() * 16 + 512; ++trial) {
