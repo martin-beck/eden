@@ -322,6 +322,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-match-b1-20270102",
+      "domain": "CPU",
+      "kind": "Workstation baseline sample",
+      "experiment": "Amberlith CPU-unban pure Dynarmic, cohort B1",
+      "workload": "quick cpu unban machine=eden; one unprofiled run, same pinned hybrid-capable executable; no prepared blocks; default JIT BlockLinking, FastDispatch and RSB retained",
+      "candidate": "CPU execution timer 355.961 s; 954 pass, 1 skip, 0 fail",
+      "baseline": "First B-C-C-B sample; hybrid C1/C2 and baseline B2 not yet reviewed as a complete cohort",
+      "assessment": "Standalone descriptive baseline only, not a speed comparison or full game verdict. Exit 0, no timeout, 955 ordered case records matching the CPU reference, one summary and DONE, zero prepared blocks, and one valid pre-main-thread-to-DONE timer. Input hashes, portable settings/storage, host attribution, owner interval and raw log were independently checked. The CPU-mode runner records performance_admitted=false; any cohort comparison requires separate review.",
+      "review": "Reviewed independently; valid descriptive CPU baseline, no comparative claim",
+      "source_sha256": "5d5f946f60622cbca08939d22680e2c1b704298fe56455656e861d185e299f6d",
+      "source": {
+        "path": "../../benchmarks/hot-tier-cpu-match-b1-20270102/manifest.json",
+        "label": "hot-tier-cpu-match-b1-20270102/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
