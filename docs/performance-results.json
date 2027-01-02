@@ -8,8 +8,8 @@
       "experiment": "Amberlith rank-124 AOT sparse-transfer C2 candidate",
       "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; linked/default-fast-dispatch AOT opt-in, sparse transfer requested",
       "candidate": "Guest-session timer 514.7136038 s; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged passes",
-      "baseline": "B1 generic control 535.3013855 s; B2 control pending, so no complete bracket or paired comparison",
-      "assessment": "Exit 0 without timeout; the ordered 989-case signature matches B1/C1. Executable, DLL, NRO, runner, mode, seed and graphics settings match the prior arms; profile paths are isolated. Sparse env 1 was requested, but the AOT installation marker does not prove a native entry or sparse bridge execution. The manifest retains performance_admitted=false; this is a compatibility result, not a speedup claim. Archived owner metadata does not independently prove continuous lock occupancy.",
+      "baseline": "B1 generic control 535.3013855 s; B2 overlapped another game and is excluded, so no complete bracket or paired comparison",
+      "assessment": "Exit 0 without timeout; the ordered 989-case signature matches B1/C1. Executable, DLL, NRO, runner, mode, seed and graphics settings match the prior arms; profile paths are isolated. Sparse env 1 was requested, but the AOT installation marker does not prove a native entry or sparse bridge execution. The manifest retains performance_admitted=false; this is a compatibility result, not a speedup claim. The later B2 control is contaminated by concurrent user activity and cannot complete the comparison. Archived owner metadata does not independently prove continuous lock occupancy.",
       "review": "Reviewed independently; compatible candidate, no completed bracket",
       "source_sha256": "4686d5031f9719790d155a30b2c85d7110fda58453283e095bb4832c54251d49",
       "source": {"path": "../../benchmarks/aot-r124-sparse-c2-20270102/manifest.json", "label": "aot-r124-sparse-c2-20270102/manifest.json (local)"}
