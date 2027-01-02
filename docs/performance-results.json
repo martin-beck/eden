@@ -200,7 +200,7 @@
       "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with opt-in RSB disabled, bracket off1",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 169 of 10,000 candidates prepared; linked dispatch",
       "candidate": "640.953632 s guest-main-thread Run to DONE; render-thread mean 12.347 ms",
-      "baseline": "Matched RSB-on on1 574.263619 s; off-on-on-off cohort incomplete",
+      "baseline": "RSB-on on1/on2 574.263619 / 572.171102 s; completed bracket summarized in off2 row",
       "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Executable SHA-256 A5A03D9FA6E267209F790F7053DB0BA0D8A57D1EF4970D2C4D249C6CDC054442; input hashes, mode and isolated profile settings remained unchanged. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation, and does not isolate an RSB effect. No host-load or paired speed claim from this single arm.",
       "review": "Reviewed independently; valid descriptive off1 sample only",
       "source_sha256": "c4ec41df2094d9c52dfb7a4f1de734a884033ce6b6df8edbf30c831abacd48b9",
@@ -216,8 +216,8 @@
       "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with opt-in RSB enabled, bracket on1",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 169 of 10,000 candidates prepared; linked dispatch",
       "candidate": "574.263619 s guest-main-thread Run to DONE; render-thread mean 11.851 ms",
-      "baseline": "RSB-off off1 640.953632 s; off-on-on-off cohort incomplete",
-      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings match off1; RSB opt-in is the configured difference. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation. No host-load evidence or speed claim from this incomplete bracket.",
+      "baseline": "RSB-off off1/off2 640.953632 / 637.910673 s; completed bracket summarized in off2 row",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings match off1; RSB opt-in is the configured difference. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation. This individual run cannot isolate an RSB effect; see the reviewed cohort in the off2 row.",
       "review": "Reviewed independently; valid descriptive on1 sample only",
       "source_sha256": "8267f610ef706b9e47211770fa7b03f74c7d064499f8683baeab5d4f7197dbef",
       "source": {
@@ -232,13 +232,29 @@
       "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with opt-in RSB enabled, bracket on2",
       "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 169 of 10,000 candidates prepared; linked dispatch",
       "candidate": "572.171102 s guest-main-thread Run to DONE; render-thread mean 12.435 ms",
-      "baseline": "RSB-on on1 574.263619 s; RSB-off off1 640.953632 s; off-on-on-off cohort incomplete",
-      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings match off1/on1; RSB opt-in matches on1. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation. No host-load evidence or speed claim from this incomplete bracket.",
+      "baseline": "RSB-on on1 574.263619 s; RSB-off off1/off2 640.953632 / 637.910673 s; completed bracket summarized in off2 row",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings match off1/on1; RSB opt-in matches on1. The timer includes runtime Dynarmic JIT and host/graphics work, excludes pre-run LLVM preparation. This individual run cannot isolate an RSB effect; see the reviewed cohort in the off2 row.",
       "review": "Reviewed independently; valid descriptive on2 sample only",
       "source_sha256": "55821609dc1f3eb6122497e038c5616c46e734cf87abc67762d091815668b911",
       "source": {
         "path": "../../benchmarks/hot-tier-rsb-on2-20270101/manifest.json",
         "label": "hot-tier-rsb-on2-20270101/manifest.json (local)"
+      }
+    },
+    {
+      "id": "cpu-hot-tier-rsb-off2-20270101",
+      "domain": "CPU",
+      "kind": "Workstation timed candidate",
+      "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with opt-in RSB disabled, bracket off2",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 169 of 10,000 candidates prepared; linked dispatch",
+      "candidate": "637.910673 s guest-main-thread Run to DONE; render-thread mean 11.873 ms",
+      "baseline": "RSB-off off1 640.953632 s; RSB-on on1/on2 574.263619 / 572.171102 s; all same executable and workload",
+      "assessment": "Exit 0; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged graphics cases passed. The reviewed off-on-on-off cohort has off mean 639.432152 s and on mean 573.217361 s, 66.214792 s (10.36%) lower measured elapsed with RSB enabled. This is descriptive, not an isolated RSB or CPU-only speedup: the timer includes runtime JIT plus graphics/host work, excludes pre-run LLVM preparation, and the archive lacks full host-load and graphics-peer interval evidence. Pins, mode, settings, isolated profiles, verdicts and lock-owner intervals were independently checked; no overlapping cohort launches were observed.",
+      "review": "Reviewed independently; valid descriptive four-run cohort, limited host-load attribution",
+      "source_sha256": "ef4846e6a395528e25c5c2cf3b6067e4afc627aa7c5be2de13131d9830612b7b",
+      "source": {
+        "path": "../../benchmarks/hot-tier-rsb-off2-20270101/manifest.json",
+        "label": "hot-tier-rsb-off2-20270101/manifest.json (local); see off1/on1/on2 rows"
       }
     },
     {
