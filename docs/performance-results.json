@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-nro-a1-rejected-20270102",
+      "domain": "CPU",
+      "kind": "Excluded workstation compatibility diagnostic",
+      "experiment": "Amberlith pinned rank-124 AOT NRO installation attempt (a1)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile; ended after loader rejected AOT",
+      "candidate": "No installed AOT block, completed game, CPU timer, or frame verdict",
+      "baseline": "No valid matched AOT-to-JIT comparison",
+      "assessment": "Excluded from compatibility and performance comparisons. The loader's combined image/base/DLL-path gate rejected installation before the AOT call; randomized load address is suspected but the actual entry point was not recorded. The run ended with exit -1 after 715 partial passing cases; manifest failed, no DONE or summary. Raw evidence retained.",
+      "review": "Reviewed independently; rejected diagnostic and excluded",
+      "source_sha256": "73e39b1f1d7b2791aa4da040a792dd5608c394f7803a301ed66e96e51df28a83",
+      "source": {"path": "../../benchmarks/aot-r124-nro-a1-20270102/manifest.json", "label": "aot-r124-nro-a1-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-cold-b1-20270102",
       "domain": "CPU",
       "kind": "Reviewed synthetic pinned-block cold run",
