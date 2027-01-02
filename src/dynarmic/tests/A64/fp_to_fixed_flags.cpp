@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstdint>
 #include <random>
+#include <utility>
 
 #include <catch2/benchmark/catch_benchmark.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -92,6 +93,57 @@ TEST_CASE("A64: x64 unsigned word conversion preserves inexact at saturation bou
     baseline.Run();
     REQUIRE(baseline.GetRegister(0) == 0xffffffffULL);
     REQUIRE(baseline.GetFpsr() == 0x10);
+}
+
+TEST_CASE("A64: x64 signed single-to-word truncation flags agree with software FP model", "[a64][fp]") {
+    A64TestEnv env;
+    A64::UserConfig config{};
+    config.callbacks = &env;
+    std::mt19937 random{0xfc72032};
+    for (const std::uint32_t scale : {0U, 1U, 3U, 16U, 32U}) {
+        const std::uint32_t threshold = 0x4f000000U - (scale << 23); // 2^(31 - scale).
+        const std::array<std::pair<std::uint32_t, bool>, 21> patterns{{
+            {0, false}, {0x80000000U, false}, {1, false}, {0x80000001U, false},
+            {0x3f800000U, false}, {0x3fc00000U, false}, {0xbf800000U, false},
+            {threshold - 1, false}, {threshold, true}, {threshold + 1, true},
+            {0x80000000U | (threshold - 1), false}, {0x80000000U | threshold, false},
+            {0x80000000U | (threshold + 1), true},
+            {0x7f800000U, true}, {0xff800000U, true},
+            {0x7fc00001U, true}, {0xffc00001U, true},
+            {0x7f800001U, true}, {0xff800001U, true},
+            {0x7f7fffffU, true}, {0xff7fffffU, true},
+        }};
+        const std::uint32_t conversion = scale == 0 ? 0x1e380020U :
+            0x1e188020U | ((32 - scale) << 10); // fcvtzs w0, s1[, #scale]
+        env.code_mem = {conversion, 0xb5ffffe9}; // cbnz x9, start
+        A64::Jit jit{config};
+        for (std::uint32_t mode = 0; mode < 16; ++mode) {
+            const std::uint32_t fpcr = ((mode % 4) << 22) |
+                (((mode / 4) % 2) << 24) | (((mode / 8) % 2) << 25);
+            for (std::size_t trial = 0; trial < patterns.size() + 64; ++trial) {
+                const std::uint32_t input = trial < patterns.size() ? patterns[trial].first : random();
+                FP::FPSR expected_fpsr{0};
+                const auto expected = FP::FPToFixed<std::uint32_t>(32, input, scale, false,
+                    FP::FPCR{fpcr}, FP::RoundingMode::TowardsZero, expected_fpsr);
+                jit.SetVector(1, {input, 0x123456789abcdef0ULL});
+                jit.SetRegister(0, 0xfeedfacecafebabeULL);
+                jit.SetRegister(9, 0);
+                jit.SetPC(0);
+                jit.SetFpcr(fpcr);
+                jit.SetFpsr(0);
+                env.ticks_left = 2;
+                jit.Run();
+                INFO("scale=" << scale << " mode=" << mode << " input=0x" << std::hex << input);
+                if (trial >= 7 && trial < patterns.size()) {
+                    REQUIRE((expected_fpsr.Value() & 1) == static_cast<std::uint32_t>(patterns[trial].second));
+                }
+                REQUIRE(jit.GetRegister(0) == expected);
+                REQUIRE((jit.GetFpsr() & 1) == (expected_fpsr.Value() & 1));
+                REQUIRE(jit.GetPC() == 8);
+                REQUIRE(env.ticks_left == 0);
+            }
+        }
+    }
 }
 
 TEST_CASE("A64: double-to-unsigned-word linked loop benchmark", "[a64][fp][.benchmark]") {
