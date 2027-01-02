@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-sparse-b1-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed workstation compatibility control",
+      "experiment": "Amberlith rank-124 AOT generic-transfer B1 control",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; linked/default-fast-dispatch AOT opt-in, sparse transfer disabled",
+      "candidate": "Guest-session timer 535.3013855 s; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged passes",
+      "baseline": "First arm of the staged B-C-C-B generic/sparse cohort; no completed paired comparison yet",
+      "assessment": "Exit 0 without timeout, all 989 cases and one timer validated; executable, DLL, NRO, job, runner, profile and raw log hashes match the archive. One AOT installation marker and zero rejection markers do not prove a native rank-124 entry. The manifest retains performance_admitted=false; this unbracketed control is descriptive only, with no route or speedup claim. Archived owner metadata does not independently prove continuous lock occupancy.",
+      "review": "Reviewed independently; compatible control, no paired performance claim",
+      "source_sha256": "99cfbf169d93d873e5effdbed426f7b3c8370239823895d0bc6079438fa8c50c",
+      "source": {"path": "../../benchmarks/aot-r124-sparse-b1-20270102/manifest.json", "label": "aot-r124-sparse-b1-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-bridge-warm-20270102",
       "domain": "CPU",
       "kind": "Reviewed workstation synthetic bridge diagnostic",
