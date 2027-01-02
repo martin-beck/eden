@@ -426,6 +426,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::FPMul32:
     case IR::Opcode::FPDiv64:
     case IR::Opcode::FPDiv32:
+    case IR::Opcode::FPSqrt32:
     case IR::Opcode::FPSqrt64:
     case IR::Opcode::FPMulAdd64:
     case IR::Opcode::FPMulSub64:
@@ -709,6 +710,7 @@ public:
                    inst.GetOpcode() == IR::Opcode::FPFixedS64ToSingle ||
                    inst.GetOpcode() == IR::Opcode::FPFixedS64ToDouble ||
                    inst.GetOpcode() == IR::Opcode::FPFixedU64ToDouble ||
+                   inst.GetOpcode() == IR::Opcode::FPSqrt32 ||
                    inst.GetOpcode() == IR::Opcode::FPSqrt64 ||
                    inst.GetOpcode() == IR::Opcode::FPRoundInt32 || inst.GetOpcode() == IR::Opcode::FPRoundInt64 ||
                    inst.GetOpcode() == IR::Opcode::FPVectorGreater64 ||
@@ -1947,13 +1949,18 @@ public:
                         bits, "fp_result");
                     break;
                 }
+                case IR::Opcode::FPSqrt32:
                 case IR::Opcode::FPSqrt64: {
-                    auto* source = resolve(inst.GetArg(0), i64);
-                    auto* float_type = LLVMDoubleTypeInContext(ctx);
-                    auto* intrinsic = LLVMGetNamedFunction(module, "llvm.experimental.constrained.sqrt.f64");
+                    const bool word = inst.GetOpcode() == IR::Opcode::FPSqrt32;
+                    const auto integer_type = word ? i32 : i64;
+                    auto* source = resolve(inst.GetArg(0), integer_type);
+                    auto* float_type = word ? LLVMFloatTypeInContext(ctx) : LLVMDoubleTypeInContext(ctx);
+                    const char* intrinsic_name = word ? "llvm.experimental.constrained.sqrt.f32" :
+                                                        "llvm.experimental.constrained.sqrt.f64";
+                    auto* intrinsic = LLVMGetNamedFunction(module, intrinsic_name);
                     LLVMTypeRef params[] = {float_type, LLVMMetadataTypeInContext(ctx), LLVMMetadataTypeInContext(ctx)};
                     auto* intrinsic_type = LLVMFunctionType(float_type, params, 3, 0);
-                    if (!intrinsic) intrinsic = LLVMAddFunction(module, "llvm.experimental.constrained.sqrt.f64", intrinsic_type);
+                    if (!intrinsic) intrinsic = LLVMAddFunction(module, intrinsic_name, intrinsic_type);
                     LLVMValueRef args[] = {
                         LLVMBuildBitCast(builder, source, float_type, "sqrt_input"),
                         LLVMMetadataAsValue(ctx, LLVMMDStringInContext2(ctx, "round.dynamic", 13)),
@@ -1961,25 +1968,27 @@ public:
                     };
                     auto* computed = LLVMBuildCall2(builder, intrinsic_type, intrinsic, args, 3, "fp_sqrt");
                     LLVMAddCallSiteAttribute(computed, LLVMAttributeFunctionIndex, strictfp);
-                    auto* bits = LLVMBuildBitCast(builder, computed, i64, "sqrt_bits");
-                    auto* exponent = LLVMConstInt(i64, 0x7ff0000000000000ULL, 0);
-                    auto* fraction = LLVMConstInt(i64, 0x000fffffffffffffULL, 0);
-                    auto* quiet = LLVMConstInt(i64, 0x0008000000000000ULL, 0);
+                    auto* bits = LLVMBuildBitCast(builder, computed, integer_type, "sqrt_bits");
+                    auto* exponent = LLVMConstInt(integer_type, word ? 0x7f800000ULL : 0x7ff0000000000000ULL, 0);
+                    auto* fraction = LLVMConstInt(integer_type, word ? 0x007fffffULL : 0x000fffffffffffffULL, 0);
+                    auto* quiet = LLVMConstInt(integer_type, word ? 0x00400000ULL : 0x0008000000000000ULL, 0);
                     auto is_nan = [&](LLVMValueRef input) {
                         return LLVMBuildAnd(builder,
                             LLVMBuildICmp(builder, LLVMIntEQ, LLVMBuildAnd(builder, input, exponent, "sqrt_exponent"),
                                 exponent, "sqrt_max_exponent"),
                             LLVMBuildICmp(builder, LLVMIntNE, LLVMBuildAnd(builder, input, fraction, "sqrt_fraction"),
-                                LLVMConstInt(i64, 0, 0), "sqrt_fraction_nonzero"), "sqrt_is_nan");
+                                LLVMConstInt(integer_type, 0, 0), "sqrt_fraction_nonzero"), "sqrt_is_nan");
                     };
                     auto* fpcr = LLVMBuildLoad2(builder, i64, fpcr_slot, "fpcr");
                     auto* default_nan = LLVMBuildICmp(builder, LLVMIntNE,
                         LLVMBuildAnd(builder, fpcr, LLVMConstInt(i64, 1ULL << 25, 0), "sqrt_dn_bit"),
                         LLVMConstInt(i64, 0, 0), "sqrt_default_nan");
                     value = LLVMBuildSelect(builder, is_nan(bits),
-                        LLVMBuildSelect(builder, default_nan, LLVMConstInt(i64, 0x7ff8000000000000ULL, 0),
+                        LLVMBuildSelect(builder, default_nan, LLVMConstInt(integer_type,
+                            word ? 0x7fc00000ULL : 0x7ff8000000000000ULL, 0),
                             LLVMBuildSelect(builder, is_nan(source), LLVMBuildOr(builder, source, quiet, "sqrt_quiet_nan"),
-                                LLVMConstInt(i64, 0x7ff8000000000000ULL, 0), "sqrt_nan_input"), "sqrt_nan_mode"),
+                                LLVMConstInt(integer_type, word ? 0x7fc00000ULL : 0x7ff8000000000000ULL, 0),
+                                "sqrt_nan_input"), "sqrt_nan_mode"),
                         bits, "sqrt_result");
                     break;
                 }
