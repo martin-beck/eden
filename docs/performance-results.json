@@ -370,6 +370,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-match-b2-20270102",
+      "domain": "CPU",
+      "kind": "Workstation baseline and four-run cohort",
+      "experiment": "Amberlith CPU-unban pure Dynarmic, cohort B2 and B-C-C-B comparison",
+      "workload": "quick cpu unban machine=eden; unprofiled same-binary B1-C1-C2-B2; B arms pure Dynarmic, C arms filtered hybrid with 176 of 10,000 candidates prepared; effective JIT BlockLinking, FastDispatch and RSB retained in both arms",
+      "candidate": "Hybrid C1/C2 486.399285 / 477.998724 s, mean 482.199004 s",
+      "baseline": "Pure Dynarmic B1/B2 355.960736 / 358.757635 s, mean 357.359186 s",
+      "assessment": "Reviewed descriptive CPU-mode cohort: hybrid mean 124.839819 s (34.93%) longer than baseline; baseline range 2.797 s and hybrid range 8.401 s. All four runs exited 0 without timeout, with the same ordered 955 cases (954 pass, 0 fail, 1 skip, 0 crash), one DONE and valid pre-main-thread-to-DONE timer each. B1/B2 prepared zero blocks; C1/C2 prepared 176. Input hashes, settings, isolated storage, raw logs, owner intervals and no observed shared-lock overlap were independently checked. This compares configurations, not isolated LLVM execution or a universal CPU regression: hybrid filters, guarded reads, write rejection, tier routing, runtime JIT and host work are included; pre-run LLVM preparation is outside the timer. Continuous host-load telemetry and a full-game frame verdict are unavailable. Individual CPU-mode manifests remain performance_admitted=false; this cohort conclusion was separately reviewed.",
+      "review": "Reviewed independently; valid descriptive four-run CPU-mode comparison, not a causal speedup claim",
+      "source_sha256": "e41ce522eec5cdf0c26430f5f40e2b89a7efa06f84a0e74c773f7219fcf182d7",
+      "source": {
+        "path": "../../benchmarks/hot-tier-cpu-match-b2-20270102/manifest.json",
+        "label": "hot-tier-cpu-match-b2-20270102/manifest.json (local); see B1/C1/C2 rows"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
