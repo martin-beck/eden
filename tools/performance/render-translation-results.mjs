@@ -166,7 +166,7 @@ if (!runtime || runtime.nro_sha256 !== data.nro_sha256 ||
 }
 if (!expanded || expanded.candidate_blocks !== 10000 ||
     !/^[0-9a-f]{64}$/.test(expanded.manifest_sha256) ||
-    expanded.census_source !== '../../benchmarks/hot-tier-census-9977-20270102.txt' ||
+    expanded.census_source !== '../../benchmarks/hot-tier-census-9980-20270102.txt' ||
     !/^[0-9a-f]{64}$/.test(expanded.census_sha256) ||
     !/^0x[0-9a-f]{16}$/.test(expanded.manifest_fnv1a64) ||
     expanded.prepared_blocks < data.candidate_blocks ||

@@ -553,6 +553,27 @@ instances and 34,915 distinct encodings. All passed 12 randomized bridge
 states (12,352,991 assertions); 23 candidates remain unprepared. This is
 offline correctness evidence, not an installed-ROM performance claim.
 
+Pinned single-to-signed-word truncation forms and 32-bit across-lane reduction
+admit three additional blocks. The FP conversion differential exercises
+nearest/truncation cases (453,136 assertions; transcript
+`../../../benchmarks/hot-tier-fp32-fixed-s32-20270102.txt`, SHA-256
+`da00e0d607d0fbce8d3cf2e2539d4c5559db916112d097344843540295ee5ae5`).
+An isolated clear-FPSR exception test caught missing IOC for positive
+saturation in both the LLVM path and the existing Dynarmic x64 JIT; both are
+corrected against the software FP-to-fixed behavior, with NaNs, signed limits,
+scales 0/3 and FPCR modes covered (31,500 assertions; transcript
+`../../../benchmarks/hot-tier-fp32-fixed-s32-exceptions-20270102.txt`, SHA-256
+`05e346f31e1abb85201d35162b1edb2d3370bb595f6cfa1472e489548ee306a7`).
+The reduction differential covers lane sums modulo 2^32, aliases and invalid
+forms (25,814 assertions; transcript
+`../../../benchmarks/hot-tier-vector-reduce-add32-20270102.txt`, SHA-256
+`079bef07ce3c44911f937bd9bc1a7165b524f147cda25611168ac576bd3da32a`).
+The combined census prepares 9,980 / 10,000 blocks, covering 56,878,922,897
+historical entries, 418,215,189,441 nominal guest-work units, 73,325 static
+instances and 34,928 distinct encodings. All passed 12 randomized bridge
+states (12,353,465 assertions); 20 candidates remain unprepared. This is
+offline correctness evidence, not an installed-ROM performance claim.
+
 A reviewed, opt-in workstation ROM run installed 167 of the top-10,000 blocks
 with a 16-word minimum, guarded page-table reads and a conservative guest-write
 filter. Amberlith completed 969 passed, 0 failed, 20 skipped, 0 crashed, and
