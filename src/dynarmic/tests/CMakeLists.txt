@@ -154,6 +154,21 @@ if (DYNARMIC_LLVM_AOT_PILOT_TEST)
         target_compile_definitions(dynarmic_tests PRIVATE
             DYNARMIC_AOT_PINNED_DLL_PATH="${AOT_PINNED_DLL}"
             DYNARMIC_AOT_PINNED_HASH_PATH="${AOT_PINNED_HASH}")
+
+        add_executable(dynarmic_aot_pinned_benchmark A64/aot_pinned_benchmark.cpp)
+        target_compile_definitions(dynarmic_aot_pinned_benchmark PRIVATE
+            DYNARMIC_LLVM_AOT_PILOT_TEST=1 DYNARMIC_AOT_PINNED_DLL_PATH="${AOT_PINNED_DLL}")
+        target_include_directories(dynarmic_aot_pinned_benchmark PRIVATE . ../src)
+        target_link_libraries(dynarmic_aot_pinned_benchmark PRIVATE dynarmic)
+        target_compile_options(dynarmic_aot_pinned_benchmark PRIVATE ${DYNARMIC_CXX_FLAGS})
+        if (MSVC AND CXX_CLANG AND ARCHITECTURE_x86_64)
+            target_compile_options(dynarmic_aot_pinned_benchmark PRIVATE /volatile:ms)
+        endif()
+        add_dependencies(dynarmic_aot_pinned_benchmark dynarmic_aot_pinned_fixture)
+        add_custom_command(TARGET dynarmic_aot_pinned_benchmark POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${LLVM_C_DLL}
+                    $<TARGET_FILE_DIR:dynarmic_aot_pinned_benchmark>)
+        add_test(NAME dynarmic_aot_pinned_smoke COMMAND dynarmic_aot_pinned_benchmark --smoke)
     endif()
 endif()
 
