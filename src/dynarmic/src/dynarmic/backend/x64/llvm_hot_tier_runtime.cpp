@@ -11,7 +11,7 @@
 #include <span>
 #include <vector>
 
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
 #include <string>
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -59,7 +59,7 @@ struct Bridge {
     std::shared_ptr<Liveness> liveness;
     std::uint64_t descriptor;
     std::uint8_t core;
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
     LLVMIntegerLoop::Entry aot_entry{};
     std::uint64_t aot_cycles{};
     std::shared_ptr<void> module_owner{};
@@ -161,7 +161,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.nzcv = jit.GetPstate();
         // Return to Dynarmic after each block so halt and cache invalidation
         // requests are observed at the same dispatch boundary as JIT blocks.
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
         const auto cycles = bridge.compiled ? bridge.compiled->cycle_count : bridge.aot_cycles;
 #else
         const auto cycles = bridge.compiled->cycle_count;
@@ -172,7 +172,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.fpcr = jit.GetFpcr();
         state.fpsr = jit.GetFpsr();
         state.tpidrro = bridge.tpidrro ? *bridge.tpidrro : 0;
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
         const auto vector_reads = bridge.compiled ? bridge.compiled->vector_reads : 0U;
 #else
         const auto vector_reads = bridge.compiled->vector_reads;
@@ -188,7 +188,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         state.read_memory128 = ReadMemory128;
         state.write_memory128 = WriteMemory128;
         state.get_cntpct = ReadCNTPCT;
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
         if (bridge.compiled) bridge.compiled->Run(&state);
         else bridge.aot_entry(&state);
 #else
@@ -200,7 +200,7 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
         jit.SetFpcr(static_cast<std::uint32_t>(state.fpcr));
         jit.SetFpsr(static_cast<std::uint32_t>(state.fpsr));
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
         const auto vector_writes = bridge.compiled ? bridge.compiled->vector_writes : 0U;
 #else
         const auto vector_writes = bridge.compiled->vector_writes;
@@ -310,7 +310,9 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
 std::uint64_t RuntimeOrcModuleCount() {
     return runtime_orc_modules.load(std::memory_order_relaxed);
 }
+#endif
 
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
 static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                            std::span<const Pilot::BlockSpec> specs, std::uint64_t expected_base,
                                            const UserConfig& config, const std::filesystem::path& dll_path,
@@ -424,12 +426,14 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
     }
 }
 
+#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
 PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256) {
     return LoadTrustedPilotBatch(candidates, load_base, Pilot::blocks, Pilot::load_base,
                                  config, dll_path, expected_sha256, false);
 }
+#endif
 
 PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                          const UserConfig& config, const std::filesystem::path& dll_path,

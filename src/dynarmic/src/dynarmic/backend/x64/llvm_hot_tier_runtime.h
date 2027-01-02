@@ -8,7 +8,7 @@
 #include <memory>
 #include <vector>
 
-#ifdef DYNARMIC_LLVM_AOT_PILOT_TEST
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
 #include <array>
 #include <filesystem>
 #endif
@@ -35,11 +35,15 @@ PreparedBatch Prepare(const std::vector<HotBlockCandidate>& candidates, std::uin
 PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& candidates, std::uint64_t load_base,
                                         const UserConfig& config, const std::filesystem::path& dll_path,
                                         const std::array<std::uint8_t, 32>& expected_sha256);
-// Exact original guest PC/base and words only; still a trusted local test fixture.
+std::uint64_t RuntimeOrcModuleCount();
+#endif
+
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
+// Exact original guest PC/base and words only; requires a trusted local artifact.
+// No translation or ORC compilation occurs in this loader.
 PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                          const UserConfig& config, const std::filesystem::path& dll_path,
                                          const std::array<std::uint8_t, 32>& expected_sha256);
-std::uint64_t RuntimeOrcModuleCount();
 #endif
 
 } // namespace Dynarmic::A64::HotTier
