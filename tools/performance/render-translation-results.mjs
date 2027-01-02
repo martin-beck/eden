@@ -108,9 +108,9 @@ if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
 if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_blocks !== 3 ||
     aot.rebased_amberlith_blocks !== 1 ||
     aot.runtime_orc_for_pilot !== false || aot.eden_nro_integration !== false ||
-    aot.focused_test_cases !== 51 || aot.focused_assertions !== 8844 ||
+    aot.focused_test_cases !== 52 || aot.focused_assertions !== 9975 ||
     aot.evidence !== '../src/dynarmic/tests/A64/aot_pilot.cpp' ||
-    aot.test_transcript !== '../../benchmarks/aot-batch-integrated-focused-20270102.txt' ||
+    aot.test_transcript !== '../../benchmarks/aot-pinned-manifest-integrated-focused-20270102.txt' ||
     !/^[0-9a-f]{64}$/.test(aot.test_transcript_sha256) ||
     !/^[0-9a-f]{64}$/.test(aot.test_binary_sha256) ||
     !/^[0-9a-f]{64}$/.test(aot.test_fixture_sha256) ||
@@ -118,10 +118,21 @@ if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_b
     !/^[0-9a-f]{40}$/.test(aot.test_commit) || !aot.limitation) {
     throw new Error('Invalid offline artifact pilot status');
 }
+const pinnedAot = aot.pinned_original_address;
+if (!pinnedAot || pinnedAot.amberlith_rank !== 124 || pinnedAot.load_base !== '0x80171000' ||
+    pinnedAot.guest_pc !== '0x801f93c0' ||
+    JSON.stringify(pinnedAot.guest_words) !== JSON.stringify(['0x7100103f', '0x54000508']) ||
+    !/^[0-9a-f]{64}$/.test(pinnedAot.dll_sha256) ||
+    pinnedAot.source !== '../src/dynarmic/tests/A64/aot_pilot_pinned.cpp' ||
+    !/^[0-9a-f]{64}$/.test(pinnedAot.source_sha256)) {
+    throw new Error('Invalid pinned original-address AOT status');
+}
 const aotTranscript = await readFile(path.resolve(root, 'docs', aot.test_transcript));
 const aotSource = await readFile(path.resolve(root, 'docs', aot.evidence));
+const pinnedAotSource = await readFile(path.resolve(root, 'docs', pinnedAot.source));
 if (createHash('sha256').update(aotTranscript).digest('hex') !== aot.test_transcript_sha256 ||
     createHash('sha256').update(aotSource).digest('hex') !== aot.test_source_sha256 ||
+    createHash('sha256').update(pinnedAotSource).digest('hex') !== pinnedAot.source_sha256 ||
     !aotTranscript.toString('utf8').includes(`All tests passed (${aot.focused_assertions} assertions in ${aot.focused_test_cases} test cases)`)) {
     throw new Error('Offline artifact pilot evidence differs');
 }
@@ -294,7 +305,7 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>
 <section><h2>Runtime boundary</h2><p class="notice">For the original top-1,000 selection, the profile has ${integer(difference(data.profiled_entries, data.selected_entries))} entries outside selected blocks (${pct(difference(data.profiled_entries, data.selected_entries), data.profiled_entries)}). A separate Amberlith Dynarmic-only run measured ${integer(boundary.selected_to_other)} selected-to-other and ${integer(boundary.other_to_selected)} other-to-selected descriptor boundaries; these are <strong>not</strong> LLVM-to-JIT edges. The later filtered schema-${integer(edges.liveness_schema)} ROM trace measured ${integer(edges.precompiled_to_jit)} actual precompiled-to-JIT entries in one completed instrumented session. Neither diagnostic is a speed comparison or a full-corpus ROM validation.</p>
 <p>Isolated optimized-IR tests compare complete guest state, memory and callback effects against Dynarmic for the pinned ${integer(validation.tested_blocks)} blocks. ${validation.forced_exit_blocks_sampled} forced-exit blocks were separately sampled. The opt-in production bridge prepares callback-backed memory blocks and returns after each native block to observe halt requests. Memory callbacks and FP software paths remain in some lowerings; execution of every exit and full-game correctness is not established.</p>
-<p><strong>Offline artifact pilot:</strong> ${escape(aot.limitation)} The opt-in focused suite passed ${integer(aot.focused_assertions)} assertions in ${integer(aot.focused_test_cases)} cases. <a href="${escape(aot.evidence)}">Pilot differential test</a>; <a href="${escape(aot.test_transcript)}">archived integrated test output</a> SHA-256 <code>${escape(aot.test_transcript_sha256)}</code>, test binary <code>${escape(aot.test_binary_sha256)}</code>, fixture DLL <code>${escape(aot.test_fixture_sha256)}</code>. Eden's current ROM path still compiles LLVM with ORC during NRO loading on the execution host, so the requested all-compilation-local workflow is not yet met.</p></section>
+<p><strong>Offline artifact pilot:</strong> ${escape(aot.limitation)} A separate trusted fixture compiles Amberlith rank ${integer(pinnedAot.amberlith_rank)} at its original guest PC ${escape(pinnedAot.guest_pc)} and load base ${escape(pinnedAot.load_base)}; its DLL SHA-256 is <code>${escape(pinnedAot.dll_sha256)}</code>. <a href="${escape(pinnedAot.source)}">Original-address differential test</a> uses a synthetic code environment, not a loaded ROM. The combined opt-in focused suite passed ${integer(aot.focused_assertions)} assertions in ${integer(aot.focused_test_cases)} cases. <a href="${escape(aot.evidence)}">Batch pilot test</a>; <a href="${escape(aot.test_transcript)}">archived integrated test output</a> SHA-256 <code>${escape(aot.test_transcript_sha256)}</code>, test binary <code>${escape(aot.test_binary_sha256)}</code>, batch fixture DLL <code>${escape(aot.test_fixture_sha256)}</code>. Eden's current ROM path still compiles LLVM with ORC during NRO loading on the execution host, so the requested all-compilation-local workflow is not yet met.</p></section>
 <section class="meta"><h2>Evidence and update</h2><p>NRO SHA-256: <code>${escape(data.nro_sha256)}</code><br>Profile SHA-256: <code>${escape(data.profile_sha256)}</code><br>Manifest FNV-1a: <code>${escape(data.candidate_manifest_fnv1a64)}</code>; load base <code>${escape(data.load_base)}</code>.</p>
 <p>Reviewed boundary diagnostic: <a href="${escape(boundary.source)}">local profile JSON</a>, SHA-256 <code>${escape(boundary.profile_sha256)}</code>, runtime load base <code>${escape(boundary.runtime_load_base)}</code>. ${integer(boundary.observed_selected_descriptors)} / ${integer(boundary.selected_descriptors)} selected descriptors observed; Amberlith ${boundary.amberlith_passed} passed, ${boundary.amberlith_failed} failed, ${boundary.amberlith_skipped} skipped.</p>
 <p>Guarded preparation: ${escape(runtime.status)}. ${escape(runtime.configuration)}. Counts came from the pinned test's <code>EDEN_AMBERLITH_RUNTIME_ACCEPTANCE=1</code> option, not from a game run.</p>
