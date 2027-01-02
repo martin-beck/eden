@@ -2271,7 +2271,8 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
             .pNext = nullptr,
             .location = index,
             .binding = binding,
-            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size),
+            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size,
+                                                attribute.bgra != 0),
             .offset = attribute.offset,
         });
     }
