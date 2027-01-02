@@ -290,6 +290,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-fast-cpu-off1-20270102",
+      "domain": "CPU",
+      "kind": "Workstation failed diagnostic",
+      "experiment": "Amberlith filtered hybrid CPU-unban fast-off and linked-dispatch-off attempt",
+      "workload": "quick cpu unban machine=eden; one unprofiled, unlivened run; 176 of 10,000 candidates prepared; fast dispatch, linking and RSB opt-ins disabled",
+      "candidate": "No valid CPU execution time; 1,200 s harness timeout before completion",
+      "baseline": "No completed matched off/on arm; on job not launched",
+      "assessment": "Excluded from compatibility-pass and throughput comparisons. The runner timed out with exit -1 after 725 passing case records; the log ends mid-line after the level-2 reference section began. There is no summary, AMBERLITH DONE or valid CPU timer. The pinned binary, DLL, NRO, candidate manifest, runner, mode, settings and isolated storage remained unchanged. This hybrid off configuration disables linking and fast dispatch for JIT routing too; neither a hard deadlock, eventual completion nor an LLVM-block regression is established.",
+      "review": "Reviewed independently; valid failed diagnostic, excluded from performance comparison",
+      "source_sha256": "579117c6d3df06b228871876816df01465b836b6bb693e9e43ca8030ce368a63",
+      "source": {
+        "path": "../../benchmarks/hot-tier-fast-cpu-off1-20270102/manifest.json",
+        "label": "hot-tier-fast-cpu-off1-20270102/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
