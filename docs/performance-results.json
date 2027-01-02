@@ -258,6 +258,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-fast-off1-20270102",
+      "domain": "CPU",
+      "kind": "Workstation failed diagnostic",
+      "experiment": "Amberlith filtered LLVM/Dynarmic hybrid with precompiled fast-dispatch opt-in disabled, off1",
+      "workload": "quick game level=3 frames=120 skip=game; unprofiled, no liveness; 176 of 10,000 candidates prepared; block linking and RSB disabled",
+      "candidate": "No valid CPU execution time; 900 s harness timeout before level-3 completion",
+      "baseline": "No completed matched fast-dispatch-on arm; remaining cohort jobs not launched",
+      "assessment": "Excluded from performance comparisons. The runner timed out with exit code -1, no valid CPU timer, frame verdict or final summary. The archived log has 715 partial passing case messages but no AMBERLITH DONE record. Binary, DLL, NRO, candidate manifest, runner, mode and isolated profile settings pins remained unchanged. This was a hybrid run with the precompiled fast-dispatch experiment off, not a pure Dynarmic baseline. No speed or fast-dispatch effect can be inferred; host-load attribution is unavailable.",
+      "review": "Reviewed independently; valid failed diagnostic, excluded from performance comparison",
+      "source_sha256": "38b8e80054d5851e63fd7e472cbd57a6d3dea2ce77a6df682c364fcb385d505b",
+      "source": {
+        "path": "../../benchmarks/hot-tier-fast-off1-20270102/manifest.json",
+        "label": "hot-tier-fast-off1-20270102/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
