@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-sparse-c1-20270102",
+      "domain": "CPU",
+      "kind": "Reviewed workstation compatibility candidate",
+      "experiment": "Amberlith rank-124 AOT sparse-transfer C1 candidate",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile and seed 369; linked/default-fast-dispatch AOT opt-in, sparse transfer requested",
+      "candidate": "Guest-session timer 514.9641504 s; 969 passed, 0 failed, 20 skipped, 0 crashed; 120 frames and five judged passes",
+      "baseline": "B1 generic control 535.3013855 s, but the B-C-C-B bracket is incomplete; no paired comparison admitted",
+      "assessment": "Exit 0 without timeout; the ordered 989-case signature matches B1. Executable, DLL, NRO, runner, mode, seed and graphics settings match B1's pins; profile hashes and storage paths differ as expected for isolation. Sparse env 1 was requested, but one AOT installation marker does not prove a native entry or the sparse bridge route. The manifest retains performance_admitted=false; the unbracketed timer difference is not a speedup claim. Archived owner metadata does not independently prove continuous lock occupancy.",
+      "review": "Reviewed independently; compatible candidate, no paired performance claim",
+      "source_sha256": "dafbad78f53c3da75827152cc0e1793c4b27d2550fc6569223a62f9753a2bc36",
+      "source": {"path": "../../benchmarks/aot-r124-sparse-c1-20270102/manifest.json", "label": "aot-r124-sparse-c1-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-sparse-b1-20270102",
       "domain": "CPU",
       "kind": "Reviewed workstation compatibility control",
