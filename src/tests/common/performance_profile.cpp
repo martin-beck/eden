@@ -76,6 +76,8 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::DmaEngineMultiMethod, std::chrono::nanoseconds{1506});
     profile::Record(profile::Metric::MaxwellProcessMacro, std::chrono::nanoseconds{1507});
     profile::Record(profile::Metric::MaxwellMacroExecute, std::chrono::nanoseconds{1508});
+    profile::Record(profile::Metric::MacroDrawArraysIndirect, std::chrono::nanoseconds{1600});
+    profile::Record(profile::Metric::MacroDynamicCached, std::chrono::nanoseconds{1700});
     profile::Record(profile::Metric::MaxwellDrawDeferred, std::chrono::nanoseconds{1509});
     profile::Record(profile::Metric::MaxwellProcessMethodCall, std::chrono::nanoseconds{1510});
     profile::Record(profile::Metric::MaxwellCBMultiData, std::chrono::nanoseconds{1511});
@@ -159,6 +161,8 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"dma_engine_multi_method\":{\"count\":1,\"total_ns\":1506,\"max_ns\":1506}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_process_macro\":{\"count\":1,\"total_ns\":1507,\"max_ns\":1507}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_macro_execute\":{\"count\":1,\"total_ns\":1508,\"max_ns\":1508}") != std::string::npos);
+    REQUIRE(report.find("\"macro_draw_arrays_indirect\":{\"count\":1,\"total_ns\":1600,\"max_ns\":1600}") != std::string::npos);
+    REQUIRE(report.find("\"macro_dynamic_cached\":{\"count\":1,\"total_ns\":1700,\"max_ns\":1700}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_draw_deferred\":{\"count\":1,\"total_ns\":1509,\"max_ns\":1509}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_process_method_call\":{\"count\":1,\"total_ns\":1510,\"max_ns\":1510}") != std::string::npos);
     REQUIRE(report.find("\"maxwell_cb_multi_data\":{\"count\":1,\"total_ns\":1511,\"max_ns\":1511}") != std::string::npos);
