@@ -588,6 +588,7 @@ bool SupportedOperationWithFeatures(const IR::Inst& inst, Backend::X64::HostFeat
     case IR::Opcode::VectorPairedMinU8:
     case IR::Opcode::VectorPairedAdd8:
     case IR::Opcode::VectorPairedAddLower8:
+    case IR::Opcode::VectorPairedAdd64:
     case IR::Opcode::VectorBroadcast8:
     case IR::Opcode::VectorBroadcast16:
     case IR::Opcode::VectorBroadcast32:
@@ -1451,6 +1452,18 @@ public:
                         i128, "paired_add_vector");
                     value = lower ? LLVMBuildZExt(builder, LLVMBuildTrunc(builder, sum, i64, "lower_sums"),
                         i128, "zero_upper_sums") : sum;
+                    break;
+                }
+                case IR::Opcode::VectorPairedAdd64: {
+                    auto* lanes = LLVMVectorType(i64, 2);
+                    auto* lhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(0), i128), lanes, "paired_long_lhs");
+                    auto* rhs = LLVMBuildBitCast(builder, resolve(inst.GetArg(1), i128), lanes, "paired_long_rhs");
+                    LLVMValueRef first_indices[] = {LLVMConstInt(i32, 0, 0), LLVMConstInt(i32, 2, 0)};
+                    LLVMValueRef second_indices[] = {LLVMConstInt(i32, 1, 0), LLVMConstInt(i32, 3, 0)};
+                    auto* first = LLVMBuildShuffleVector(builder, lhs, rhs, LLVMConstVector(first_indices, 2), "paired_long_first");
+                    auto* second = LLVMBuildShuffleVector(builder, lhs, rhs, LLVMConstVector(second_indices, 2), "paired_long_second");
+                    value = LLVMBuildBitCast(builder, LLVMBuildAdd(builder, first, second, "paired_long_sums"),
+                        i128, "paired_long_vector");
                     break;
                 }
                 case IR::Opcode::VectorPopulationCount: {

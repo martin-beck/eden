@@ -6979,6 +6979,95 @@ TEST_CASE("A64: LLVM residual lane arithmetic differential", "[a64][llvm-probe]"
     }
 }
 
+TEST_CASE("A64: LLVM 64-bit vector paired add differential", "[a64][llvm-probe]") {
+    struct Registers { std::uint32_t rd, rn, rm; };
+    constexpr std::array aliases{
+        Registers{0, 1, 2}, Registers{1, 1, 2}, Registers{2, 1, 2},
+        Registers{1, 1, 1}, Registers{31, 31, 30}, Registers{31, 31, 31},
+    };
+    constexpr std::array boundaries{
+        std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{2},
+        std::uint64_t{0x7fffffffffffffffULL}, std::uint64_t{0x8000000000000000ULL},
+        std::uint64_t{0xfffffffffffffffeULL}, std::numeric_limits<std::uint64_t>::max(),
+    };
+    std::mt19937_64 random{0xa64add2d};
+    for (const auto alias : aliases) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        const auto instruction = 0x4ee0bc00 | alias.rm << 16 | alias.rn << 5 | alias.rd; // addp vd.2d, vn.2d, vm.2d
+        auto block = MakeLoop(env, config, {instruction, 0x14000001}); // b +4
+        INFO("rd=" << alias.rd << " rn=" << alias.rn << " rm=" << alias.rm);
+        REQUIRE(block.CycleCount() == 2);
+        REQUIRE(SupportedOperations(block));
+        REQUIRE(SupportedTerminal(block));
+        REQUIRE(std::any_of(block.instructions.begin(), block.instructions.end(), [](const auto& inst) {
+            return inst.GetOpcode() == IR::Opcode::VectorPairedAdd64;
+        }));
+        LLVMIntegerLoop probe{block};
+        A64::Jit baseline{config};
+        for (std::size_t trial = 0; trial < boundaries.size() * boundaries.size() * 2 + 128; ++trial) {
+            ProbeState state{};
+            for (auto& reg : state.reg) reg = random();
+            for (auto& vec : state.vector) for (auto& lane : vec) lane = random();
+            if (trial < boundaries.size() * boundaries.size() * 2) {
+                state.vector[alias.rn] = {boundaries[trial % boundaries.size()],
+                                          boundaries[(trial / boundaries.size()) % boundaries.size()]};
+                state.vector[alias.rm] = {boundaries[(trial + 3) % boundaries.size()],
+                                          boundaries[(trial / 3 + 5) % boundaries.size()]};
+            }
+            state.ticks = block.CycleCount();
+            state.nzcv = random() & 0xf0000000;
+            state.sp = random();
+            state.fpcr = random() & 0x07c00000;
+            state.fpsr = random() & 0x0800009f;
+            const auto initial = state;
+            const std::array expected{
+                initial.vector[alias.rn][0] + initial.vector[alias.rn][1],
+                initial.vector[alias.rm][0] + initial.vector[alias.rm][1],
+            };
+            probe.Run(&state);
+            for (std::size_t reg = 0; reg < initial.reg.size(); ++reg) baseline.SetRegister(reg, initial.reg[reg]);
+            for (std::size_t vec = 0; vec < initial.vector.size(); ++vec) baseline.SetVector(vec, initial.vector[vec]);
+            baseline.SetSP(initial.sp);
+            baseline.SetPC(0);
+            baseline.SetPstate(static_cast<std::uint32_t>(initial.nzcv));
+            baseline.SetFpcr(static_cast<std::uint32_t>(initial.fpcr));
+            baseline.SetFpsr(static_cast<std::uint32_t>(initial.fpsr));
+            env.ticks_left = initial.ticks;
+            baseline.Run();
+            INFO("trial=" << trial);
+            REQUIRE(state.vector[alias.rd] == expected);
+            for (std::size_t reg = 0; reg < state.reg.size(); ++reg) {
+                INFO("register=" << reg);
+                REQUIRE(state.reg[reg] == baseline.GetRegister(reg));
+            }
+            for (std::size_t vec = 0; vec < state.vector.size(); ++vec) {
+                INFO("vector=" << vec);
+                REQUIRE(state.vector[vec] == baseline.GetVector(vec));
+            }
+            REQUIRE(state.sp == baseline.GetSP());
+            REQUIRE(state.nzcv == baseline.GetPstate());
+            REQUIRE(state.fpcr == baseline.GetFpcr());
+            REQUIRE(state.fpsr == baseline.GetFpsr());
+            REQUIRE(state.pc == baseline.GetPC());
+            REQUIRE(state.ticks == env.ticks_left);
+        }
+    }
+
+    A64TestEnv env;
+    A64::UserConfig config{};
+    auto other_width = MakeLoop(env, config, {0x4ea0bc00, 0x14000001}); // addp v0.4s, v0.4s, v0.4s
+    REQUIRE(std::any_of(other_width.instructions.begin(), other_width.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorPairedAdd32;
+    }));
+    REQUIRE_FALSE(SupportedOperations(other_width));
+    auto reserved = MakeLoop(env, config, {0x0ee0bc00, 0x14000001}); // reserved addp v0.1d form
+    REQUIRE(std::none_of(reserved.instructions.begin(), reserved.instructions.end(), [](const auto& inst) {
+        return inst.GetOpcode() == IR::Opcode::VectorPairedAdd64;
+    }));
+    REQUIRE_FALSE((SupportedOperations(reserved) && SupportedTerminal(reserved)));
+}
+
 TEST_CASE("A64: LLVM paired unsigned lanes and byte equality differential", "[a64][llvm-probe]") {
     A64TestEnv env;
     A64::UserConfig config{};
