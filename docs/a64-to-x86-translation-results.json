@@ -127,7 +127,7 @@
     "fixture_source": "src/dynarmic/src/dynarmic/backend/x64/aot_batch_fixture.h",
     "test_source": "src/dynarmic/tests/A64/aot_batch.cpp",
     "opt_in": "EDEN_A64_AOT_BATCH7=1",
-    "loader_phase2": "The default-off route is committed in main Eden at the integration commit; it gates the pinned NRO image, layout, exact opt-in and DLL path. This report fork predates that loader change. No live NRO seven-block installation, executed entry or call-site count has been validated.",
+    "loader_phase3": "The default-off route is committed in main Eden at the integration commit; it gates the pinned NRO image, layout, exact opt-in and DLL path. No live NRO seven-block installation, executed entry or call-site count has been validated.",
     "local_test_scope": "Seven original-address integer/control-flow exports and prepared-stub routes were checked against Dynarmic JIT, including changed-code fallback and cache invalidation; the focused local batch tag passed four test cases. The fixture route did not increment runtime ORC module count.",
     "rom_call_sites_measured": false,
     "rom_native_entries_measured": false,
