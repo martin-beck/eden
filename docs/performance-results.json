@@ -2,6 +2,19 @@
   "version": 1,
   "experiments": [
     {
+      "id": "cpu-aot-r124-nro-a2-timeout-20270102",
+      "domain": "CPU",
+      "kind": "Excluded workstation compatibility diagnostic",
+      "experiment": "Amberlith pinned rank-124 AOT NRO installation attempt (a2)",
+      "workload": "quick game level=3 frames=120 skip=game; isolated Vulkan profile with pinned load base; 20-minute limit",
+      "candidate": "AOT installation logged; no completed guest CPU timer or frame verdict",
+      "baseline": "No valid matched AOT-to-JIT comparison",
+      "assessment": "Excluded from compatibility and performance comparisons. Pinned AOT installation was logged, but the run timed out at 1,200 seconds after 715 complete case records, all passing. No DONE, summary, final frame verdict or valid CPU timing. Installation alone does not prove execution through AOT. A stall or severe slowdown is suspected, not diagnosed; raw evidence retained.",
+      "review": "Reviewed independently; timed-out diagnostic and excluded",
+      "source_sha256": "4b9d13df77bcdcd79768697aebe5ba94e6d45b960751b5db012b203b62e76900",
+      "source": {"path": "../../benchmarks/aot-r124-nro-a2-20270102/manifest.json", "label": "aot-r124-nro-a2-20270102/manifest.json (local)"}
+    },
+    {
       "id": "cpu-aot-r124-nro-a1-rejected-20270102",
       "domain": "CPU",
       "kind": "Excluded workstation compatibility diagnostic",
