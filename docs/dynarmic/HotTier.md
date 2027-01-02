@@ -610,6 +610,25 @@ The combined offline census prepares 9,982 / 10,000 blocks, covering
 Eighteen candidates remain unprepared; the installed-ROM and performance
 measurements below still use earlier binaries and filters.
 
+Zero-scale, toward-zero FP32-to-unsigned-word conversion admits two more pinned
+blocks. The precompiled LLVM entry calls a native software-FP helper for exact
+saturation and FPSR behavior; it is not an inline x86 conversion speed claim.
+The focused test covers GPR and scalar-SIMD destinations, aliases, NaNs,
+infinities, signed boundaries, subnormals, sticky flags, FPCR modes, host MXCSR
+restoration and full state against Dynarmic (190,859 assertions; transcript
+`../../../benchmarks/hot-tier-fp32-u32-trunc-20270102.txt`, SHA-256
+`eccb89088a4ef633ccfb55e3184fe64ad5ac0d502142f76d2452bc88d98c7d7c`).
+It compensates for the current x64 JIT's FZ/subnormal IDC behavior to preserve
+the comparison baseline; scaled forms and rounding modes other than
+toward-zero and the previously admitted toward-minus-infinity remain rejected.
+The combined offline census prepares 9,984 / 10,000 blocks, covering
+56,878,924,334 historical entries, 418,215,196,649 nominal guest-work units,
+73,367 static instruction instances and 34,951 distinct encodings. All passed
+12 randomized production-bridge states (12,354,097 assertions; transcript
+`../../../benchmarks/hot-tier-census-9984-20270102.txt`, SHA-256
+`345857217cbb8283a7fcbb773f21cf0d43e4cf789a77363ccecfd48678638308`).
+Sixteen candidates remain unprepared; no new game-run result uses this binary.
+
 Six of the remaining first-rejected blocks use 32-bit exclusive reads/writes,
 representing 398,882 nominal guest-work units in the pinned profile. They
 are listed in `../../../benchmarks/p2/top10000-rejection-report.txt` (SHA-256
