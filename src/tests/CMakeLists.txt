@@ -35,6 +35,7 @@ add_executable(tests
     shader_recompiler/maxwell_barrier.cpp
     shader_recompiler/maxwell_integer_multiply.cpp
     video_core/draw_manager.cpp
+    video_core/vulkan_vertex_format.cpp
 )
 
 create_target_directory_groups(tests)

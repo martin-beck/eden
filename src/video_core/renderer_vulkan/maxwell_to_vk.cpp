@@ -380,8 +380,24 @@ VkPrimitiveTopology PrimitiveTopology([[maybe_unused]] const Device& device,
     return {};
 }
 
+VkFormat BgraVertexFormat(Maxwell::VertexAttribute::Type type,
+                          Maxwell::VertexAttribute::Size size, bool bgra) {
+    if (bgra && type == Maxwell::VertexAttribute::Type::UNorm &&
+        size == Maxwell::VertexAttribute::Size::Size_R8_G8_B8_A8) {
+        return VK_FORMAT_B8G8R8A8_UNORM;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
 VkFormat VertexFormat(const Device& device, Maxwell::VertexAttribute::Type type,
-                      Maxwell::VertexAttribute::Size size) {
+                      Maxwell::VertexAttribute::Size size, bool bgra) {
+    const VkFormat bgra_format{BgraVertexFormat(type, size, bgra)};
+    if (bgra_format != VK_FORMAT_UNDEFINED &&
+        device.IsFormatSupported(bgra_format, VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT,
+                                 FormatType::Buffer)) {
+        return bgra_format;
+    }
+    // Keep the existing format on devices without BGRA vertex-buffer support.
     if (device.MustEmulateScaledFormats()) {
         if (type == Maxwell::VertexAttribute::Type::SScaled) {
             type = Maxwell::VertexAttribute::Type::SInt;
