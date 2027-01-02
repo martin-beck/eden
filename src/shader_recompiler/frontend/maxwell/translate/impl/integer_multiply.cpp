@@ -53,6 +53,34 @@ void IMUL(TranslatorVisitor& v, u64 insn, const IR::U32& b) {
     v.X(imul.dest_reg, imul.high ? MultiplyHigh(v, a, b, imul.is_a_signed, imul.is_b_signed)
                                 : v.ir.IMul(a, b));
 }
+
+void IMAD(TranslatorVisitor& v, u64 insn, const IR::U32& b, const IR::U32& c) {
+    union {
+        u64 raw;
+        BitField<0, 8, IR::Reg> dest_reg;
+        BitField<8, 8, IR::Reg> src_reg;
+        BitField<47, 1, u64> cc;
+        BitField<49, 1, u64> x;
+        BitField<50, 1, u64> saturate;
+        BitField<51, 2, u64> negate_mode;
+        BitField<54, 1, u64> high;
+    } const imad{insn};
+
+    if (imad.cc || imad.x || imad.saturate || imad.high || imad.negate_mode == 3) {
+        throw NotImplementedException("IMAD modifiers CC={} X={} SAT={} HI={} mode={}", imad.cc,
+                                      imad.x, imad.saturate, imad.high, imad.negate_mode);
+    }
+    auto& ir = v.ir;
+    IR::U32 product{ir.IMul(v.X(imad.src_reg), b)};
+    if (imad.negate_mode == 2) {
+        product = ir.ISub(ir.Imm32(0), product);
+    }
+    IR::U32 addend{c};
+    if (imad.negate_mode == 1) {
+        addend = ir.ISub(ir.Imm32(0), c);
+    }
+    v.X(imad.dest_reg, ir.IAdd(product, addend));
+}
 } // Anonymous namespace
 
 void TranslatorVisitor::IMUL_reg(u64 insn) {
@@ -90,6 +118,48 @@ void TranslatorVisitor::IMUL32I(u64 insn) {
     }
 
     X(imul.dest_reg, MultiplyHigh(*this, a, b, imul.is_a_signed, imul.is_b_signed));
+}
+
+void TranslatorVisitor::IMAD_reg(u64 insn) {
+    IMAD(*this, insn, GetReg20(insn), GetReg39(insn));
+}
+
+void TranslatorVisitor::IMAD_rc(u64 insn) {
+    IMAD(*this, insn, GetReg39(insn), GetCbuf(insn));
+}
+
+void TranslatorVisitor::IMAD_cr(u64 insn) {
+    IMAD(*this, insn, GetCbuf(insn), GetReg39(insn));
+}
+
+void TranslatorVisitor::IMAD_imm(u64 insn) {
+    IMAD(*this, insn, GetImm20(insn), GetReg39(insn));
+}
+
+void TranslatorVisitor::IMAD32I(u64 insn) {
+    union {
+        u64 raw;
+        BitField<0, 8, IR::Reg> dest_reg;
+        BitField<8, 8, IR::Reg> src_reg;
+        BitField<52, 1, u64> cc;
+        BitField<53, 1, u64> high;
+        BitField<55, 2, u64> negate_mode;
+    } const imad{insn};
+
+    if (imad.cc || imad.high || imad.negate_mode == 3) {
+        throw NotImplementedException("IMAD32I modifiers CC={} HI={} mode={}", imad.cc,
+                                      imad.high, imad.negate_mode);
+    }
+    const IR::U32 addend{X(imad.dest_reg)};
+    IR::U32 product{ir.IMul(X(imad.src_reg), GetImm32(insn))};
+    if (imad.negate_mode == 2) {
+        product = ir.ISub(ir.Imm32(0), product);
+    }
+    IR::U32 adjusted_addend{addend};
+    if (imad.negate_mode == 1) {
+        adjusted_addend = ir.ISub(ir.Imm32(0), addend);
+    }
+    X(imad.dest_reg, ir.IAdd(product, adjusted_addend));
 }
 
 } // namespace Shader::Maxwell

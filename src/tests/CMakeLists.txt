@@ -32,6 +32,7 @@ add_executable(tests
     video_core/sw_blitter.cpp
     input_common/calibration_configuration_job.cpp
     shader_recompiler/maxwell_control_flow.cpp
+    shader_recompiler/maxwell_barrier.cpp
     shader_recompiler/maxwell_integer_multiply.cpp
     video_core/draw_manager.cpp
 )
