@@ -15,6 +15,7 @@
 #include <format>
 
 #include "common/logging.h"
+#include "common/performance_profile.h"
 #include <ranges>
 #include "common/scope_exit.h"
 #include "video_core/capture.h"
@@ -258,6 +259,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     gpu.RendererFrameEndNotify();
     rasterizer.TickFrame();
+    Common::PerformanceProfile::RecordVulkanCompositeSnapshot();
 }
 
 void RendererVulkan::Report() const {

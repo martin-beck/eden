@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -15,8 +16,10 @@
 
 TEST_CASE("Performance profile records block activity and writes JSON", "[common]") {
     namespace profile = Common::PerformanceProfile;
-    const auto path = std::filesystem::temp_directory_path() /
-        ("eden-profile-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    const char* const kept_report = std::getenv("EDEN_PROFILE_TEST_KEEP_REPORT");
+    const auto path = kept_report && *kept_report ? std::filesystem::path{kept_report}
+        : std::filesystem::temp_directory_path() /
+            ("eden-profile-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
     const auto candidates = path.string() + ".candidates";
     const auto write_candidates = [&](const std::string& line, const std::string& base = "0x1000") {
         std::ofstream manifest{candidates};
@@ -81,6 +84,12 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     profile::Record(profile::Metric::SyncpointHostIncrementLatency, std::chrono::nanoseconds{1225});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{1325});
     profile::Record(profile::Metric::NvEventSignalLatency, std::chrono::nanoseconds{250});
+    profile::RecordVulkanCompositeSnapshot();
+    profile::Record(profile::Metric::GpuThreadSubmit, std::chrono::nanoseconds{75});
+    profile::RecordVulkanCompositeSnapshot();
+    for (std::size_t i = 0; i < 4095; ++i) {
+        profile::RecordVulkanCompositeSnapshot();
+    }
     const auto first_composite = profile::NewCompositeIndex();
     const auto canceled_composite = profile::NewCompositeIndex();
     const auto second_composite = profile::NewCompositeIndex();
@@ -135,7 +144,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"opengl_swap_buffers\":{\"count\":1,\"total_ns\":625,\"max_ns\":625}") != std::string::npos);
     REQUIRE(report.find("\"opengl_buffer_finish\":{\"count\":1,\"total_ns\":725,\"max_ns\":725}") != std::string::npos);
     REQUIRE(report.find("\"opengl_texture_finish\":{\"count\":1,\"total_ns\":825,\"max_ns\":825}") != std::string::npos);
-    REQUIRE(report.find("\"gpu_thread_submit\":{\"count\":1,\"total_ns\":925,\"max_ns\":925}") != std::string::npos);
+    REQUIRE(report.find("\"gpu_thread_submit\":{\"count\":2,\"total_ns\":1000,\"max_ns\":925}") != std::string::npos);
     REQUIRE(report.find("\"gpu_thread_tick\":{\"count\":1,\"total_ns\":1025,\"max_ns\":1025}") != std::string::npos);
     REQUIRE(report.find("\"dma_step\":{\"count\":1,\"total_ns\":1100,\"max_ns\":1100}") != std::string::npos);
     REQUIRE(report.find("\"dma_process_commands\":{\"count\":1,\"total_ns\":1200,\"max_ns\":1200}") != std::string::npos);
@@ -167,6 +176,10 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(first_position != std::string::npos);
     REQUIRE(second_position != std::string::npos);
     REQUIRE(first_position < second_position);
+    REQUIRE(report.find("\"vulkan_composite_snapshots\":{\"time_unit\":\"host_wall_ns\",\"semantics\":\"cumulative_host_scopes_at_composite_return\",\"dropped\":1,\"samples\":[{\"index\":2,") != std::string::npos);
+    REQUIRE(report.find("\"gpu_thread_submit\":1000") != std::string::npos);
+    REQUIRE(report.find("\"index\":1,\"elapsed_ns\":") == std::string::npos);
+    REQUIRE(report.find("\"index\":4097,\"elapsed_ns\":") != std::string::npos);
     REQUIRE(report.find("\"request_index\":" + std::to_string(second_composite + 4095)) == std::string::npos);
     REQUIRE(report.find("\"shader_translate\":{\"count\":0,\"total_ns\":0,\"max_ns\":0}") != std::string::npos);
     REQUIRE(report.find("\"location_descriptor\":\"0x1234\",\"guest_pc\":\"0x1234\",\"executions\":3,\"compilations\":2,\"compile_ns\":125,\"guest_cycles\":7,\"ir_ops\":9,\"host_bytes\":84") != std::string::npos);
@@ -178,7 +191,7 @@ TEST_CASE("Performance profile records block activity and writes JSON", "[common
     REQUIRE(report.find("\"selected_descriptors\":1,\"observed_selected_descriptors\":0,\"selected_entries\":0,\"other_entries\":0") != std::string::npos);
 #endif
     input.close();
-    std::filesystem::remove(path);
+    if (!kept_report || !*kept_report) std::filesystem::remove(path);
     std::filesystem::remove(candidates);
 }
 
