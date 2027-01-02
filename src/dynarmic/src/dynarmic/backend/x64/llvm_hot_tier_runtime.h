@@ -41,9 +41,11 @@ std::uint64_t RuntimeOrcModuleCount();
 #if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
 // Exact original guest PC/base and words only; requires a trusted local artifact.
 // No translation or ORC compilation occurs in this loader.
+enum class Rank124Transfer { Generic, Sparse };
 PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                          const UserConfig& config, const std::filesystem::path& dll_path,
-                                         const std::array<std::uint8_t, 32>& expected_sha256);
+                                         const std::array<std::uint8_t, 32>& expected_sha256,
+                                         Rank124Transfer transfer = Rank124Transfer::Generic);
 #endif
 
 } // namespace Dynarmic::A64::HotTier

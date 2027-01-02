@@ -28,6 +28,14 @@
 namespace Dynarmic::A64::HotTier {
 namespace {
 
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
+static_assert(offsetof(ProbeState, reg) + sizeof(std::uint64_t) == 0x8);
+static_assert(offsetof(ProbeState, pc) == 0xf8);
+static_assert(offsetof(ProbeState, ticks) == 0x100);
+static_assert(offsetof(ProbeState, nzcv) == 0x108);
+static_assert(offsetof(ProbeState, consumed_cycles) == 0x358);
+#endif
+
 bool HasGuestMemoryWrite(const IR::Block& block) {
     return std::any_of(block.instructions.begin(), block.instructions.end(), [](const IR::Inst& inst) {
         switch (inst.GetOpcode()) {
@@ -63,6 +71,7 @@ struct Bridge {
     LLVMIntegerLoop::Entry aot_entry{};
     std::uint64_t aot_cycles{};
     std::shared_ptr<void> module_owner{};
+    bool sparse_rank124{};
 #endif
 };
 
@@ -154,6 +163,21 @@ void Execute(Jit& jit, std::int64_t& remaining, void* context) noexcept {
         ~Exit() { if (liveness) liveness->BridgeExit(slot); }
     } exit{liveness, active_slot};
     try {
+#if defined(DYNARMIC_LLVM_AOT_PILOT_TEST) || defined(DYNARMIC_LLVM_AOT_NRO_EXPERIMENT)
+        if (bridge.sparse_rank124) {
+            // Only this digest-pinned export's observed ProbeState accesses are admitted.
+            ProbeState state{};
+            state.reg[1] = static_cast<std::uint32_t>(jit.GetRegister(1));
+            state.ticks = bridge.enable_cycle_counting
+                              ? (remaining > 0 ? std::min(static_cast<std::uint64_t>(remaining), bridge.aot_cycles) : 0)
+                              : bridge.aot_cycles;
+            bridge.aot_entry(&state);
+            jit.SetPC(state.pc);
+            jit.SetPstate(static_cast<std::uint32_t>(state.nzcv));
+            if (bridge.enable_cycle_counting) remaining -= static_cast<std::int64_t>(state.consumed_cycles);
+            return;
+        }
+#endif
         ProbeState state{};
         state.reg = jit.GetRegisters();
         state.sp = jit.GetSP();
@@ -327,7 +351,7 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
                                            std::span<const Pilot::BlockSpec> specs, std::uint64_t expected_base,
                                            const UserConfig& config, const std::filesystem::path& dll_path,
                                            const std::array<std::uint8_t, 32>& expected_sha256,
-                                           bool allow_wall_clock) {
+                                           bool allow_wall_clock, bool sparse_rank124 = false) {
     auto blocks = std::make_shared<PrecompiledBlockSet>();
     blocks->load_base = load_base;
     blocks->callbacks = config.callbacks;
@@ -428,6 +452,7 @@ static PreparedBatch LoadTrustedPilotBatch(const std::vector<HotBlockCandidate>&
             bridge->aot_entry = entries[i];
             bridge->aot_cycles = spec.words.size();
             bridge->module_owner = owner;
+            bridge->sparse_rank124 = sparse_rank124;
             blocks->blocks.push_back({candidate, Execute, bridge.get(), std::move(bridge)});
         }
         return {std::move(blocks), rejected};
@@ -447,9 +472,23 @@ PreparedBatch LoadFixedBaseIntegerBatch(const std::vector<HotBlockCandidate>& ca
 
 PreparedBatch LoadPinnedAmberlithRank124(const HotBlockCandidate& candidate, std::uint64_t load_base,
                                          const UserConfig& config, const std::filesystem::path& dll_path,
-                                         const std::array<std::uint8_t, 32>& expected_sha256) {
+                                         const std::array<std::uint8_t, 32>& expected_sha256,
+                                         Rank124Transfer transfer) {
+    constexpr const char* flag = "EDEN_A64_AOT_RANK124_SPARSE";
+    char sparse_env[2]{};
+    SetLastError(ERROR_SUCCESS);
+    const DWORD length = GetEnvironmentVariableA(flag, sparse_env, sizeof(sparse_env));
+    const bool absent = length == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+    if ((!absent && (length != 1 || (sparse_env[0] != '0' && sparse_env[0] != '1'))) ||
+        (transfer != Rank124Transfer::Generic && transfer != Rank124Transfer::Sparse)) {
+        return {std::make_shared<PrecompiledBlockSet>(), 1};
+    }
+    const bool sparse = transfer == Rank124Transfer::Sparse || (!absent && sparse_env[0] == '1');
+    if (sparse && expected_sha256 != Pilot::amberlith_rank124_sha256) {
+        return {std::make_shared<PrecompiledBlockSet>(), 1};
+    }
     return LoadTrustedPilotBatch({candidate}, load_base, Pilot::amberlith_rank124, Pilot::amberlith_base,
-                                 config, dll_path, expected_sha256, true);
+                                 config, dll_path, expected_sha256, true, sparse);
 }
 #endif
 

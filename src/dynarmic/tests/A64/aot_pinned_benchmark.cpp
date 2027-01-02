@@ -65,7 +65,7 @@ void CheckEnvironment() {
     for (const char* name : {"EDEN_A64_HOT_TIER_LIVENESS_JSONL", "EDEN_A64_HOT_TIER_MIN_WORDS",
                              "EDEN_A64_PRECOMPILED_LINK_EXPERIMENT",
                              "EDEN_A64_PRECOMPILED_FAST_DISPATCH_EXPERIMENT",
-                             "EDEN_A64_PRECOMPILED_RSB_EXPERIMENT"}) {
+                             "EDEN_A64_PRECOMPILED_RSB_EXPERIMENT", "EDEN_A64_AOT_RANK124_SPARSE"}) {
         Require(std::getenv(name) == nullptr, "Hot-tier diagnostic environment must be clear");
     }
 }
@@ -95,9 +95,11 @@ struct Arm {
     }
 };
 
-void LoadAot(Arm& arm, const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll) {
+void LoadAot(Arm& arm, const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll,
+             bool sparse = false) {
     const auto loaded = A64::HotTier::LoadPinnedAmberlithRank124(
-        candidate, Pilot::amberlith_base, arm.config, dll, pinned_digest);
+        candidate, Pilot::amberlith_base, arm.config, dll, pinned_digest,
+        sparse ? A64::HotTier::Rank124Transfer::Sparse : A64::HotTier::Rank124Transfer::Generic);
     Require(loaded.rejected == 0 && loaded.blocks && loaded.blocks->blocks.size() == 1,
             "Pinned AOT DLL/candidate was rejected");
     arm.config.precompiled_blocks = loaded.blocks;
@@ -141,9 +143,10 @@ void CountExecute(A64::Jit& jit, std::int64_t& remaining, void* context) noexcep
     count.original.execute(jit, remaining, count.original.context);
 }
 
-std::uint64_t RouteDiagnostic(const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll) {
+std::uint64_t RouteDiagnostic(const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll,
+                              bool sparse = false) {
     Arm arm;
-    LoadAot(arm, candidate, dll);
+    LoadAot(arm, candidate, dll, sparse);
     auto counted = std::make_shared<Counted>(Counted{arm.config.precompiled_blocks->blocks.front()});
     auto routed = std::make_shared<A64::PrecompiledBlockSet>(*arm.config.precompiled_blocks);
     routed->blocks.front().execute = CountExecute;
@@ -158,9 +161,10 @@ std::uint64_t RouteDiagnostic(const A64::HotBlockCandidate& candidate, const std
     return counted->calls;
 }
 
-void Correctness(const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll) {
+void Correctness(const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll,
+                 bool sparse = false) {
     Arm aot, jit;
-    LoadAot(aot, candidate, dll);
+    LoadAot(aot, candidate, dll, sparse);
     aot.jit = std::make_unique<A64::Jit>(aot.config);
     jit.jit = std::make_unique<A64::Jit>(jit.config);
     const auto orc_before = A64::HotTier::RuntimeOrcModuleCount();
@@ -189,9 +193,11 @@ void Correctness(const A64::HotBlockCandidate& candidate, const std::filesystem:
         check(random, 2);
     }
     Require(A64::HotTier::RuntimeOrcModuleCount() == orc_before, "Runtime ORC compilation occurred");
-    const auto route = RouteDiagnostic(candidate, dll);
+    const auto route = RouteDiagnostic(candidate, dll, sparse);
     std::cout << "diagnostic cases=" << cases << " prepared_entries=" << route
-              << " runtime_orc_delta=0 full_state=1\n";
+              << " runtime_orc_delta=0 full_state=1";
+    if (sparse) std::cout << " transfer=sparse";
+    std::cout << '\n';
 
     auto wrong_digest = pinned_digest;
     wrong_digest[0] ^= 0xff;
@@ -342,11 +348,59 @@ void Warm(const A64::HotBlockCandidate& candidate, const std::filesystem::path& 
     Require(A64::HotTier::RuntimeOrcModuleCount() == 0, "Runtime ORC compilation occurred");
 }
 
+void WarmBridge(const A64::HotBlockCandidate& candidate, const std::filesystem::path& dll) {
+    Correctness(candidate, dll, true);
+    Arm generic, sparse;
+    LoadAot(generic, candidate, dll);
+    LoadAot(sparse, candidate, dll, true);
+    generic.jit = std::make_unique<A64::Jit>(generic.config);
+    sparse.jit = std::make_unique<A64::Jit>(sparse.config);
+    Seed(*generic.jit, 0);
+    Seed(*sparse.jit, 0);
+    Batch(generic, 1024, 0);
+    Batch(sparse, 1024, 0);
+    std::size_t entries = 65536;
+    constexpr std::int64_t minimum_ns = 250'000'000;
+    for (;;) {
+        const auto b = Batch(generic, entries, 0);
+        const auto c = Batch(sparse, entries, 0);
+        std::cout << "bridge_calibration entries=" << entries << " generic_ns=" << b.elapsed_ns
+                  << " sparse_ns=" << c.elapsed_ns << '\n';
+        if (b.elapsed_ns >= minimum_ns && c.elapsed_ns >= minimum_ns) break;
+        Require(entries < 8'388'608, "Cannot obtain 250 ms batches within calibration cap");
+        entries *= 2;
+    }
+    std::cout << "bridge_warm_config rounds=20 samples_per_arm=40 entries_per_sample=" << entries
+              << " guest_words=2 ticks_per_run=2 linking=0 fast_dispatch=0 rsb=0"
+              << " profile=0 liveness=0 timed_route_wrapper=0 reset_pc_per_entry=1"
+              << " generic_vs_sparse=1 full_state_check=round_end\n";
+    std::cout.flush();
+    for (std::size_t round = 0; round < 20; ++round) {
+        const std::array<bool, 4> order = round & 1 ? std::array{false, true, true, false}
+                                                     : std::array{true, false, false, true};
+        std::array<std::uint64_t, 4> checksums{};
+        for (std::size_t sample = 0; sample < order.size(); ++sample) {
+            const bool use_sparse = order[sample];
+            const auto result = Batch(use_sparse ? sparse : generic, entries, round & 15);
+            checksums[sample] = result.checksum;
+            std::cout << "bridge_sample round=" << round << " slot=" << sample
+                      << " arm=" << (use_sparse ? "sparse" : "generic") << " entries=" << entries
+                      << " elapsed_ns=" << result.elapsed_ns << " checksum=" << result.checksum << '\n';
+            std::cout.flush();
+        }
+        Require(checksums[0] == checksums[1] && checksums[1] == checksums[2] &&
+                    checksums[2] == checksums[3], "Bridge warm round checksum mismatch");
+        CheckState(sparse, generic);
+        std::cout << "bridge_round_verified round=" << round << " round_end_full_state=1\n";
+    }
+    Require(A64::HotTier::RuntimeOrcModuleCount() == 0, "Runtime ORC compilation occurred");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::cerr << "Usage: aot_pinned_benchmark --smoke|--cold-aot|--cold-jit|--warm\n";
+        std::cerr << "Usage: aot_pinned_benchmark --smoke|--smoke-sparse|--cold-aot|--cold-jit|--warm|--warm-bridge\n";
         return 2;
     }
     try {
@@ -358,9 +412,11 @@ int main(int argc, char** argv) {
         std::cout.flush();
         const std::string_view mode{argv[1]};
         if (mode == "--smoke") Correctness(candidate, dll);
+        else if (mode == "--smoke-sparse") Correctness(candidate, dll, true);
         else if (mode == "--cold-aot") Cold(true, candidate, dll);
         else if (mode == "--cold-jit") Cold(false, candidate, dll);
         else if (mode == "--warm") Warm(candidate, dll);
+        else if (mode == "--warm-bridge") WarmBridge(candidate, dll);
         else return 2;
         return 0;
     } catch (const std::exception& error) {
