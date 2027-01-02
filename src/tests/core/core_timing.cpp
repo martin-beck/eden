@@ -145,3 +145,16 @@ TEST_CASE("CoreTiming[BasicOrderNoPausing]", "[core]") {
     printf("HostTimer No Pausing Timer Time: %.3f %.6f\n", timer_time / 1000.f,
            timer_time / 1000000.f);
 }
+
+TEST_CASE("CoreTiming stop wakes a paused or running host timer", "[core]") {
+    for (int i = 0; i < 64; ++i) {
+        Core::Timing::CoreTiming timing;
+        timing.SetMulticore(true);
+        timing.Initialize([] {});
+        timing.SyncPause(true);
+        if (i % 2 != 0) {
+            timing.SyncPause(false);
+        }
+        REQUIRE(timing.IsRunning() == (i % 2 != 0));
+    }
+}
