@@ -52,6 +52,22 @@
     "forced_exit_blocks_sampled": 8,
     "evidence": "dynarmic/HotTier.md"
   },
+  "offline_artifact_pilot": {
+    "status": "trusted local test only",
+    "fixed_base_integer_blocks": 1,
+    "runtime_orc_for_pilot": false,
+    "eden_nro_integration": false,
+    "focused_test_cases": 50,
+    "focused_assertions": 7380,
+    "evidence": "../src/dynarmic/tests/A64/aot_pilot.cpp",
+    "test_transcript": "../../benchmarks/aot-pilot-integrated-focused-20270102.txt",
+    "test_transcript_sha256": "b75ed2b6d967b268b59ec3c763232ffcfe20064719460f3c4abf4bf48554751d",
+    "test_binary_sha256": "8d54d46e6594a5220d6f06d2927b54ffb0cf5aaeacd9c5ae5f9b882960259d16",
+    "test_fixture_sha256": "deac5d4911945e29198dd6cac3e4d5434c5d53122a3e6749b9d22dbc2d26dca8",
+    "test_source_sha256": "25561fcc0cd8323e27dc22993e82c5e9954fcf98826822c228a2a8b396c291fc",
+    "test_commit": "39ca9f08c38ce42bf9b71702a1dfdbc82492dcde",
+    "limitation": "The pilot emits a COFF object and reproducible DLL locally, then loads one fixed-base integer block through the prepared bridge without runtime ORC. It does not attest untrusted mapped bytes, support relocation or arbitrary guest blocks, or replace Eden's ROM-launch HotTier::Prepare path."
+  },
   "families": [
     {
       "name": "Integer",
