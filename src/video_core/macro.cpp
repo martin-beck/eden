@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <format>
+#include <vector>
 
 #include <fstream>
 #include <variant>
@@ -851,6 +852,8 @@ static const auto default_cg_mode = nullptr; //Allow RWE
 struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCachedMacro {
     explicit MacroJITx64Impl(VideoCore::Host& system, std::span<const u32> code_)
         : Xbyak::CodeGenerator(MAX_CODE_SIZE, default_cg_mode)
+        , labels(code_.size() + 1)
+        , delay_skip(code_.size())
         , code{code_}
     {
         Compile(system);
@@ -895,8 +898,8 @@ struct MacroJITx64Impl final : public Xbyak::CodeGenerator, public DynamicCached
     OptimizerState optimizer{};
     std::optional<Macro::Opcode> next_opcode{};
     ProgramType program{nullptr};
-    std::array<Xbyak::Label, MAX_CODE_SIZE> labels;
-    std::array<Xbyak::Label, MAX_CODE_SIZE> delay_skip;
+    std::vector<Xbyak::Label> labels;
+    std::vector<Xbyak::Label> delay_skip;
     Xbyak::Label end_of_code{};
     bool is_delay_slot{};
     u32 pc{};
@@ -1199,7 +1202,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
         if (opcode.branch_annul) {
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(labels.at(jump_address), T_NEAR);
         } else {
             Xbyak::Label handle_post_exit{};
             Xbyak::Label skip{};
@@ -1207,7 +1210,7 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
 
             L(handle_post_exit);
             xor_(BRANCH_HOLDER, BRANCH_HOLDER);
-            jmp(labels[jump_address], T_NEAR);
+            jmp(labels.at(jump_address), T_NEAR);
 
             L(skip);
             mov(BRANCH_HOLDER, handle_post_exit);
@@ -1216,10 +1219,10 @@ void MacroJITx64Impl::Compile_Branch(Macro::Opcode opcode) {
     } else {
         switch (opcode.branch_condition) {
         case Macro::BranchCondition::Zero:
-            je(labels[jump_address], T_NEAR);
+            je(labels.at(jump_address), T_NEAR);
             break;
         case Macro::BranchCondition::NotZero:
-            jne(labels[jump_address], T_NEAR);
+            jne(labels.at(jump_address), T_NEAR);
             break;
         }
     }
@@ -1254,7 +1257,6 @@ void MacroJITx64Impl::Optimizer_ScanFlags() {
 void MacroJITx64Impl::Compile(VideoCore::Host& system) {
     // Matching PROTECT_RE needed for W^X systems
     setProtectMode(Xbyak::CodeArray::ProtectMode::PROTECT_RW);
-    labels.fill(Xbyak::Label());
 
     Common::X64::ABI_PushRegistersAndAdjustStack(*this, Common::X64::ABI_ALL_CALLEE_SAVED, 8);
     // JIT state
