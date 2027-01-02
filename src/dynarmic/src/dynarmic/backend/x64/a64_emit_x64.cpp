@@ -77,6 +77,13 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
 
 A64EmitX64::~A64EmitX64() = default;
 
+#ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
+void A64EmitX64::SetLiveness(A64::HotTier::Liveness* reporter) noexcept {
+    liveness = reporter;
+    route_segment = reporter ? reporter->NewRouteSegment(conf.processor_id) : nullptr;
+}
+#endif
+
 CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                         void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
                                         void* context) {
@@ -91,7 +98,7 @@ CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
         code.inc(code.qword[rax]);
         code.pop(rax);
     }
-    EmitNativeTransition(true);
+    EmitNativeTransition(true, descriptor);
     code.mov(code.ABI_PARAM1, reinterpret_cast<u64>(jit));
     code.lea(code.ABI_PARAM2, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)]);
     code.mov(code.ABI_PARAM3, reinterpret_cast<u64>(context));
@@ -104,24 +111,36 @@ CodePtr A64EmitX64::EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
     return entry;
 }
 
-void A64EmitX64::EmitNativeTransition(bool precompiled) {
+void A64EmitX64::EmitNativeTransition(bool precompiled, u64 descriptor) {
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     if (liveness) {
         static_assert(sizeof(std::atomic<u64>) == sizeof(u64) && std::atomic<u64>::is_always_lock_free);
         auto& counters = liveness->ExecutedBlocks();
         auto* const entry = precompiled ? &counters.precompiled_entries : &counters.jit_entries;
         auto* const crossing = precompiled ? &counters.jit_to_precompiled : &counters.precompiled_to_jit;
+        auto* const row = liveness->RegisterRouteRow(
+            static_cast<A64::HotTier::Liveness::RouteSegment*>(route_segment), descriptor, precompiled);
         Xbyak::Label no_crossing;
         code.push(rax);
         code.mov(rax, reinterpret_cast<std::uintptr_t>(entry));
         code.lock();
         code.inc(code.qword[rax]);
+        if (row) {
+            code.mov(rax, reinterpret_cast<std::uintptr_t>(&row->entries));
+            code.lock();
+            code.inc(code.qword[rax]);
+        }
         code.mov(rax, reinterpret_cast<std::uintptr_t>(&last_liveness_tier));
         code.cmp(code.qword[rax], precompiled ? 0 : 1);
         code.jne(no_crossing);
         code.mov(rax, reinterpret_cast<std::uintptr_t>(crossing));
         code.lock();
         code.inc(code.qword[rax]);
+        if (row) {
+            code.mov(rax, reinterpret_cast<std::uintptr_t>(&row->incoming_other_tier));
+            code.lock();
+            code.inc(code.qword[rax]);
+        }
         code.L(no_crossing);
         code.mov(rax, reinterpret_cast<std::uintptr_t>(&last_liveness_tier));
         code.mov(code.qword[rax], precompiled ? 1 : 0);
@@ -188,7 +207,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         code.mov(code.qword[rax + offsetof(Counters, previous_class)], probe.selected ? 1 : 0);
         code.pop(rax);
     }
-    EmitNativeTransition(false);
+    EmitNativeTransition(false, block.Location().Value());
     code.mov(code.qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer)], rbp);
     code.lea(rbp, code.ptr[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, abi_base_pointer) - 8]);
 

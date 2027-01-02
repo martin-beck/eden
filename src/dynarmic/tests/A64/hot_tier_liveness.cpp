@@ -43,6 +43,24 @@ struct ScopedLivenessPath {
     }
 };
 
+struct ScopedRoutePath {
+    std::optional<std::string> previous;
+
+    ScopedRoutePath() {
+        if (const char* value = std::getenv("EDEN_A64_HOT_TIER_ROUTE_JSONL")) previous = value;
+    }
+    ~ScopedRoutePath() { Set(previous ? previous->c_str() : nullptr); }
+
+    static void Set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("EDEN_A64_HOT_TIER_ROUTE_JSONL", value ? value : "");
+#else
+        if (value) setenv("EDEN_A64_HOT_TIER_ROUTE_JSONL", value, 1);
+        else unsetenv("EDEN_A64_HOT_TIER_ROUTE_JSONL");
+#endif
+    }
+};
+
 struct ScopedPageTableReads {
     std::optional<std::string> previous;
 
@@ -214,6 +232,59 @@ struct SnapshotReader {
     bool Field(std::string_view name, std::string& value) { return Field(name) && String(value); }
 };
 
+struct RouteSnapshot {
+    bool final{};
+    std::uint64_t segment_overflow{};
+    struct Row {
+        std::string descriptor;
+        std::string tier;
+        std::uint64_t entries{};
+        std::uint64_t incoming{};
+    };
+    struct Segment {
+        std::uint64_t id{}, core{}, registered{};
+        std::vector<Row> rows;
+        std::uint64_t overflow_precompiled_entries{}, overflow_precompiled_incoming{};
+        std::uint64_t overflow_jit_entries{}, overflow_jit_incoming{};
+    };
+    std::vector<Segment> segments;
+};
+
+std::optional<RouteSnapshot> ParseRouteSnapshot(std::string_view line) {
+    SnapshotReader r{line};
+    RouteSnapshot s;
+    std::uint64_t ignored{};
+    std::string scope;
+    if (!r.Consume("{\"schema\":") || !r.UInt(ignored) || ignored != 1 ||
+        !r.Field("session_start_unix_ms", ignored) || !r.Field("seq", ignored) ||
+        !r.Field("final") || !(r.Consume("true") ? (s.final = true) : r.Consume("false")) ||
+        !r.Field("scope", scope) || scope != "executed_block_entry" ||
+        !r.Field("edge_scope", scope) || scope != "incoming_other_tier_by_destination_descriptor" ||
+        !r.Field("sample_consistency", scope) || scope != "relaxed" ||
+        !r.Field("segment_overflow", s.segment_overflow) || !r.Field("segments") || !r.Consume("[")) return {};
+    while (!r.Consume("]")) {
+        RouteSnapshot::Segment segment;
+        if ((!s.segments.empty() && !r.Consume(",")) || !r.Consume("{\"id\":") || !r.UInt(segment.id) ||
+            !r.Field("core", segment.core) || !r.Field("registered", segment.registered) ||
+            !r.Field("rows") || !r.Consume("[")) return {};
+        while (!r.Consume("]")) {
+            RouteSnapshot::Row row;
+            if ((!segment.rows.empty() && !r.Consume(",")) || !r.Consume("{\"descriptor\":") ||
+                !r.String(row.descriptor) || !r.Field("tier", row.tier) ||
+                !r.Field("entries", row.entries) || !r.Field("incoming_other_tier", row.incoming) ||
+                !r.Consume("}")) return {};
+            segment.rows.push_back(std::move(row));
+        }
+        if (!r.Field("overflow_precompiled_entries", segment.overflow_precompiled_entries) ||
+            !r.Field("overflow_precompiled_incoming", segment.overflow_precompiled_incoming) ||
+            !r.Field("overflow_jit_entries", segment.overflow_jit_entries) ||
+            !r.Field("overflow_jit_incoming", segment.overflow_jit_incoming) || !r.Consume("}")) return {};
+        s.segments.push_back(std::move(segment));
+    }
+    if (!r.Consume("}") || !r.text.empty()) return {};
+    return s;
+}
+
 std::optional<Snapshot> ParseSnapshot(std::string_view line) {
     SnapshotReader r{line};
     Snapshot s;
@@ -293,6 +364,8 @@ void ReturnToJit(Dynarmic::A64::Jit& jit, std::int64_t& remaining, void* context
 
 TEST_CASE("A64 hot-tier liveness requires an absolute opt-in path", "[a64][hot-block][liveness]") {
     ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
+    ScopedRoutePath::Set(nullptr);
     TemporaryJsonl output;
     const auto relative = output.path.filename().string();
     ScopedLivenessPath::Set(nullptr);
@@ -304,6 +377,17 @@ TEST_CASE("A64 hot-tier liveness requires an absolute opt-in path", "[a64][hot-b
     ScopedLivenessPath::Set(R"(\\localhost\unreachable\snapshot.jsonl)");
     REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
 #endif
+    const auto path = output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    ScopedRoutePath::Set(relative.c_str());
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+    ScopedRoutePath::Set(path.c_str());
+    REQUIRE_FALSE(Dynarmic::A64::HotTier::Liveness::AcquireFromEnv());
+    ScopedRoutePath::Set(nullptr);
+    auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(reporter);
+    reporter.reset();
+    REQUIRE(ParseSnapshot(LastLine(output.path)));
 }
 
 TEST_CASE("A64 hot-tier liveness finalizes an immediately released reporter", "[a64][hot-block][liveness]") {
@@ -496,11 +580,15 @@ TEST_CASE("A64 hot-tier liveness records real prepared scalar bridge calls", "[a
 
 TEST_CASE("A64 hot-tier liveness measures executed tier edges across dispatch modes", "[a64][hot-block][liveness]") {
     ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
     for (bool linked : {false, true}) {
         ScopedLinkExperiment experiment{linked};
         TemporaryJsonl output;
+        TemporaryJsonl route_output;
         const auto path = output.path.string();
+        const auto route_path = route_output.path.string();
         ScopedLivenessPath::Set(path.c_str());
+        ScopedRoutePath::Set(route_path.c_str());
         auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
         REQUIRE(reporter);
 
@@ -548,11 +636,131 @@ TEST_CASE("A64 hot-tier liveness measures executed tier edges across dispatch mo
         REQUIRE(final->jit_entries == (linked ? 11 : 10));
         REQUIRE(final->precompiled_to_jit == 4);
         REQUIRE(final->jit_to_precompiled == 2);
+        const auto routes = ParseRouteSnapshot(LastLine(route_output.path));
+        REQUIRE(routes);
+        REQUIRE(routes->final);
+        REQUIRE(routes->segment_overflow == 0);
+        REQUIRE(routes->segments.size() == 1);
+        const auto& segment = routes->segments.front();
+        REQUIRE(segment.core == 0);
+        REQUIRE(segment.overflow_precompiled_entries == 0);
+        REQUIRE(segment.overflow_jit_entries == 0);
+        std::uint64_t prepared_entries{}, jit_entries{}, prepared_incoming{}, jit_incoming{};
+        for (const auto& row : segment.rows) {
+            if (row.tier == "precompiled") {
+                prepared_entries += row.entries;
+                prepared_incoming += row.incoming;
+            } else {
+                REQUIRE(row.tier == "jit");
+                jit_entries += row.entries;
+                jit_incoming += row.incoming;
+            }
+        }
+        REQUIRE(prepared_entries == final->precompiled_entries);
+        REQUIRE(jit_entries == final->jit_entries);
+        REQUIRE(prepared_incoming == final->jit_to_precompiled);
+        REQUIRE(jit_incoming == final->precompiled_to_jit);
         if (linked) {
             REQUIRE(final->selected_dispatches < final->precompiled_entries);
             REQUIRE(final->jit_dispatches < final->jit_entries);
         }
     }
+}
+
+TEST_CASE("A64 route rows distinguish FPCR descriptors and survive invalidation", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
+    TemporaryJsonl output, route_output;
+    const auto path = output.path.string();
+    const auto route_path = route_output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    ScopedRoutePath::Set(route_path.c_str());
+    auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(reporter);
+
+    A64TestEnv env;
+    env.code_mem_start_address = 0x1040;
+    env.code_mem = {0x91000400, 0x14000000, 0xd503201f, 0xd503201f, 0xd65f03c0}; // ADD; B .; NOP; NOP; RET
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        0x1050, 0x1050, 0x1000, 0x40, 0x20, {env.code_mem[4]});
+    REQUIRE(candidate);
+    int calls = 0;
+    auto prepared = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>();
+    prepared->load_base = 0x1000;
+    prepared->blocks.push_back({*candidate, ReturnToJit, &calls, {}});
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &env;
+    config.precompiled_blocks = prepared;
+    {
+        Dynarmic::A64::Jit jit{config};
+        for (const auto fpcr : {0u, 0x00400000u, 0u}) {
+            jit.SetFpcr(fpcr);
+            jit.SetPC(0x1040);
+            env.ticks_left = 1;
+            REQUIRE_FALSE(jit.Run());
+        }
+        REQUIRE(jit.GetRegister(0) == 3);
+        env.code_mem[0] = 0x91000800; // ADD X0, X0, #2
+        jit.InvalidateCacheRange(0x1040, 8);
+        jit.SetFpcr(0);
+        jit.SetPC(0x1040);
+        env.ticks_left = 1;
+        REQUIRE_FALSE(jit.Run());
+        REQUIRE(jit.GetRegister(0) == 5);
+        jit.ClearCache();
+        jit.SetPC(0x1040);
+        env.ticks_left = 1;
+        REQUIRE_FALSE(jit.Run());
+        REQUIRE(jit.GetRegister(0) == 7);
+    }
+    reporter.reset();
+    const auto routes = ParseRouteSnapshot(LastLine(route_output.path));
+    REQUIRE(routes);
+    REQUIRE(routes->final);
+    REQUIRE(routes->segments.size() == 1);
+    std::uint64_t same_pc_count{}, entries{};
+    for (const auto& row : routes->segments.front().rows) {
+        if (row.tier != "jit" || (std::stoull(row.descriptor, nullptr, 16) & 0x00ff'ffff'ffff'ffffull) != 0x1040) continue;
+        ++same_pc_count;
+        entries += row.entries;
+        REQUIRE(row.incoming == 0); // Run resets tier history.
+    }
+    REQUIRE(same_pc_count == 2);
+    REQUIRE(entries == 5);
+}
+
+TEST_CASE("A64 route registration has bounded rows and segments", "[a64][hot-block][liveness]") {
+    ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
+    TemporaryJsonl output, route_output;
+    const auto path = output.path.string();
+    const auto route_path = route_output.path.string();
+    ScopedLivenessPath::Set(path.c_str());
+    ScopedRoutePath::Set(route_path.c_str());
+    auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
+    REQUIRE(reporter);
+    auto* segment = reporter->NewRouteSegment(7);
+    REQUIRE(segment);
+    for (std::size_t i = 0; i < segment->row_limit; ++i) {
+        auto* row = reporter->RegisterRouteRow(segment, 0x1000 + i * 4, false);
+        REQUIRE(row == &segment->rows[i]);
+    }
+    REQUIRE(reporter->RegisterRouteRow(segment, 0x1000, false) == &segment->rows[0]);
+    auto* overflow = reporter->RegisterRouteRow(segment, 0x9000, false);
+    REQUIRE(overflow == &segment->overflow_jit);
+    overflow->entries.fetch_add(1);
+    reporter->RegisterRouteRow(segment, 0x9004, true)->incoming_other_tier.fetch_add(1);
+    for (int i = 1; i < 16; ++i) REQUIRE(reporter->NewRouteSegment(static_cast<std::uint8_t>(i)));
+    REQUIRE_FALSE(reporter->NewRouteSegment(17));
+    reporter.reset();
+    const auto routes = ParseRouteSnapshot(LastLine(route_output.path));
+    REQUIRE(routes);
+    REQUIRE(routes->final);
+    REQUIRE(routes->segment_overflow == 1);
+    REQUIRE(routes->segments.size() == 16);
+    REQUIRE(routes->segments[0].registered == Dynarmic::A64::HotTier::Liveness::RouteSegment::row_limit);
+    REQUIRE(routes->segments[0].overflow_jit_entries == 1);
+    REQUIRE(routes->segments[0].overflow_precompiled_incoming == 1);
 }
 
 TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[a64][hot-block][liveness]") {
@@ -561,12 +769,16 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
     SECTION("opt-in fast dispatch") { fast_dispatch = "1"; }
     ScopedFastDispatchExperiment fast{fast_dispatch};
     ScopedLivenessPath setting;
+    ScopedRoutePath route_setting;
     ScopedLinkExperiment no_linking{false};
     for (const char* rsb_setting : {"", "invalid", "1"}) {
         ScopedRsbExperiment rsb{rsb_setting};
         TemporaryJsonl output;
+        TemporaryJsonl route_output;
         const auto path = output.path.string();
+        const auto route_path = route_output.path.string();
         ScopedLivenessPath::Set(path.c_str());
+        ScopedRoutePath::Set(route_path.c_str());
         auto reporter = Dynarmic::A64::HotTier::Liveness::AcquireFromEnv();
         REQUIRE(reporter);
 
@@ -652,6 +864,17 @@ TEST_CASE("A64 hybrid RSB opt-in bypasses lookup and resets on invalidation", "[
         REQUIRE(final->jit_entries == 15);
         REQUIRE(final->precompiled_to_jit == 0);
         REQUIRE(final->jit_to_precompiled == 0); // Each Run starts a fresh tier history.
+        const auto routes = ParseRouteSnapshot(LastLine(route_output.path));
+        REQUIRE(routes);
+        REQUIRE(routes->final);
+        REQUIRE(routes->segments.size() == 1);
+        std::uint64_t jit_entries{}, prepared_entries{};
+        for (const auto& row : routes->segments.front().rows) {
+            REQUIRE(row.incoming == 0);
+            (row.tier == "jit" ? jit_entries : prepared_entries) += row.entries;
+        }
+        REQUIRE(jit_entries == final->jit_entries);
+        REQUIRE(prepared_entries == final->precompiled_entries);
         REQUIRE(final->jit_dispatches == (std::string_view{rsb_setting} == "1" ? 8 : 9) +
                     (std::string_view{fast_dispatch} == "1" ? 3 : 6));
     }

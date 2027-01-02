@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -26,6 +27,22 @@ public:
         std::atomic<std::uint64_t> jit_to_precompiled{};
     };
 
+    struct RouteRow {
+        std::uint64_t descriptor{};
+        bool precompiled{};
+        std::atomic<std::uint64_t> entries{};
+        std::atomic<std::uint64_t> incoming_other_tier{};
+    };
+    struct RouteSegment {
+        static constexpr std::size_t row_limit = 2048;
+        std::uint8_t core{};
+        std::uint32_t id{};
+        std::array<RouteRow, row_limit> rows{};
+        std::atomic<std::size_t> row_count{};
+        RouteRow overflow_precompiled{};
+        RouteRow overflow_jit{};
+    };
+
     static std::shared_ptr<Liveness> AcquireFromEnv() noexcept;
     ~Liveness();
 
@@ -40,11 +57,14 @@ public:
     void PageTableHit() noexcept;
     void PageTableFallback() noexcept;
     NativeCounters& ExecutedBlocks() noexcept { return native_counters; }
+    RouteSegment* NewRouteSegment(std::uint8_t core) noexcept;
+    RouteRow* RegisterRouteRow(RouteSegment* segment, std::uint64_t descriptor, bool precompiled) noexcept;
 
 private:
-    explicit Liveness(const std::filesystem::path& path) noexcept;
+    explicit Liveness(const std::filesystem::path& path, const std::filesystem::path& route_path) noexcept;
     void Run(std::stop_token stop) noexcept;
     bool Snapshot(bool final) noexcept;
+    bool SnapshotRoutes(bool final) noexcept;
 
     struct ActiveSlot {
         std::atomic<std::uint8_t> occupied{};
@@ -53,6 +73,15 @@ private:
     };
     static constexpr std::uint8_t untracked_slot = 0xff;
     std::FILE* file{};
+    std::FILE* route_file{};
+    static constexpr std::size_t route_segment_limit = 16;
+    std::array<std::unique_ptr<RouteSegment>, route_segment_limit> route_segments{};
+    std::atomic<std::size_t> route_segment_count{};
+    std::atomic<std::uint64_t> route_segment_overflow{};
+    std::mutex route_registration_mutex;
+    std::uint64_t route_sequence{};
+    std::size_t route_bytes{};
+    bool route_truncated{};
     std::uint64_t session_start_unix_ms{};
     std::uint64_t sequence{};
     std::atomic<std::uint64_t> selected_dispatches{};

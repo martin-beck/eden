@@ -55,10 +55,10 @@ public:
     CodePtr EmitPrecompiledStub(A64::Jit* jit, u64 descriptor,
                                 void (*execute)(A64::Jit&, std::int64_t&, void*) noexcept,
                                 void* context);
-    void EmitNativeTransition(bool precompiled);
+    void EmitNativeTransition(bool precompiled, u64 descriptor);
     u64 ProfileSession() const { return profile_session; }
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
-    void SetLiveness(A64::HotTier::Liveness* reporter) noexcept { liveness = reporter; }
+    void SetLiveness(A64::HotTier::Liveness* reporter) noexcept;
     void ResetLivenessTier() noexcept { last_liveness_tier = 2; }
 #endif
 
@@ -148,6 +148,7 @@ public:
     u64 profile_session = 0;
 #ifdef DYNARMIC_LLVM_HOT_TIER_RUNTIME
     A64::HotTier::Liveness* liveness = nullptr;
+    void* route_segment = nullptr;
     // Each JIT has its own execution history; 2 means no entry yet in this Run/Step.
     u64 last_liveness_tier = 2;
 #endif
