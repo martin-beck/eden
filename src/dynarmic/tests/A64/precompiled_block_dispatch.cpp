@@ -797,6 +797,154 @@ TEST_CASE("A64 LLVM allowlisted SVC clears local exclusive state", "[a64][hot-bl
     REQUIRE(std::get<5>(native) == std::get<5>(baseline));
 }
 
+TEST_CASE("A64 LLVM neutral block preserves JIT word reservation across tiers", "[a64][hot-block][llvm][reservation]") {
+    ScopedMinWords min_words;
+    ScopedSkipWrites skip_writes;
+    ScopedMinWords::Set(nullptr);
+    ScopedSkipWrites::Set(nullptr);
+    constexpr std::uint64_t load_base = 0x1000;
+    constexpr std::uint64_t pc = 0x1040;
+    constexpr std::uint64_t address = 0x2000;
+    const std::vector<std::uint32_t> code{
+        0x885f7c20, // ldxr w0, [x1]
+        0x14000001, // b to the prepared block
+        0x91000484, // add x4, x4, #1
+        0x14000001, // b to stxr
+        0x88027c20, // stxr w2, w0, [x1]
+        0x14000000, // b .
+    };
+    const auto candidate = Dynarmic::A64::HotBlockCandidate::FromProfile(
+        pc + 8, pc + 8, load_base, pc + 8 - load_base, 100, {code[2], code[3]});
+    REQUIRE(candidate);
+
+    enum class Variant { Success, OtherCore, LocalClear, RangeInvalidate, FullClear, ReadAbort, WriteAbort };
+    const auto run = [&](bool prepared, Variant variant) {
+        struct ExclusiveEnv final : A64TestEnv {
+            Dynarmic::A64::Jit* active{};
+            bool abort_read{};
+            bool abort_write{};
+            std::size_t exclusive_reads{};
+            std::size_t exclusive_writes{};
+            std::uint64_t MemoryRead(std::uint64_t addr, std::size_t size) override {
+                if (addr == 0x2000 && size == 4) {
+                    ++exclusive_reads;
+                    if (abort_read) active->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+                }
+                return A64TestEnv::MemoryRead(addr, size);
+            }
+            bool MemoryWriteExclusive32(std::uint64_t addr, std::uint32_t value,
+                                        std::uint32_t expected) override {
+                ++exclusive_writes;
+                if (abort_write) {
+                    active->HaltExecution(Dynarmic::HaltReason::MemoryAbort);
+                    return false;
+                }
+                return A64TestEnv::MemoryWriteExclusive32(addr, value, expected);
+            }
+        } env;
+        Dynarmic::ExclusiveMonitor monitor{2};
+        env.code_mem_start_address = pc;
+        env.code_mem = code;
+        env.MemoryWrite(address, 0x11223344, 4);
+        Dynarmic::A64::UserConfig config{};
+        config.callbacks = &env;
+        config.global_monitor = &monitor;
+        config.check_halt_on_memory_access = true;
+        std::shared_ptr<CountedSvcEntry> entry;
+        if (prepared) {
+            const auto batch = Dynarmic::A64::HotTier::Prepare({*candidate}, load_base, config);
+            REQUIRE(batch.rejected == 0);
+            REQUIRE(batch.blocks->blocks.size() == 1);
+            auto counted = std::make_shared<Dynarmic::A64::PrecompiledBlockSet>(*batch.blocks);
+            entry = CountSvcEntry(counted->blocks.front());
+            config.precompiled_blocks = counted;
+        }
+        Dynarmic::A64::Jit jit{config};
+        env.active = &jit;
+        jit.SetPC(pc);
+        jit.SetRegister(1, address);
+        jit.SetRegister(4, 0x10);
+        jit.SetFpcr(0);
+        jit.SetFpsr(0);
+        env.abort_read = variant == Variant::ReadAbort;
+        env.ticks_left = 2;
+        const auto read_reason = jit.Run();
+        if (variant == Variant::ReadAbort) {
+            REQUIRE(read_reason == Dynarmic::HaltReason::MemoryAbort);
+            REQUIRE(jit.GetPC() == pc);
+            REQUIRE((entry == nullptr || entry->calls == 0));
+        } else {
+            REQUIRE(read_reason == Dynarmic::HaltReason{});
+            REQUIRE(jit.GetPC() == pc + 8);
+            REQUIRE(jit.GetRegister(0) == 0x11223344);
+            REQUIRE(env.exclusive_reads == 1);
+            jit.SetFpsr(0); // Isolate the neutral block from host status left by the JIT LDXR.
+            if (variant == Variant::RangeInvalidate) jit.InvalidateCacheRange(pc + 8, 8);
+            if (variant == Variant::FullClear) jit.ClearCache();
+            env.ticks_left = 2;
+            REQUIRE(jit.Run() == Dynarmic::HaltReason{});
+            REQUIRE(jit.GetPC() == pc + 16);
+            REQUIRE(jit.GetRegister(4) == 0x11);
+            REQUIRE(jit.GetFpsr() == 0);
+            if (entry) REQUIRE(entry->calls == (variant == Variant::RangeInvalidate ? 0 : 1));
+            if (variant == Variant::OtherCore) {
+                auto other_config = config;
+                other_config.precompiled_blocks.reset();
+                other_config.processor_id = 1;
+                Dynarmic::A64::Jit other{other_config};
+                env.active = &other;
+                other.SetPC(pc);
+                other.SetRegister(1, address);
+                env.ticks_left = 2;
+                REQUIRE(other.Run() == Dynarmic::HaltReason{});
+                other.SetPC(pc + 16);
+                other.SetRegister(0, 0xaabbccdd);
+                env.ticks_left = 2;
+                REQUIRE(other.Run() == Dynarmic::HaltReason{});
+                REQUIRE(other.GetRegister(2) == 0);
+                REQUIRE(env.A64TestEnv::MemoryRead(address, 4) == 0xaabbccdd);
+                env.active = &jit;
+            }
+            if (variant == Variant::LocalClear) jit.ClearExclusiveState();
+            jit.SetRegister(0, 0x55667788);
+            jit.SetFpsr(0); // The following JIT STXR may expose host MXCSR status.
+            env.abort_write = variant == Variant::WriteAbort;
+            env.ticks_left = 2;
+            const auto write_reason = jit.Run();
+            REQUIRE(write_reason == (variant == Variant::WriteAbort ?
+                Dynarmic::HaltReason::MemoryAbort : Dynarmic::HaltReason{}));
+            REQUIRE(jit.GetRegister(2) == (variant == Variant::Success ||
+                variant == Variant::RangeInvalidate || variant == Variant::FullClear ||
+                variant == Variant::WriteAbort ? 0 : 1));
+            REQUIRE(env.exclusive_writes == (variant == Variant::LocalClear || variant == Variant::OtherCore ? 0 : 1) +
+                                             (variant == Variant::OtherCore ? 1 : 0));
+            REQUIRE(env.A64TestEnv::MemoryRead(address, 4) == (variant == Variant::OtherCore ? 0xaabbccdd :
+                variant == Variant::LocalClear || variant == Variant::WriteAbort ? 0x11223344 : 0x55667788));
+        }
+        return std::tuple{jit.GetRegisters(), jit.GetSP(), jit.GetPC(), jit.GetPstate(),
+                          jit.GetFpcr(), jit.GetVectors(), env.modified_memory,
+                          env.exclusive_reads, env.exclusive_writes, env.ticks_left, read_reason};
+    };
+    for (const auto variant : {Variant::Success, Variant::OtherCore, Variant::LocalClear,
+                               Variant::RangeInvalidate, Variant::FullClear, Variant::ReadAbort,
+                               Variant::WriteAbort}) {
+        INFO("variant=" << static_cast<int>(variant));
+        const auto native = run(true, variant);
+        const auto baseline = run(false, variant);
+        REQUIRE(std::get<0>(native) == std::get<0>(baseline)); // Registers
+        REQUIRE(std::get<1>(native) == std::get<1>(baseline)); // SP
+        REQUIRE(std::get<2>(native) == std::get<2>(baseline)); // PC
+        REQUIRE(std::get<3>(native) == std::get<3>(baseline)); // PSTATE
+        REQUIRE(std::get<4>(native) == std::get<4>(baseline)); // FPCR
+        REQUIRE(std::get<5>(native) == std::get<5>(baseline)); // Vectors
+        REQUIRE(std::get<6>(native) == std::get<6>(baseline)); // Writes
+        REQUIRE(std::get<7>(native) == std::get<7>(baseline)); // Reads
+        REQUIRE(std::get<8>(native) == std::get<8>(baseline)); // Exclusive writes
+        REQUIRE(std::get<9>(native) == std::get<9>(baseline)); // Ticks
+        REQUIRE(std::get<10>(native) == std::get<10>(baseline)); // Halt reason
+    }
+}
+
 TEST_CASE("A64 LLVM skip-writes opt-in keeps stores on JIT fallback", "[a64][hot-block][llvm]") {
     ScopedSkipWrites setting;
     ScopedMinWords min_words;
