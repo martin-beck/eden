@@ -386,6 +386,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-cold-miss-hybrid-smoke-20270102",
+      "domain": "CPU",
+      "kind": "Failed workstation compatibility diagnostic",
+      "experiment": "Amberlith filtered hybrid CPU-unban with cold-JIT MXCSR cache-miss fix",
+      "workload": "quick cpu unban machine=eden; one unprofiled run, 177 of 10,000 candidates prepared; linked dispatch and RSB opt-ins on, min_words=16, page-table reads and skip-writes on",
+      "candidate": "953 pass, 1 fail, 1 skip, 0 crash; recorded CPU timer 479.510 s, invalid for comparison",
+      "baseline": "Same-executable baseline smoke passed 954/0/1/0; isolated bin path was three characters shorter",
+      "assessment": "Excluded from compatibility success and all speed comparisons. Of 955 ordered cases, only the long-root support case differs from the baseline and prior C1; the log rejects a 262-character image path as too long. A shorter-path hybrid rerun would be required to confirm the path-layout explanation. Exit 0, no timeout, one DONE and valid timer; raw cases, hashes, host, settings, owner and no observed lock overlap were independently checked, without continuous host-load telemetry. This launch also performed LLVM ORC compilation on the workstation before the CPU timer, conflicting with the requested all-compilation-local workflow; no further hybrid performance admission until offline artifact support.",
+      "review": "Reviewed independently; failed path-length diagnostic, excluded from comparison",
+      "source_sha256": "00f7f250718eacd8164eb760763ccd3b355be3f90e95dcd9214cc3088490060c",
+      "source": {
+        "path": "../../benchmarks/hot-tier-cold-miss-hybrid-smoke-20270102/manifest.json",
+        "label": "hot-tier-cold-miss-hybrid-smoke-20270102/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-cold-miss-smoke-20270102",
       "domain": "CPU",
       "kind": "Workstation compatibility smoke",
