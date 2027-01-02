@@ -93,7 +93,9 @@ const edges = data.runtime_edges_run;
 const expanded = data.expanded_corpus;
 const wallClock = expanded?.wall_clock_variant;
 const orderedCallback = expanded?.callback_only_ordered_variant;
+const virtualCntpct = expanded?.virtual_cntpct_local_test;
 const aot = data.offline_artifact_pilot;
+const batch7 = data.offline_artifact_batch7;
 const pinnedNro = data.pinned_aot_nro_run;
 const partialAot = data.pinned_aot_nro_partial_interval;
 const linkedAot = data.pinned_aot_nro_linked_run;
@@ -122,6 +124,23 @@ if (!aot || aot.status !== 'trusted local test only' || aot.fixed_base_integer_b
     !/^[0-9a-f]{64}$/.test(aot.test_source_sha256) ||
     !/^[0-9a-f]{40}$/.test(aot.test_commit) || !aot.limitation) {
     throw new Error('Invalid offline artifact pilot status');
+}
+if (!batch7 ||
+    batch7.status !== 'local original-address fixture and reviewed separate loader phase-2 source; no seven-block ROM execution result' ||
+    JSON.stringify(batch7.ranks) !== JSON.stringify([19, 56, 124, 139, 141, 213, 230]) ||
+    batch7.load_base !== data.load_base ||
+    batch7.dll_sha256 !== '146e321f2c97e4d4875f0d44880510c883a7aee67ec19fef158f3c9b6a3f927d' ||
+    batch7.artifact_commit !== '04fc7557d640d12f5de6c7f0e533b60db80da4e6' ||
+    batch7.differential_commit !== '4c552a0ad9902981d40f21080fe6413d10f59cbd' ||
+    batch7.fixture_source !== 'src/dynarmic/src/dynarmic/backend/x64/aot_batch_fixture.h' ||
+    batch7.test_source !== 'src/dynarmic/tests/A64/aot_batch.cpp' ||
+    batch7.opt_in !== 'EDEN_A64_AOT_BATCH7=1' ||
+    !batch7.loader_phase2.includes('separate uncommitted producer worktree') ||
+    !batch7.local_test_scope.includes('four test cases') ||
+    batch7.rom_call_sites_measured !== false ||
+    batch7.rom_native_entries_measured !== false ||
+    batch7.expanded_corpus_recount !== false) {
+    throw new Error('Invalid seven-block offline artifact status');
 }
 const pinnedAot = aot.pinned_original_address;
 if (!pinnedAot || pinnedAot.amberlith_rank !== 124 || pinnedAot.load_base !== '0x80171000' ||
@@ -526,6 +545,18 @@ if (!orderedCallback ||
     !orderedCallback.evidence.includes('not a production')) {
     throw new Error('Invalid callback-only ordered-store diagnostic');
 }
+if (!virtualCntpct || virtualCntpct.opt_in !== 'EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT=1' ||
+    JSON.stringify(virtualCntpct.ranks) !== JSON.stringify([7382, 8864]) ||
+    virtualCntpct.randomized_states_per_block !== 12 ||
+    virtualCntpct.source !== '../src/dynarmic/tests/A64/llvm_hot_tier_probe.cpp' ||
+    !virtualCntpct.evidence.includes('no ROM run, expanded-corpus recount')) {
+    throw new Error('Invalid virtual-cycle CNTPCT local test status');
+}
+const virtualCntpctSource = await readFile(path.resolve(root, 'docs', virtualCntpct.source), 'utf8');
+if (!virtualCntpctSource.includes('Amberlith virtual CNTPCT focused differential: 2 pinned blocks x 12 states passed') ||
+    !virtualCntpctSource.includes('EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT')) {
+    throw new Error('Virtual-cycle CNTPCT local test source differs');
+}
 const orderedTranscript = await readFile(path.resolve(root, 'docs', orderedCallback.census_source));
 if (createHash('sha256').update(orderedTranscript).digest('hex') !== orderedCallback.census_sha256 ||
     !orderedTranscript.toString('utf8').includes(
@@ -593,7 +624,8 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Wall-clock prepared encodings</dt><dd>${integer(wallClock.prepared_distinct_encoded_words)}<small>${integer(wallClock.prepared_instruction_instances)} static instances; ${integer(wallClock.prepared_entries)} historical entries, not native executions</small></dd></div>
 <div><dt>Callback-only ordered-store differential</dt><dd>${integer(orderedCallback.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>Eight still rejected; ${integer(orderedCallback.production_bridge_randomized_states_per_prepared_block)} randomized states per prepared block; mapped-memory install rejected</small></dd></div>
 <div><dt>Callback-only prepared encodings</dt><dd>${integer(orderedCallback.prepared_distinct_encoded_words)}<small>${integer(orderedCallback.prepared_instruction_instances)} static instances; ${integer(orderedCallback.prepared_entries)} historical entries, not native executions</small></dd></div>
-</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Earlier baseline census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. ${escape(orderedCallback.evidence)} <a href="${escape(orderedCallback.census_source)}">Callback-only ordered-store census</a> SHA-256 <code>${escape(orderedCallback.census_sha256)}</code>, local test binary SHA-256 <code>${escape(orderedCallback.test_binary_sha256)}</code>, commit <code>${escape(orderedCallback.test_commit)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or native/JIT transitions for the expanded corpus.</p></section>
+</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Earlier baseline census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. ${escape(orderedCallback.evidence)} <a href="${escape(orderedCallback.census_source)}">Callback-only ordered-store census</a> SHA-256 <code>${escape(orderedCallback.census_sha256)}</code>, local test binary SHA-256 <code>${escape(orderedCallback.test_binary_sha256)}</code>, commit <code>${escape(orderedCallback.test_commit)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or native/JIT transitions for the expanded corpus.</p>
+<p class="meta"><strong>Separate virtual-cycle local test:</strong> ${escape(virtualCntpct.evidence)} The gated <code>${escape(virtualCntpct.opt_in)}</code> path compared pinned ranks ${virtualCntpct.ranks.map(integer).join(' and ')} for ${integer(virtualCntpct.randomized_states_per_block)} states each in <a href="${escape(virtualCntpct.source)}">focused test source</a>. It does not change the published baseline or conditional wall-clock census totals.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(filtered.passed)} passed<small>${integer(filtered.failed)} failed, ${integer(filtered.skipped)} skipped, ${integer(filtered.crashed)} crashed; ${integer(filtered.frames_passed)}-frame case and ${integer(filtered.judged_frames_passed)} judged frames passed</small></dd></div>
@@ -633,6 +665,10 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Bridge entries</dt><dd>${integer(tracedAot.bridge_entries)}<small>Final entries and exits match native entries; zero in flight</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(tracedAot.passed)} passed<small>${integer(tracedAot.failed)} failed, ${integer(tracedAot.skipped)} skipped, ${integer(tracedAot.crashed)} crashed; ${integer(tracedAot.frames_passed)} frames and ${integer(tracedAot.judged_frames_passed)} judged passes</small></dd></div>
 </dl><p class="meta">${escape(tracedAot.evidence)} <a href="${escape(tracedAot.source)}">Archived manifest</a> SHA-256 <code>${escape(tracedAot.manifest_sha256)}</code>; <a href="${escape(tracedAot.liveness_source)}">schema-${integer(tracedAot.liveness_schema)} trace</a> SHA-256 <code>${escape(tracedAot.liveness_sha256)}</code>, ${integer(tracedAot.liveness_records)} records and a final snapshot; <a href="${escape(tracedAot.log_source)}">archived log</a> SHA-256 <code>${escape(tracedAot.log_sha256)}</code>. Intermediate counters use relaxed sampling. This is native execution evidence, not an instrumented-versus-uninstrumented speed comparison.</p></section>
+<section><h2>Seven-block offline AOT batch</h2><dl>
+<div><dt>Original-address pinned ranks</dt><dd>${batch7.ranks.map(integer).join(', ')}<small>Integer/control-flow local fixture at load base ${escape(batch7.load_base)}; default-off <code>${escape(batch7.opt_in)}</code></small></dd></div>
+<div><dt>Eden ROM call sites and native entries</dt><dd>Not measured<small>No seven-block ROM launch, route trace, or performance result</small></dd></div>
+</dl><p class="meta">${escape(batch7.local_test_scope)} The local DLL SHA-256 is <code>${escape(batch7.dll_sha256)}</code>; artifact commit <code>${escape(batch7.artifact_commit)}</code>, differential-test commit <code>${escape(batch7.differential_commit)}</code>. Source: <code>${escape(batch7.fixture_source)}</code> and <code>${escape(batch7.test_source)}</code> in those commits. ${escape(batch7.loader_phase2)} This batch is not an increase to the top-10,000 offline census or a claim that seven blocks executed in Eden.</p></section>
 <section><h2>Instruction families</h2><p>${data.families.length} broad analyzer categories occur within the tested Amberlith blocks. Shares below are execution-weighted instruction-instance estimates for the selected ${integer(data.candidate_blocks)}, not complete architectural coverage of any family.</p>
 <table><thead><tr><th scope="col">Observed category</th><th scope="col">Approx. share</th><th scope="col">Status</th></tr></thead><tbody>${families}</tbody></table>
 <p class="meta">The full A64 ISA denominator and Dynarmic-supported form inventory have not been established. A distinct encoded word is not an instruction family or proof that all operand forms, descriptors, exceptions and memory mappings work. No percentage of the entire Switch A64 instruction set is claimed.</p></section>

@@ -55,6 +55,13 @@
       "test_commit": "f7ee4ae085d05278c8bee08c204831eda8f85685",
       "evidence": "Offline callback-only preparation and bridge differential, not a production mapped-memory ROM or performance run. One newly admitted rank-9912 STLR W block accounts for 140 historical entries and 280 nominal guest-work units; eight candidates remain rejected."
     },
+    "virtual_cntpct_local_test": {
+      "opt_in": "EDEN_A64_HOT_TIER_VIRTUAL_CNTPCT=1",
+      "ranks": [7382, 8864],
+      "randomized_states_per_block": 12,
+      "source": "../src/dynarmic/tests/A64/llvm_hot_tier_probe.cpp",
+      "evidence": "Local virtual-cycle instruction-boundary and prepared-stub differential only. The two GetCNTPCT blocks were tested against Dynarmic with callback/tick and full-state checks; no ROM run, expanded-corpus recount, or wall-clock equivalence is claimed."
+    },
     "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected. A reviewed same-binary game-timed cohort measured 51.07% longer elapsed; a separate CPU-mode B-C-C-B cohort with 176 filtered blocks installed measured 34.93% longer for the hybrid configuration. Neither isolates LLVM execution cost or tests the full prepared corpus"
   },
   "validation": {
@@ -88,9 +95,25 @@
       "guest_words": ["0x7100103f", "0x54000508"],
       "dll_sha256": "7b15458174605897f12d8137b7e9fa2672f155f5d088026c88561d605913f687",
       "source": "../src/dynarmic/tests/A64/aot_pilot_pinned.cpp",
-      "current_source_sha256": "014e76336a826f93465943f46bfc941c24003171d65a074529bb1889029053ed"
+      "current_source_sha256": "4ed13db0e251752c1b43c827c05496b5b486e0241ecdca052d101f53abc262a7"
     },
     "limitation": "The pilot emits three x64 COFF objects and one DLL locally, then loads three fixed-base integer/control-flow exports through the prepared bridge without runtime ORC. One export uses Amberlith rank-124 words rebased into the fixture; it is not installed from the ROM at its original address. The trusted test loader does not attest untrusted mapped bytes, support general relocation, memory or FP blocks, or replace Eden's ROM-launch HotTier::Prepare path."
+  },
+  "offline_artifact_batch7": {
+    "status": "local original-address fixture and reviewed separate loader phase-2 source; no seven-block ROM execution result",
+    "ranks": [19, 56, 124, 139, 141, 213, 230],
+    "load_base": "0x80171000",
+    "dll_sha256": "146e321f2c97e4d4875f0d44880510c883a7aee67ec19fef158f3c9b6a3f927d",
+    "artifact_commit": "04fc7557d640d12f5de6c7f0e533b60db80da4e6",
+    "differential_commit": "4c552a0ad9902981d40f21080fe6413d10f59cbd",
+    "fixture_source": "src/dynarmic/src/dynarmic/backend/x64/aot_batch_fixture.h",
+    "test_source": "src/dynarmic/tests/A64/aot_batch.cpp",
+    "opt_in": "EDEN_A64_AOT_BATCH7=1",
+    "loader_phase2": "Reviewed local source in a separate uncommitted producer worktree gates the pinned NRO image, layout, exact opt-in and DLL path; this report fork does not contain that loader phase-2 change or a seven-block Eden ROM result.",
+    "local_test_scope": "Seven original-address integer/control-flow exports and prepared-stub routes were checked against Dynarmic JIT, including changed-code fallback and cache invalidation; the focused local batch tag passed four test cases. The fixture route did not increment runtime ORC module count.",
+    "rom_call_sites_measured": false,
+    "rom_native_entries_measured": false,
+    "expanded_corpus_recount": false
   },
   "pinned_aot_nro_run": {
     "status": "timed_out_incomplete",
