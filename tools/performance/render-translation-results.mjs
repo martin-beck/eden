@@ -91,6 +91,7 @@ const runtime = data.runtime_preparation;
 const filtered = data.runtime_filtered_run;
 const edges = data.runtime_edges_run;
 const expanded = data.expanded_corpus;
+const wallClock = expanded?.wall_clock_variant;
 if (!validation || validation.nro_sha256 !== data.nro_sha256 ||
     validation.profile_sha256 !== data.profile_sha256 ||
     validation.candidate_manifest_fnv1a64 !== data.candidate_manifest_fnv1a64 ||
@@ -183,6 +184,24 @@ if (!expanded || expanded.candidate_blocks !== 10000 ||
     BigInt(expanded.prepared_guest_work) < BigInt(data.selected_guest_work)) {
     throw new Error('Invalid expanded corpus diagnostic');
 }
+if (!wallClock || wallClock.configuration !== 'wall_clock_cntpct=true; enable_cycle_counting=false' ||
+    !Number.isSafeInteger(wallClock.prepared_blocks) ||
+    wallClock.prepared_blocks !== expanded.prepared_blocks + 2 ||
+    BigInt(wallClock.prepared_entries) < BigInt(expanded.prepared_entries) ||
+    BigInt(wallClock.prepared_entries) > BigInt(expanded.selected_entries) ||
+    BigInt(wallClock.prepared_guest_work) < BigInt(expanded.prepared_guest_work) ||
+    BigInt(wallClock.prepared_guest_work) > BigInt(expanded.selected_guest_work) ||
+    !Number.isSafeInteger(wallClock.prepared_instruction_instances) ||
+    wallClock.prepared_instruction_instances < expanded.prepared_instruction_instances ||
+    wallClock.prepared_instruction_instances > expanded.static_instruction_instances ||
+    !Number.isSafeInteger(wallClock.prepared_distinct_encoded_words) ||
+    wallClock.prepared_distinct_encoded_words < expanded.prepared_distinct_encoded_words ||
+    wallClock.prepared_distinct_encoded_words > expanded.distinct_encoded_words ||
+    wallClock.census_source !== '../../benchmarks/hot-tier-census-cntpct-wall-preparation-20270102.txt' ||
+    !/^[0-9a-f]{64}$/.test(wallClock.census_sha256) ||
+    !wallClock.evidence.includes('preparation-only')) {
+    throw new Error('Invalid wall-clock preparation diagnostic');
+}
 if (!boundary || boundary.status !== 'resolved' || boundary.selected_descriptors !== data.candidate_blocks ||
     boundary.observed_selected_descriptors !== data.candidate_blocks ||
     !/^[0-9a-f]{64}$/.test(boundary.profile_sha256) ||
@@ -231,7 +250,9 @@ table{border-collapse:collapse;width:100%;background:#fff}th,td{text-align:left;
 <div><dt>Prepared guest-work proxy</dt><dd>${pct(expanded.prepared_guest_work, data.profiled_guest_work)}<small>${integer(expanded.prepared_guest_work)} nominal units; not host performance</small></dd></div>
 <div><dt>Prepared block entries</dt><dd>${pct(expanded.prepared_entries, data.profiled_entries)}<small>${integer(expanded.prepared_entries)} recorded Dynarmic entries, not LLVM executions</small></dd></div>
 <div><dt>Static encoded instruction instances</dt><dd>${integer(expanded.prepared_instruction_instances)} / ${integer(expanded.static_instruction_instances)}<small>${integer(expanded.prepared_distinct_encoded_words)} distinct encodings in prepared blocks</small></dd></div>
-</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Local census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
+<div><dt>Conditional wall-clock preparation</dt><dd>${integer(wallClock.prepared_blocks)} / ${integer(expanded.candidate_blocks)}<small>Two additional counter-read blocks; seven still rejected. Preparation-only census, not a full-corpus differential or game run</small></dd></div>
+<div><dt>Wall-clock prepared encodings</dt><dd>${integer(wallClock.prepared_distinct_encoded_words)}<small>${integer(wallClock.prepared_instruction_instances)} static instances; ${integer(wallClock.prepared_entries)} historical entries, not native executions</small></dd></div>
+</dl><p class="meta">${escape(expanded.evidence)}. <a href="${escape(expanded.census_source)}">Default census transcript</a> SHA-256 <code>${escape(expanded.census_sha256)}</code>. ${escape(wallClock.evidence)} <a href="${escape(wallClock.census_source)}">Wall-clock census transcript</a> SHA-256 <code>${escape(wallClock.census_sha256)}</code>. The 10,000-row manifest SHA-256 is <code>${escape(expanded.manifest_sha256)}</code> and FNV-1a is <code>${escape(expanded.manifest_fnv1a64)}</code>. This selection is from one Amberlith profile and does not establish full A64 instruction-family coverage or actual native/JIT transitions.</p></section>
 <section><h2>Filtered workstation ROM run</h2><dl>
 <div><dt>Installed LLVM blocks</dt><dd>${integer(filtered.prepared_blocks)} / ${integer(filtered.candidate_blocks)}<small>Minimum ${integer(filtered.min_words)} guest words; guarded reads and write-block rejection enabled</small></dd></div>
 <div><dt>Amberlith verdict</dt><dd>${integer(filtered.passed)} passed<small>${integer(filtered.failed)} failed, ${integer(filtered.skipped)} skipped, ${integer(filtered.crashed)} crashed; ${integer(filtered.frames_passed)}-frame case and ${integer(filtered.judged_frames_passed)} judged frames passed</small></dd></div>

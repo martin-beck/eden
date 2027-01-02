@@ -30,6 +30,17 @@
     "production_bridge_randomized_states_per_prepared_block": 12,
     "census_source": "../../benchmarks/hot-tier-census-9991-20270102.txt",
     "census_sha256": "11157dcd3cbd3892f00de66c79220d0d1340f81c7976bc4370d1809f205a2332",
+    "wall_clock_variant": {
+      "configuration": "wall_clock_cntpct=true; enable_cycle_counting=false",
+      "prepared_blocks": 9993,
+      "prepared_entries": "56878931413",
+      "prepared_guest_work": "418215208305",
+      "prepared_instruction_instances": 73473,
+      "prepared_distinct_encoded_words": 35015,
+      "census_source": "../../benchmarks/hot-tier-census-cntpct-wall-preparation-20270102.txt",
+      "census_sha256": "f4b57ff43dc373bf81cbd3d7f6ffe250c7c44d4e64197e8198a8a81615c7a52a",
+      "evidence": "Offline opt-in preparation-only census. The two additional timer-read blocks have isolated native-versus-Dynarmic checks and a separate warmed multi-entry synthetic test; the whole 9,993-block wall-clock corpus was not differentially run. No wall-clock game run or throughput comparison was made."
+    },
     "evidence": "Offline opt-in preparation and differential against Dynarmic on an SSE4.1-capable host; FCVTMS W,D is rejected without SSE4.1 and scaled FPFixedU64ToDouble remains rejected; a reviewed same-binary four-run workstation cohort measured 51.07% longer elapsed for a filtered hybrid, without isolating CPU translation cost"
   },
   "validation": {

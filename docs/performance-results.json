@@ -306,6 +306,22 @@
       }
     },
     {
+      "id": "cpu-hot-tier-fast-cpu-link-on-20270102",
+      "domain": "CPU",
+      "kind": "Workstation compatibility diagnostic",
+      "experiment": "Amberlith filtered hybrid CPU-unban with linked-dispatch opt-in enabled",
+      "workload": "quick cpu unban machine=eden; one unprofiled, unlivened run; 176 of 10,000 candidates prepared; linked_dispatch_experiment=true, fast_dispatch_experiment=false, rsb_experiment=false; default JIT FastDispatch remains active under the linked opt-in",
+      "candidate": "954 pass, 1 skip, 0 fail; valid pre-main-thread-to-DONE CPU execution timer 541.045 s",
+      "baseline": "Same-binary linked-off/fast-off attempt timed out at 1,200 s without a valid timer after 725 passing cases",
+      "assessment": "Diagnostic only, excluded from throughput comparisons. Exit 0, no timeout, 955 case records, one summary and DONE; the raw log matches the manifest's ordered case signature and timer. Its first 725 cases match the timed-out off1 run. The jobs differ by the linked-dispatch opt-in flag, which also changes effective JIT FastDispatch routing; they are not a completed matched performance pair. Completion does not prove a linking-only cause, a speedup or a full game compatibility verdict. CPU mode has no frame verdict. Inputs, settings, isolated storage and shared-lock ownership were independently checked.",
+      "review": "Reviewed independently; valid CPU-mode diagnostic, excluded from performance comparison",
+      "source_sha256": "cacd0930c68e153e95bc13c55130858263d161935e949be2774a8868e3f61479",
+      "source": {
+        "path": "../../benchmarks/hot-tier-fast-cpu-link-on-20270102/manifest.json",
+        "label": "hot-tier-fast-cpu-link-on-20270102/manifest.json (local)"
+      }
+    },
+    {
       "id": "cpu-hot-tier-same-binary-baseline-20270101",
       "domain": "Graphics",
       "kind": "Workstation compatibility reference",
